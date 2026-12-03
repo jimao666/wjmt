@@ -67,6 +67,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import com.suibian.sunfile.ui.theme.Mt
+import com.suibian.sunfile.ui.theme.topBarBackground
 
 /**
  * MT 插件管理。装 .mtp、看接口、跑设置界面、测翻译、看日志。
@@ -114,12 +116,13 @@ fun MtPluginPage(onBack: () -> Unit) {
         Modifier
             .fillMaxSize()
             .background(SunColors.Bg)
-            .statusBarsPadding()
     ) {
         Row(
             Modifier
                 .fillMaxWidth()
-                .height(52.dp)
+                .topBarBackground()
+                .statusBarsPadding()
+                .height(Mt.BarHeight)
                 .padding(horizontal = 6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {

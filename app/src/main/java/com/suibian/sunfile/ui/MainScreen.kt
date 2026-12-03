@@ -179,6 +179,7 @@ import com.suibian.sunfile.ui.theme.NumberStyle
 import com.suibian.sunfile.ui.theme.SunColors
 import com.suibian.sunfile.ui.theme.SunShapes
 import com.suibian.sunfile.ui.theme.SunSkin
+import com.suibian.sunfile.ui.theme.topBarBackground
 import com.suibian.sunfile.ui.theme.DividerMode
 import com.suibian.sunfile.ui.theme.PressMode
 import com.suibian.sunfile.update.UpdateState
@@ -1991,12 +1992,8 @@ private fun TopBar(
     Row(
         Modifier
             .fillMaxWidth()
-            // 中性模板两端同色，等价于纯色；二次元模板给出粉紫到深紫的竖直渐变
-            .background(
-                Brush.verticalGradient(
-                    listOf(SunColors.TopBarGradientStart, SunColors.TopBarGradientEnd)
-                )
-            )
+            // 全站顶栏只认 topBarBackground() 一个入口，颜色不会在页面之间跑偏
+            .topBarBackground()
             // 底色先铺满，再让状态栏高度算进栏内 —— 顶栏颜色一直延伸到屏幕最上沿
             .statusBarsPadding()
             .height(Mt.BarHeight)

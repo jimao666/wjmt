@@ -31,6 +31,8 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.suibian.sunfile.ui.theme.SunColors
 import java.io.File
+import com.suibian.sunfile.ui.theme.Mt
+import com.suibian.sunfile.ui.theme.topBarBackground
 
 /**
  * HTML / Markdown 预览：渲染在 WebView 里，样式跟随主题。
@@ -56,11 +58,11 @@ fun PreviewOverlay(
         Modifier
             .fillMaxSize()
             .background(palette.Bg)
-            .statusBarsPadding()
             .navigationBarsPadding()
     ) {
         Row(
-            Modifier.fillMaxWidth().height(com.suibian.sunfile.ui.theme.Mt.BarHeight).background(SunColors.Surface1).padding(horizontal = 4.dp),
+            Modifier.fillMaxWidth().topBarBackground().statusBarsPadding()
+                .height(Mt.BarHeight).padding(horizontal = 4.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             IconButton(onClick = onClose, modifier = Modifier.size(46.dp)) {

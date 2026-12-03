@@ -68,6 +68,8 @@ import com.suibian.sunfile.util.Fmt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
+import com.suibian.sunfile.ui.theme.Mt
+import com.suibian.sunfile.ui.theme.topBarBackground
 
 /**
  * 内置文档查看器：Word / Excel / PPT / ODF / CSV 直接在这里读，
@@ -104,11 +106,11 @@ fun DocumentViewerOverlay(file: File, onClose: () -> Unit, onOpenExternal: (File
         Modifier
             .fillMaxSize()
             .background(SunColors.Bg)
-            .statusBarsPadding()
             .navigationBarsPadding()
     ) {
         Row(
-            Modifier.fillMaxWidth().height(com.suibian.sunfile.ui.theme.Mt.BarHeight).background(SunColors.Surface1).padding(horizontal = 4.dp),
+            Modifier.fillMaxWidth().topBarBackground().statusBarsPadding()
+                .height(Mt.BarHeight).padding(horizontal = 4.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             IconButton(onClick = onClose, modifier = Modifier.size(46.dp)) {

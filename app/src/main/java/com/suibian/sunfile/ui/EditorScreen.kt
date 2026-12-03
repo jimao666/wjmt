@@ -142,6 +142,8 @@ import kotlin.math.cos
 import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlin.math.sin
+import com.suibian.sunfile.ui.theme.Mt
+import com.suibian.sunfile.ui.theme.topBarBackground
 
 /** 首次打开后，滚动到底部会自动继续追加的字节上限；再往后改为手动点击加载 */
 private const val AUTO_GROW_LIMIT = 256_000L
@@ -444,14 +446,13 @@ fun EditorOverlay(
             Modifier
                 .fillMaxSize()
                 .background(SunColors.Bg)
-                .statusBarsPadding()
                 .navigationBarsPadding()
                 .imePadding()
         ) {
             // ---------------- 顶栏 ----------------
             Row(
-                Modifier.fillMaxWidth().height(com.suibian.sunfile.ui.theme.Mt.BarHeight)
-                    .background(SunColors.Surface1).padding(horizontal = 2.dp),
+                Modifier.fillMaxWidth().topBarBackground().statusBarsPadding()
+                    .height(Mt.BarHeight).padding(horizontal = 2.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 IconButton(onClick = { close() }, modifier = Modifier.size(46.dp)) {
