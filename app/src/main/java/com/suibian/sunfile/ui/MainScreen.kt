@@ -128,7 +128,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
@@ -521,11 +520,22 @@ fun MainScreen(
                         page = Page.Files
                         scope.launch { drawerState.close() }
                     },
-                    onToggleTheme = {
-                        vm.prefsStore.setThemeMode(
-                            if (darkNow) com.suibian.sunfile.ui.theme.ThemeMode.LIGHT
-                            else com.suibian.sunfile.ui.theme.ThemeMode.DARK
-                        )
+                    onToggleTheme = { center ->
+                        val target = if (darkNow) {
+                            com.suibian.sunfile.ui.theme.ThemeMode.LIGHT
+                        } else {
+                            com.suibian.sunfile.ui.theme.ThemeMode.DARK
+                        }
+                        // 用「将要变成的那套主题」的底色做扩散圆：铺满的一刻再换主题，
+                        // 中间不会出现旧配色一闪而过的接缝。
+                        val cover = (if (darkNow) {
+                            com.suibian.sunfile.ui.theme.LightPalette
+                        } else {
+                            com.suibian.sunfile.ui.theme.DarkPalette
+                        }).Bg.copy(alpha = 1f)
+                        com.suibian.sunfile.ui.theme.ThemeReveal.play(center, cover) {
+                            vm.prefsStore.setThemeMode(target)
+                        }
                     },
                     onFollowSystem = {
                         vm.prefsStore.setThemeMode(com.suibian.sunfile.ui.theme.ThemeMode.SYSTEM)
@@ -1657,9 +1667,15 @@ fun MainScreen(
             onOpenEntry = { temp, entryName ->
                 archiveReturn = ArchiveReturn(v.file, archivePrefix)
                 viewer = null
-                val mode = prefs.openWith[FileKinds.extensionOf(temp)] ?: FileKinds.defaultMode(temp)
-                if (mode == OpenMode.TEXT) {
-                    scope.launch {
+                // 与从文件列表打开走同一套判定：旧的「用其他应用打开」记忆对文档/压缩包一律作废，
+                // 没有默认方式时弹「打开方式」，而不是一律当文本预览。
+                val ext = FileKinds.extensionOf(temp)
+                val remembered = prefs.openWith[ext]
+                val stale = remembered == OpenMode.EXTERNAL &&
+                    (FileKinds.isDocumentReadable(temp) || FileKinds.isZipReadable(temp))
+                val mode = (if (stale) null else remembered) ?: FileKinds.defaultMode(temp)
+                when (mode) {
+                    OpenMode.TEXT -> scope.launch {
                         val before = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                             runCatching { hashOf(temp) }.getOrDefault("")
                         }
@@ -1667,8 +1683,8 @@ fun MainScreen(
                         editorOrigin = Offset.Zero
                         editorTarget = temp
                     }
-                } else {
-                    openFile(temp, Offset.Zero)
+                    null -> openWithTarget = temp
+                    else -> openWith(temp, mode, Offset.Zero)
                 }
             },
             onRenameRequest = { entry -> dialog = DialogKind.ZipRename(v.file, entry) },
@@ -1686,6 +1702,9 @@ fun MainScreen(
         )
         null -> Unit
     }
+
+    // 主题切换的圆形扩散：挂在最上层，能盖住抽屉与查看器
+    com.suibian.sunfile.ui.theme.ThemeRevealHost()
 }
 
 /** 从压缩包打开的文件：编辑保存后据此写回条目 */
@@ -1843,22 +1862,17 @@ private fun FilesPage(
 
         if (!hasAccess) GrantBanner(onRequestAccess)
 
-        // 双栏主体：一块独立的面板，左右各收缩 8dp、四角 20dp 圆角、带投影。
-        // 上下两条工具栏是满宽的，投影直接压在面板上 —— 视觉上就是「栏浮在面之上」，
-        // 而面板的顶边缩进栏底，两者又连成一体，不会出现断层。
+        // 双栏主体：满宽平铺、四角直角，上下与工具栏、底栏严丝合缝地连成一块。
+        // 层次只靠工具栏压在面板上沿的两道投影表达，不靠圆角与留缝 —— 放大屏占比，
+        // 也让左右两屏的文件行一直顶到屏幕边缘。
         Box(
             Modifier
                 .weight(1f)
                 .fillMaxWidth()
-                // 只收左右：顶边贴着工具栏、底边贴着底栏，两者连成一体，
-                // 靠投影而不是留缝来表达「栏浮在面之上」
-                .padding(horizontal = 8.dp)
         ) {
             Row(
                 Modifier
                     .fillMaxSize()
-                    .shadow(14.dp, RoundedCornerShape(20.dp))
-                    .clip(RoundedCornerShape(20.dp))
                     .background(SunColors.Surface1)
             ) {
                 PaneView(

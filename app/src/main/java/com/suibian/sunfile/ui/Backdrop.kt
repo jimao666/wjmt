@@ -57,7 +57,7 @@ fun AppBackdrop(
                 .background(
                     if (dark) {
                         Brush.linearGradient(
-                            listOf(Color(0xFF0B1526), Color(0xFF10203A), Color(0xFF0A1220))
+                            listOf(Color(0xFF0F1B2F), Color(0xFF121F36), Color(0xFF070D18))
                         )
                     } else {
                         Brush.linearGradient(

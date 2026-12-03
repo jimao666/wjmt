@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -560,6 +561,8 @@ private fun ValueRow(title: String, value: String, onClick: () -> Unit) {
     ) {
         Text(title, color = SunColors.TextPrimary, fontSize = 14.sp, modifier = Modifier.weight(1f))
         if (value.isNotEmpty()) {
+            // 值贴右：标题吃掉剩余宽度，值只占自身宽度，紧挨着右侧箭头，
+            // 不再像以前那样被 50/50 的权重丢在行中间。
             Text(
                 value,
                 color = SunColors.TextTertiary,
@@ -567,9 +570,12 @@ private fun ValueRow(title: String, value: String, onClick: () -> Unit) {
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 textAlign = androidx.compose.ui.text.style.TextAlign.End,
-                modifier = Modifier.weight(1f, fill = false)
+                modifier = Modifier
+                    .widthIn(max = 200.dp)
+                    .padding(start = 12.dp)
             )
         }
+        Spacer(Modifier.width(6.dp))
         Icon(
             Icons.Outlined.ArrowForward,
             null,

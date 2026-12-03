@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -61,6 +62,9 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.rotate
@@ -151,7 +155,7 @@ fun SidebarContent(
     showBookmarks: Boolean,
     tools: List<AppTool>,
     onNavigate: (String) -> Unit,
-    onToggleTheme: () -> Unit,
+    onToggleTheme: (androidx.compose.ui.geometry.Offset) -> Unit,
     onFollowSystem: () -> Unit,
     onAddLocal: () -> Unit,
     onAddNetwork: () -> Unit,
@@ -217,7 +221,7 @@ fun SidebarContent(
                 modifier = Modifier.weight(1f)
             )
 
-            ThemePulseButton(dark = dark, onClick = onToggleTheme)
+            ThemePulseButton(dark = dark, onToggle = onToggleTheme)
 
             Box {
                 SideIconButton(Icons.Outlined.MoreVert) { menuOpen = true }
@@ -626,21 +630,24 @@ private fun SideIconButton(icon: ImageVector, onClick: () -> Unit) {
  * 点下去有个明确落点，而不是换个图标就完了。
  */
 @Composable
-private fun ThemePulseButton(dark: Boolean, onClick: () -> Unit) {
+private fun ThemePulseButton(dark: Boolean, onToggle: (androidx.compose.ui.geometry.Offset) -> Unit) {
     val scope = rememberCoroutineScope()
     val pulse = remember { Animatable(0f) }
+    // 扩散的圆心取按钮在根布局里的中心，必须用 boundsInRoot 而不是本地位移
+    var center by remember { mutableStateOf(androidx.compose.ui.geometry.Offset.Zero) }
 
     Box(
         Modifier
             .size(38.dp)
+            .onGloballyPositioned { center = it.boundsInRoot().center }
             .clip(RoundedCornerShape(8.dp))
             .clickable {
                 scope.launch {
                     pulse.snapTo(0f)
-                    pulse.animateTo(1f, tween(460))
+                    pulse.animateTo(1f, tween(360))
                     pulse.snapTo(0f)
                 }
-                onClick()
+                onToggle(center)
             },
         contentAlignment = Alignment.Center
     ) {
@@ -689,6 +696,8 @@ private fun MenuCheckItem(label: String, checked: Boolean, onClick: () -> Unit) 
                 )
                 Box(
                     Modifier
+                        // 菜单项自带的右侧内边距把方框顶得偏左，单独右移 8dp 让它贴边
+                        .offset(x = 8.dp)
                         .size(16.dp)
                         .clip(RoundedCornerShape(4.dp))
                         .background(

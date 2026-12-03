@@ -104,6 +104,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -747,10 +748,22 @@ fun EditorOverlay(
                         // 行号：只画可见的那几十行，滚动时按偏移重绘
                         if (lineNumbers && !wrap) {
                             val topPadPx = with(density) { topPad.toPx() }
+                            // 用编辑器自己的 TextStyle 量一行，取首行基线：
+                            // 字体、字号、lineHeight、includeFontPadding 怎么变都跟着走
+                            val measurer = rememberTextMeasurer()
+                            val baselinePx = remember(textStyle, measurer) {
+                                runCatching {
+                                    measurer.measure(
+                                        androidx.compose.ui.text.AnnotatedString("0"),
+                                        textStyle
+                                    ).firstBaseline
+                                }.getOrDefault(lineHpx * 0.78f)
+                            }
                             LineGutter(
                                 scrollState = vScroll,
                                 lineHeightPx = lineHpx,
                                 topPaddingPx = topPadPx,
+                                baselinePx = baselinePx,
                                 totalLines = totalLines,
                                 activeLine = caretLine - 1,
                                 onLongPressLine = { line ->
@@ -1172,6 +1185,7 @@ private fun LineGutter(
     scrollState: androidx.compose.foundation.ScrollState,
     lineHeightPx: Float,
     topPaddingPx: Float,
+    baselinePx: Float,
     totalLines: Int,
     activeLine: Int,
     onLongPressLine: (Int) -> Unit = {},
@@ -1194,9 +1208,11 @@ private fun LineGutter(
         val visible = (size.height / lineHeightPx).toInt() + 2
         val last = min(totalLines - 1, first + visible)
         val x = size.width - 7.dp.toPx()
+        // 基线由调用方用同一套 TextStyle 实测得到（见 baselinePx），
+        // 不再拿行高乘一个经验系数：系数一旦和实际字体对不上，数字就会整体偏上/偏下。
         for (i in first..last) {
             if (i < 0) continue
-            val y = topPaddingPx + i * lineHeightPx - scroll + lineHeightPx * 0.78f
+            val y = topPaddingPx + i * lineHeightPx - scroll + baselinePx
             if (y < -lineHeightPx || y > size.height + lineHeightPx) continue
             paint.color = if (i == activeLine) activeColor else normalColor
             drawContext.canvas.nativeCanvas.drawText((i + 1).toString(), x, y, paint)

@@ -771,6 +771,9 @@ fun ArchiveOverlay(
             val out = withContext(Dispatchers.IO) {
                 runCatching {
                     val dir = File(context.cacheDir, "archive/${file.nameWithoutExtension}")
+                    // 先清空：解压走 unique()，同名条目第二次会变成「名字 (1).ext」，
+                    // 查看器标题就和压缩包里的真名对不上了。清空后每次都还原真名。
+                    dir.deleteRecursively()
                     dir.mkdirs()
                     Archives.extractEntry(file, node.full, dir, password.ifEmpty { null })
                 }.getOrNull()
