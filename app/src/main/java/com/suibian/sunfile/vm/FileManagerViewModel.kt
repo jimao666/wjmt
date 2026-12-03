@@ -803,10 +803,13 @@ class FileManagerViewModel(app: Application) : AndroidViewModel(app) {
         val fileName = if (base.endsWith(".${format.ext}", true)) base else "$base.${format.ext}"
         viewModelScope.launch {
             _busy.value = OpState("正在打包…", "", 0, 0)
+            var before = 0L
+            var after = 0L
             val result = withContext(Dispatchers.IO) {
                 runCatching {
                     val dest = FileRepo.uniqueTarget(destDir, fileName)
-                    com.suibian.sunfile.data.Archives.create(
+                    before = paths.sumOf { com.suibian.sunfile.data.ArchiveEdit.treeSize(File(it)) }
+                    val count = com.suibian.sunfile.data.Archives.create(
                         paths.map { File(it) },
                         dest,
                         format,
@@ -815,13 +818,29 @@ class FileManagerViewModel(app: Application) : AndroidViewModel(app) {
                     ) { n, done, total ->
                         _busy.value = OpState("正在打包…", n, done.toLong(), total.toLong())
                     }
+                    after = dest.length()
+                    count
                 }
             }
             _busy.value = null
             mutate(_active.value) { it.copy(selected = emptySet()) }
             refreshAll()
             onDone()
-            _messages.tryEmit(result.fold({ "已打包 $it 项为 ${format.label}" }, { it.message ?: "打包失败" }))
+            _messages.tryEmit(
+                result.fold(
+                    {
+                        // 报实际体积变化，而不是干巴巴的「已打包 3 项」
+                        if (before > 0 && after > 0) {
+                            val pct = ((1f - after.toFloat() / before) * 100).toInt()
+                            "已打包 $it 项 · ${com.suibian.sunfile.util.Fmt.size(before)} → " +
+                                "${com.suibian.sunfile.util.Fmt.size(after)}（${if (pct >= 0) "-$pct%" else "+${-pct}%"}）"
+                        } else {
+                            "已打包 $it 项为 ${format.label}"
+                        }
+                    },
+                    { it.message ?: "打包失败" }
+                )
+            )
         }
     }
 

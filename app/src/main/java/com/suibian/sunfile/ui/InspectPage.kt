@@ -211,7 +211,7 @@ fun InspectPage(onBack: () -> Unit) {
         AlertDialog(
             onDismissRequest = { detail = null },
             containerColor = SunColors.Surface4,
-            shape = SunShapes.Medium,
+            shape = SunShapes.Dialog,
             title = {
                 Text(
                     node.cls.substringAfterLast('.').ifEmpty { "View" },

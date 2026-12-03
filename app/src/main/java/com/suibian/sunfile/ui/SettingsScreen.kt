@@ -467,8 +467,8 @@ private fun TextSettingDialog(
     }
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = SunColors.Surface2,
-        shape = SunShapes.Medium,
+        containerColor = SunColors.Surface4,
+        shape = SunShapes.Dialog,
         title = { Text(title, color = SunColors.TextPrimary, fontSize = 15.sp) },
         text = {
             BasicTextField(
@@ -676,7 +676,7 @@ private fun BackdropSection(
     if (picker) {
         AlertDialog(
             onDismissRequest = { picker = false },
-            containerColor = SunColors.Surface2,
+            containerColor = SunColors.Surface4,
             shape = SunShapes.Dialog,
             title = { Text("壁纸来源", color = SunColors.TextPrimary, fontSize = 15.sp) },
             text = {
@@ -716,7 +716,7 @@ private fun BackdropSection(
     if (editUrl) {
         AlertDialog(
             onDismissRequest = { editUrl = false },
-            containerColor = SunColors.Surface2,
+            containerColor = SunColors.Surface4,
             shape = SunShapes.Dialog,
             title = {
                 Text(
@@ -905,7 +905,7 @@ fun UpdateDialog(
     AlertDialog(
         onDismissRequest = { if (state !is UpdateState.Downloading) onDismiss() },
         containerColor = SunColors.Surface4,
-        shape = SunShapes.Medium,
+        shape = SunShapes.Dialog,
         title = {
             Text(
                 when (state) {

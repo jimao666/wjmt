@@ -62,6 +62,7 @@ import com.suibian.sunfile.data.SheetTable
 import com.suibian.sunfile.ui.theme.Mt
 import com.suibian.sunfile.ui.theme.topBarBackground
 import com.suibian.sunfile.ui.theme.SunColors
+import com.suibian.sunfile.ui.theme.SunShapes
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -312,7 +313,7 @@ private fun SheetEdit(
         AlertDialog(
             onDismissRequest = { editing = null },
             containerColor = SunColors.Surface4,
-            shape = RoundedCornerShape(14.dp),
+            shape = SunShapes.Dialog,
             title = {
                 Text(
                     "${colName(c)}${r + 1}",

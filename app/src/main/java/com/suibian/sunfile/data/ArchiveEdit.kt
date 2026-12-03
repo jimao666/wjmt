@@ -17,6 +17,20 @@ import java.util.zip.ZipOutputStream
  */
 object ArchiveEdit {
 
+    /**
+     * 递归统计文件/目录体积，用于压缩前后对比。
+     * 上限 2 万项：再大的树也不必为了一个提示数字把整棵走完。
+     */
+    fun treeSize(file: File, budget: IntArray = intArrayOf(20000)): Long {
+        if (budget[0] <= 0) return 0L
+        budget[0]--
+        if (file.isFile) return file.length()
+        val children = runCatching { file.listFiles() }.getOrNull() ?: return 0L
+        var sum = 0L
+        children.forEach { sum += treeSize(it, budget) }
+        return sum
+    }
+
     fun zipDelete(zip: File, names: Set<String>): Boolean =
         rewriteZip(zip, drop = names, rename = emptyMap(), replaced = emptyMap(), additions = emptyList())
 

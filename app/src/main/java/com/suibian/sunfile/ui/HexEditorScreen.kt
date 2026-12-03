@@ -440,7 +440,7 @@ fun HexEditorOverlay(file: File, onClose: () -> Unit) {
         is HexAction.Remove -> AlertDialog(
             onDismissRequest = { action = null },
             containerColor = SunColors.Surface4,
-            shape = SunShapes.Medium,
+            shape = SunShapes.Dialog,
             title = { Text("删除 ${a.count} 字节", color = SunColors.TextPrimary, fontSize = 14.sp) },
             text = {
                 Text(
@@ -557,7 +557,7 @@ fun HexEditorOverlay(file: File, onClose: () -> Unit) {
             AlertDialog(
                 onDismissRequest = { action = null },
                 containerColor = SunColors.Surface4,
-                shape = SunShapes.Medium,
+                shape = SunShapes.Dialog,
                 title = {
                     Text(
                         "检查 0x${start.toString(16).uppercase(Locale.US)}",
@@ -752,7 +752,7 @@ private fun HexInputDialog(
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = SunColors.Surface4,
-        shape = SunShapes.Medium,
+        shape = SunShapes.Dialog,
         title = { Text(title, color = SunColors.TextPrimary, fontSize = 14.sp) },
         text = {
             Column {
@@ -800,7 +800,7 @@ private fun HexFindDialog(
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = SunColors.Surface4,
-        shape = SunShapes.Medium,
+        shape = SunShapes.Dialog,
         title = { Text("搜索 / 替换", color = SunColors.TextPrimary, fontSize = 14.sp) },
         text = {
             Column {

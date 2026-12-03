@@ -37,6 +37,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.suibian.sunfile.data.DEFAULT_GROUP
 import com.suibian.sunfile.ui.theme.SunColors
+import com.suibian.sunfile.ui.theme.SunShapes
 
 /** 侧边栏里由三点菜单触发的四个弹窗 */
 enum class StorageDialog { AddLocal, AddNetwork, AddGroup, ManageGroups }
@@ -257,8 +258,8 @@ private fun Shell(
 ) {
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = SunColors.Surface2,
-        shape = RoundedCornerShape(14.dp),
+        containerColor = SunColors.Surface4,
+        shape = SunShapes.Dialog,
         title = {
             Text(title, color = SunColors.TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.Medium)
         },

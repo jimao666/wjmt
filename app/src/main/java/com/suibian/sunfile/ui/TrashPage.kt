@@ -47,6 +47,7 @@ import com.suibian.sunfile.ui.components.MaterialFileIcon
 import com.suibian.sunfile.ui.theme.Mt
 import com.suibian.sunfile.ui.theme.topBarBackground
 import com.suibian.sunfile.ui.theme.SunColors
+import com.suibian.sunfile.ui.theme.SunShapes
 import com.suibian.sunfile.util.Fmt
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -168,7 +169,7 @@ fun TrashPage(
         AlertDialog(
             onDismissRequest = { confirmPurge = null },
             containerColor = SunColors.Surface4,
-            shape = RoundedCornerShape(14.dp),
+            shape = SunShapes.Dialog,
             title = { Text("彻底删除", color = SunColors.TextPrimary, fontSize = 16.sp, fontWeight = FontWeight.Medium) },
             text = {
                 Text(
@@ -193,7 +194,7 @@ fun TrashPage(
         AlertDialog(
             onDismissRequest = { confirmEmpty = false },
             containerColor = SunColors.Surface4,
-            shape = RoundedCornerShape(14.dp),
+            shape = SunShapes.Dialog,
             title = { Text("清空回收站", color = SunColors.TextPrimary, fontSize = 16.sp, fontWeight = FontWeight.Medium) },
             text = { Text("${items.size} 项将被永久删除", color = SunColors.TextSecondary, fontSize = 12.5.sp) },
             confirmButton = {

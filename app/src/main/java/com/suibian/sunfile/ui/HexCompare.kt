@@ -95,7 +95,7 @@ fun HexCompareBody(left: File, right: File, saveTick: Int, onSaved: () -> Unit) 
         AlertDialog(
             onDismissRequest = { editAt = null },
             containerColor = SunColors.Surface4,
-            shape = SunShapes.Medium,
+            shape = SunShapes.Dialog,
             title = {
                 Text(
                     "偏移 0x${at.toString(16).uppercase()}",

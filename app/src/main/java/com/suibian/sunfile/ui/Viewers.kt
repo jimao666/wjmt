@@ -435,7 +435,7 @@ private fun ImageInfoDialog(file: File, onDismiss: () -> Unit) {
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = SunColors.Surface4,
-        shape = SunShapes.Medium,
+        shape = SunShapes.Dialog,
         title = {
             Text(
                 file.name,
@@ -668,7 +668,11 @@ private fun decodeSampled(file: File, maxDim: Int): Bitmap? {
  * 比把源码当文本打开更接近"预览"。
  */
 @Composable
-fun WebPreviewOverlay(file: File, onClose: () -> Unit) {
+fun WebPreviewOverlay(
+    file: File,
+    onClose: () -> Unit,
+    onEdit: (() -> Unit)? = null
+) {
     var web by remember { mutableStateOf<android.webkit.WebView?>(null) }
     DisposableEffect(Unit) {
         onDispose {
@@ -680,9 +684,22 @@ fun WebPreviewOverlay(file: File, onClose: () -> Unit) {
     }
     OverlayShell(
         title = file.name,
-        subtitle = "网页预览 · ${Fmt.size(file.length())}",
+        subtitle = "${if (file.name.endsWith(".svg", true)) "矢量图预览" else "网页预览"} · ${Fmt.size(file.length())}",
         onClose = onClose,
-        actions = {}
+        actions = {
+            // 预览之外给一条直接改源码的路：HTML / SVG 都是文本，改完再回来看
+            if (onEdit != null) {
+                Text(
+                    "编辑源码",
+                    color = SunColors.Accent,
+                    fontSize = 12.sp,
+                    modifier = Modifier
+                        .clip(com.suibian.sunfile.ui.theme.SunShapes.Small)
+                        .clickable { onEdit() }
+                        .padding(horizontal = 9.dp, vertical = 6.dp)
+                )
+            }
+        }
     ) {
         androidx.compose.ui.viewinterop.AndroidView(
             factory = { ctx ->
@@ -953,7 +970,7 @@ fun ArchiveOverlay(
         androidx.compose.material3.AlertDialog(
             onDismissRequest = { passwordPrompt = false },
             containerColor = SunColors.Surface4,
-            shape = SunShapes.Medium,
+            shape = SunShapes.Dialog,
             title = { Text("压缩包已加密", color = SunColors.TextPrimary, fontSize = 15.sp) },
             text = {
                 Column {
@@ -987,7 +1004,7 @@ fun ArchiveOverlay(
         androidx.compose.material3.AlertDialog(
             onDismissRequest = { menuNode = null },
             containerColor = SunColors.Surface4,
-            shape = SunShapes.Medium,
+            shape = SunShapes.Dialog,
             title = {
                 Text(node.name, color = SunColors.TextPrimary, fontSize = 13.sp, maxLines = 1)
             },

@@ -58,6 +58,7 @@ import com.suibian.sunfile.data.ApkSign
 import com.suibian.sunfile.data.Vault
 import com.suibian.sunfile.data.VaultEntry
 import com.suibian.sunfile.ui.theme.SunColors
+import com.suibian.sunfile.ui.theme.SunShapes
 import com.suibian.sunfile.util.Fmt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -163,8 +164,8 @@ fun SigningPage(onBack: () -> Unit) {
     if (confirmReset) {
         AlertDialog(
             onDismissRequest = { confirmReset = false },
-            containerColor = SunColors.Surface2,
-            shape = RoundedCornerShape(14.dp),
+            containerColor = SunColors.Surface4,
+            shape = SunShapes.Dialog,
             title = { Text("重新生成密钥？", color = SunColors.TextPrimary, fontSize = 15.sp) },
             text = {
                 Text(
@@ -555,8 +556,8 @@ fun PasswordPage(onBack: () -> Unit) {
 
         AlertDialog(
             onDismissRequest = { adding = false; editing = null },
-            containerColor = SunColors.Surface2,
-            shape = RoundedCornerShape(14.dp),
+            containerColor = SunColors.Surface4,
+            shape = SunShapes.Dialog,
             title = {
                 Text(if (target == null) "新增条目" else "编辑条目", color = SunColors.TextPrimary, fontSize = 15.sp)
             },

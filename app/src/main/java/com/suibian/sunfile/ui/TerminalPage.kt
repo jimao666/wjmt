@@ -129,9 +129,12 @@ private object TermSessions {
     }
 }
 
-// Termux 的默认配色，刻意不跟随应用主题：终端黑底是行业惯例，也更省电
-private val TermBg = Color(0xFF0B0B0C)
-private val TermFg = Color(0xFFE7E7E9)
+// ZeroTermux 的默认观感：纯黑底、浅灰字、绿色提示符。
+// 刻意不跟随应用主题 —— 终端保持黑底既是行业惯例，OLED 上也更省电。
+private val TermBg = Color(0xFF000000)
+private val TermFg = Color(0xFFE4E4E6)
+private val TermTabBg = Color(0xFF0D0D0F)
+private val TermPrompt = Color(0xFF7AD17A)
 
 @Composable
 fun TerminalPage(
@@ -245,7 +248,7 @@ fun TerminalPage(
                 Text(
                     "终端",
                     color = SunColors.OnTopBar,
-                    fontSize = 16.sp,
+                    fontSize = 15.5.sp,
                     fontWeight = FontWeight.Medium
                 )
                 Text(
@@ -307,6 +310,10 @@ fun TerminalPage(
                                 session.start(); tick++
                             }
                         }
+                        MenuAction("在文件管理中打开当前目录") {
+                            showMenu = false
+                            session?.let { onOpenPath(it.cwd()) }
+                        }
                         MenuAction("关闭当前会话") {
                             showMenu = false
                             TermSessions.close(activeIndex)
@@ -319,6 +326,58 @@ fun TerminalPage(
                     }
                 }
             }
+        }
+
+        // ---------------- 会话标签 ----------------
+        // ZeroTermux / Termux 的多会话就是这一条：横排标签，点一下切过去，
+        // 长按关掉。只有一个会话时也保留，「+」永远是右手拇指的位置。
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .background(TermTabBg)
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 4.dp, vertical = 3.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            sessions.forEachIndexed { i, s ->
+                val on = i == activeIndex
+                Row(
+                    Modifier
+                        .padding(end = 4.dp)
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(if (on) Color(0xFF1C1C20) else Color.Transparent)
+                        .clickable { TermSessions.active = i; tick++ }
+                        .padding(horizontal = 9.dp, vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        if (on) "●" else "○",
+                        color = if (on) TermPrompt else Color(0xFF5A5A60),
+                        fontSize = 8.sp,
+                        fontFamily = FontFamily.Monospace
+                    )
+                    Spacer(Modifier.width(5.dp))
+                    Text(
+                        // 用 OSC 标题而不是 cwd()：后者要扫一遍屏幕文本，
+                        // 40ms 一帧的重组里不能干这个
+                        "${i + 1}: ${s.buffer.title.ifBlank { "会话 ${i + 1}" }}",
+                        color = if (on) TermFg else Color(0xFF8A8A92),
+                        fontSize = 10.5.sp,
+                        fontFamily = FontFamily.Monospace,
+                        maxLines = 1
+                    )
+                }
+            }
+            Text(
+                "+",
+                color = Color(0xFF9A9AA2),
+                fontSize = 13.sp,
+                fontFamily = FontFamily.Monospace,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(5.dp))
+                    .clickable { TermSessions.add(context); tick++ }
+                    .padding(horizontal = 9.dp, vertical = 3.dp)
+            )
         }
 
         // ---------------- 终端画面 ----------------
@@ -379,7 +438,7 @@ fun TerminalPage(
         Row(
             Modifier
                 .fillMaxWidth()
-                .background(Color(0xFF151517))
+                .background(Color(0xFF0D0D0F))
                 .horizontalScroll(rememberScrollState())
                 .padding(horizontal = 6.dp, vertical = 5.dp),
             horizontalArrangement = Arrangement.spacedBy(5.dp),
@@ -401,6 +460,10 @@ fun TerminalPage(
             KeyCap("/") { sendKey("/") }
             KeyCap("|") { sendKey("|") }
             KeyCap("~") { sendKey("~") }
+            KeyCap("*") { sendKey("*") }
+            KeyCap("$") { sendKey("$") }
+            KeyCap("&") { sendKey("&") }
+            KeyCap(";") { sendKey(";") }
             KeyCap("↩") { sendKey("\r") }
         }
 
@@ -408,13 +471,13 @@ fun TerminalPage(
         Row(
             Modifier
                 .fillMaxWidth()
-                .background(Color(0xFF101012))
+                .background(Color(0xFF0A0A0C))
                 .padding(horizontal = 10.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
                 "❯",
-                color = Color(0xFF7AD17A),
+                color = TermPrompt,
                 fontSize = 12.sp,
                 fontFamily = FontFamily.Monospace
             )
@@ -492,8 +555,8 @@ fun TerminalPage(
     if (showSessions) {
         androidx.compose.material3.AlertDialog(
             onDismissRequest = { showSessions = false },
-            containerColor = SunColors.Surface2,
-            shape = RoundedCornerShape(14.dp),
+            containerColor = SunColors.Surface4,
+            shape = SunShapes.Dialog,
             title = { Text("会话", color = SunColors.TextPrimary, fontSize = 15.sp) },
             text = {
                 Column {
@@ -700,12 +763,12 @@ private fun DrawScope.drawCellRun(
 private fun KeyCap(label: String, armed: Boolean = false, onClick: () -> Unit) {
     Text(
         label,
-        color = if (armed) Color.White else Color(0xFFC9C9CE),
+        color = if (armed) Color.White else Color(0xFFC6C6CC),
         fontSize = 10.sp,
         fontFamily = FontFamily.Monospace,
         modifier = Modifier
             .clip(RoundedCornerShape(5.dp))
-            .background(if (armed) Color(0xFF3B6EA8) else Color(0xFF232326))
+            .background(if (armed) Color(0xFF2E6E3E) else Color(0xFF1E1E22))
             .clickable { onClick() }
             .padding(horizontal = 8.dp, vertical = 5.dp)
     )

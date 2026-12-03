@@ -306,7 +306,7 @@ fun PluginPage(onBack: () -> Unit, onMtPlugins: () -> Unit = {}) {
         androidx.compose.material3.AlertDialog(
             onDismissRequest = { message = null },
             containerColor = SunColors.Surface4,
-            shape = SunShapes.Medium,
+            shape = SunShapes.Dialog,
             title = { Text("插件", color = SunColors.TextPrimary, fontSize = 15.sp) },
             text = { Text(text, color = SunColors.TextSecondary, fontSize = 12.5.sp) },
             confirmButton = {

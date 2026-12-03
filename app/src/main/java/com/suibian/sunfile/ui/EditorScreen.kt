@@ -683,10 +683,9 @@ fun EditorOverlay(
                     .weight(1f)
                     .fillMaxWidth()
                     .clipToBounds()
-                    .then(
-                        if (wrap) Modifier
-                        else Modifier.bringIntoViewResponder(KeepViewportResponder)
-                    )
+                    // 自动换行与否都要拦：BasicTextField 只要获得焦点就会把
+                    // 「光标所在矩形」交给父级滚动容器，换行模式下同样会跳回首行
+                    .bringIntoViewResponder(KeepViewportResponder)
                     .background(SunColors.Bg)
                     // 双指捏合：先按图层缩放预览，松手才提交字号，避免每帧整段重排
                     .pointerInput(Unit) {
@@ -1038,7 +1037,7 @@ fun EditorOverlay(
         androidx.compose.material3.AlertDialog(
             onDismissRequest = { pluginInfo = false },
             containerColor = SunColors.Surface4,
-            shape = SunShapes.Medium,
+            shape = SunShapes.Dialog,
             title = { Text("语法插件", color = SunColors.TextPrimary, fontSize = 16.sp) },
             text = {
                 Column {
@@ -1120,7 +1119,7 @@ fun EditorOverlay(
         AlertDialog(
             onDismissRequest = { exitConfirm = false },
             containerColor = SunColors.Surface4,
-            shape = SunShapes.Medium,
+            shape = SunShapes.Dialog,
             title = { Text("还有未保存的修改", color = SunColors.TextPrimary, fontSize = 17.sp) },
             text = { Text("退出后本次修改会丢失，是否先保存？", color = SunColors.TextSecondary, fontSize = 12.sp) },
             confirmButton = {
@@ -1373,7 +1372,7 @@ private fun HistorySheet(
         AlertDialog(
             onDismissRequest = { preview = null },
             containerColor = SunColors.Surface4,
-            shape = SunShapes.Medium,
+            shape = SunShapes.Dialog,
             title = {
                 Text("版本预览 · ${Fmt.time(rev.time)}", color = SunColors.TextPrimary, fontSize = 14.sp)
             },
@@ -1413,7 +1412,7 @@ private fun ReplaceDialog(
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = SunColors.Surface4,
-        shape = SunShapes.Medium,
+        shape = SunShapes.Dialog,
         title = { Text("查找并替换", color = SunColors.TextPrimary, fontSize = 17.sp, fontWeight = FontWeight.Medium) },
         text = {
             Column {

@@ -233,6 +233,13 @@ private sealed interface Viewer {
     data class Smali(val file: File) : Viewer
     data class NinePatch(val file: File) : Viewer
     data class Web(val file: File) : Viewer
+    data class Xml(val file: File) : Viewer
+    data class FontFile(val file: File) : Viewer
+    data class Apks(val file: File) : Viewer
+    data class ClassFile(val file: File) : Viewer
+    data class Script(val file: File) : Viewer
+    data class PluginFile(val file: File) : Viewer
+    data class ComparePick(val source: File) : Viewer
 }
 
 @Composable
@@ -302,6 +309,9 @@ fun MainScreen(
     var installBusy by remember { mutableStateOf(false) }
     val installProgress = remember { kotlinx.coroutines.flow.MutableStateFlow(-1f) }
     var toolPicker by remember { mutableStateOf(false) }
+    var networkToolsOpen by remember { mutableStateOf(false) }
+    var signingImport by remember { mutableStateOf<File?>(null) }
+    var externalPick by remember { mutableStateOf<File?>(null) }
 
     // 本地存储不再手输路径，直接跳系统目录选择器，拿 SAF 授权
     val folderPicker = androidx.activity.compose.rememberLauncherForActivityResult(
@@ -419,14 +429,38 @@ fun MainScreen(
 
     fun openWith(file: File, mode: OpenMode, origin: Offset = Offset.Zero) {
         val ext = FileKinds.extensionOf(file)
-        // 矢量图与网页：用 WebView 渲染，比当文本打开更接近真实效果
-        if (ext in setOf("svg", "html", "htm", "xhtml") &&
-            mode != OpenMode.TEXT && mode != OpenMode.HEX && mode != OpenMode.ARCHIVE
-        ) {
+        // 矢量图与网页：用 WebView 渲染，比当文本打开更接近真实效果。
+        // 只接管 HTML / SVG 两种模式，别的模式（比如对比、十六进制）仍走自己的路。
+        if (mode == OpenMode.HTML || mode == OpenMode.SVG) {
             viewer = Viewer.Web(file)
             return
         }
         when (mode) {
+            OpenMode.HTML, OpenMode.SVG -> viewer = Viewer.Web(file)
+            OpenMode.XML -> viewer = Viewer.Xml(file)
+            OpenMode.FONT -> viewer = Viewer.FontFile(file)
+            OpenMode.APKS -> viewer = Viewer.Apks(file)
+            OpenMode.CLASS -> viewer = Viewer.ClassFile(file)
+            OpenMode.SCRIPT -> viewer = Viewer.Script(file)
+            OpenMode.PLUGIN -> viewer = Viewer.PluginFile(file)
+            OpenMode.COMPARE -> viewer = Viewer.ComparePick(file)
+            // Jar 与普通压缩包同构：浏览条目、点开、解压都对
+            OpenMode.JAR -> viewer = Viewer.Archive(file)
+            // 签名：APK 用内置密钥签名到同目录；keystore 走签名库导入
+            OpenMode.SIGN -> {
+                val name = file.name.lowercase()
+                if (name.endsWith(".apk")) {
+                    scope.launch {
+                        val r = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                            com.suibian.sunfile.data.ApkSign.signToSibling(context, file)
+                        }
+                        Toast.makeText(context, r.message, Toast.LENGTH_LONG).show()
+                        vm.refreshAll()
+                    }
+                } else {
+                    signingImport = file
+                }
+            }
             OpenMode.TEXT -> {
                 editorOrigin = origin
                 editorTarget = file
@@ -448,7 +482,8 @@ fun MainScreen(
             OpenMode.NINEPATCH -> viewer = Viewer.NinePatch(file)
             OpenMode.AXML_EDIT -> viewer = Viewer.AxmlEdit(file)
             OpenMode.SMALI -> viewer = Viewer.Smali(file)
-            OpenMode.EXTERNAL -> if (!openExternally(context, file)) openFailure = file
+            // 「用其他应用打开」：先给出完整应用列表，而不是只交给系统那一个窄选择器
+            OpenMode.EXTERNAL -> externalPick = file
         }
     }
 
@@ -544,6 +579,7 @@ fun MainScreen(
                     onAddNetwork = { storeDialog = StorageDialog.AddNetwork },
                     onManageGroups = { storeDialog = StorageDialog.ManageGroups },
                     onManageTools = { toolPicker = true },
+                    onNetworkTools = { networkToolsOpen = true },
                     onSettings = { page = Page.Settings; scope.launch { drawerState.close() } },
                     onOpenTool = { tool ->
                         if (tool == AppTool.EDITOR) {
@@ -553,23 +589,7 @@ fun MainScreen(
                             editorTarget = tmp
                             page = Page.Files
                         } else {
-                            page = when (tool) {
-                                AppTool.PLUGINS -> Page.Plugins
-                                AppTool.TERMINAL -> Page.Terminal
-                                AppTool.REMOTE -> Page.Remote
-                                AppTool.APPS -> Page.Apps
-                                AppTool.MCP -> Page.Mcp
-                                AppTool.COLOR -> Page.ColorPick
-                                AppTool.SIGN -> Page.Signing
-                                AppTool.SMALI -> Page.SmaliRef
-                                AppTool.PASSWORD -> Page.Passwords
-                                AppTool.MUSIC -> Page.Music
-                                AppTool.STREAM -> Page.Stream
-                                AppTool.PAYLOAD -> Page.Payload
-                                AppTool.SYSINFO -> Page.SysInfo
-                                AppTool.TRASH -> Page.Trash
-                                AppTool.EDITOR -> Page.Files
-                            }
+                            page = toolPage(tool)
                         }
                         scope.launch { drawerState.close() }
                     },
@@ -1158,6 +1178,41 @@ fun MainScreen(
 
     // ---------------- 对话框 ----------------
 
+    externalPick?.let { f ->
+        ExternalAppSheet(file = f, onDismiss = { externalPick = null })
+    }
+
+    signingImport?.let { f ->
+        SignImportDialog(
+            file = f,
+            onDismiss = { signingImport = null },
+            onDone = { signingImport = null; vm.refreshAll() }
+        )
+    }
+
+    if (networkToolsOpen) {
+        val store by StorageBook.config.collectAsStateWithLifecycle()
+        NetworkToolsDialog(
+            networks = store.networks,
+            onOpenTool = { tool ->
+                networkToolsOpen = false
+                scope.launch { drawerState.close() }
+                page = toolPage(tool)
+            },
+            onOpenNetwork = { net ->
+                networkToolsOpen = false
+                scope.launch { drawerState.close() }
+                vm.navigate(net.uri)
+                page = Page.Files
+            },
+            onAddNetwork = {
+                networkToolsOpen = false
+                storeDialog = StorageDialog.AddNetwork
+            },
+            onDismiss = { networkToolsOpen = false }
+        )
+    }
+
     when (val d = dialog) {
         is DialogKind.Rename -> InputDialog(
             title = "重命名",
@@ -1307,7 +1362,7 @@ fun MainScreen(
         androidx.compose.material3.AlertDialog(
             onDismissRequest = { pluginOutput = null },
             containerColor = SunColors.Surface4,
-            shape = SunShapes.Medium,
+            shape = SunShapes.Dialog,
             title = { Text("插件输出", color = SunColors.TextPrimary, fontSize = 15.sp) },
             text = {
                 Column(
@@ -1424,8 +1479,8 @@ fun MainScreen(
         ) { com.suibian.sunfile.data.ApkInstaller.plan(prefs, context) }
         androidx.compose.material3.AlertDialog(
             onDismissRequest = { installTarget = null },
-            containerColor = SunColors.Surface2,
-            shape = SunShapes.Medium,
+            containerColor = SunColors.Surface4,
+            shape = SunShapes.Dialog,
             title = {
                 Text(
                     meta?.label ?: apk.name,
@@ -1504,8 +1559,8 @@ fun MainScreen(
     if (installBusy) {
         androidx.compose.material3.AlertDialog(
             onDismissRequest = {},
-            containerColor = SunColors.Surface2,
-            shape = SunShapes.Medium,
+            containerColor = SunColors.Surface4,
+            shape = SunShapes.Dialog,
             title = { Text("正在安装", color = SunColors.TextPrimary, fontSize = 15.sp) },
             text = {
                 Column {
@@ -1638,7 +1693,40 @@ fun MainScreen(
             onEditorPrefs = { size, wrap, lines, comp -> vm.setEditorPrefs(size, wrap, lines, comp) },
             onClose = { closeViewer() }
         )
-        is Viewer.Web -> WebPreviewOverlay(v.file) { closeViewer() }
+        is Viewer.Web -> WebPreviewOverlay(
+            file = v.file,
+            onClose = { closeViewer() },
+            onEdit = {
+                viewer = null
+                editorOrigin = Offset.Zero
+                editorTarget = v.file
+            }
+        )
+        is Viewer.Xml -> XmlScreen(
+            file = v.file,
+            onClose = { closeViewer() },
+            onEditText = { f ->
+                viewer = null
+                editorOrigin = Offset.Zero
+                editorTarget = f
+            },
+            // 二进制 XML 交给清单编辑器，不能当文本打开
+            onEditBinary = { f -> viewer = Viewer.AxmlEdit(f) }
+        )
+        is Viewer.FontFile -> FontScreen(v.file) { closeViewer() }
+        is Viewer.Apks -> ApksScreen(
+            file = v.file,
+            onClose = { closeViewer() },
+            onOpenZip = { f -> viewer = Viewer.Archive(f) }
+        )
+        is Viewer.ClassFile -> ClassScreen(v.file) { closeViewer() }
+        is Viewer.Script -> ScriptScreen(v.file) { closeViewer() }
+        is Viewer.PluginFile -> PluginInfoScreen(v.file) { closeViewer() }
+        is Viewer.ComparePick -> ComparePickerScreen(
+            source = v.source,
+            onClose = { closeViewer() },
+            onPick = { other -> viewer = Viewer.Compare(v.source, other) }
+        )
         is Viewer.Image -> ImageViewerOverlay(v.file, v.playlist) { closeViewer() }
         is Viewer.Audio -> AudioSheetOverlay(v.file, v.playlist) { closeViewer() }
         is Viewer.Video -> VideoViewerOverlay(v.file, v.playlist) { closeViewer() }
@@ -1708,6 +1796,25 @@ fun MainScreen(
 }
 
 /** 从压缩包打开的文件：编辑保存后据此写回条目 */
+/** 工具到页面的唯一映射：侧栏、网络工具弹窗共用一份，避免两处漂移 */
+private fun toolPage(tool: AppTool): Page = when (tool) {
+    AppTool.PLUGINS -> Page.Plugins
+    AppTool.TERMINAL -> Page.Terminal
+    AppTool.REMOTE -> Page.Remote
+    AppTool.APPS -> Page.Apps
+    AppTool.MCP -> Page.Mcp
+    AppTool.COLOR -> Page.ColorPick
+    AppTool.SIGN -> Page.Signing
+    AppTool.SMALI -> Page.SmaliRef
+    AppTool.PASSWORD -> Page.Passwords
+    AppTool.MUSIC -> Page.Music
+    AppTool.STREAM -> Page.Stream
+    AppTool.PAYLOAD -> Page.Payload
+    AppTool.SYSINFO -> Page.SysInfo
+    AppTool.TRASH -> Page.Trash
+    AppTool.EDITOR -> Page.Files
+}
+
 private data class ZipEdit(val zip: File, val entry: String, val temp: File, val hash: String)
 
 /** 压缩包内的当前位置：文件 + 目录前缀 */
@@ -1873,7 +1980,9 @@ private fun FilesPage(
             Row(
                 Modifier
                     .fillMaxSize()
-                    .background(SunColors.Surface1)
+                    // 面板半透明：底下的二次元底图（光斑与星点）透一点上来，
+                    // 但透明度压得很低，正文与元信息的对比度几乎不受影响
+                    .background(SunColors.Surface1.copy(alpha = if (SunColors.dark) 0.90f else 0.95f))
             ) {
                 PaneView(
                     index = 0,
@@ -2648,32 +2757,8 @@ private fun FileRow(
                     )
                     DividerMode.NONE -> Unit
                 }
-                // 选中态左侧竖条：比整行填色更省视觉预算，扫读时也能一眼定位
-                if (skin.selectionBar && selected) {
-                    val w = 2.dp.toPx()
-                    val h = size.height - 12.dp.toPx()
-                    drawRoundRect(
-                        color = accent,
-                        topLeft = Offset(0f, (size.height - h) / 2f),
-                        size = androidx.compose.ui.geometry.Size(w, h),
-                        cornerRadius = androidx.compose.ui.geometry.CornerRadius(w / 2f)
-                    )
-                }
-                // 多选态：浅蓝底 + 一圈主蓝描边。不用整行高饱和蓝，
-                // 否则一屏选中十几个文件会亮成一块灯牌
-                if (selected && !skin.selectionBar) {
-                    val inset = 0.5.dp.toPx()
-                    drawRoundRect(
-                        color = accent.copy(alpha = if (isDark) 0.55f else 0.42f),
-                        topLeft = Offset(inset, inset),
-                        size = androidx.compose.ui.geometry.Size(
-                            size.width - inset * 2,
-                            size.height - inset * 2
-                        ),
-                        cornerRadius = androidx.compose.ui.geometry.CornerRadius(8.dp.toPx()),
-                        style = androidx.compose.ui.graphics.drawscope.Stroke(1.dp.toPx())
-                    )
-                }
+                // 选中态只靠整行背景色表达：不画左侧竖条、不描边。
+                // 一屏多选十几项时，描边会连成一圈圈亮线，比背景色吵得多。
             }
             .onGloballyPositioned { coords ->
                 val pos = coords.localToRoot(Offset.Zero)
@@ -2700,8 +2785,7 @@ private fun FileRow(
             Text(
                 entry.name,
                 color = when {
-                    // 选中行用主文字色：浅蓝底上再压蓝字，对比度和可读性一起崩
-                    selected -> SunColors.TextPrimary
+                    // 选中只换底，字仍是那支蓝；浅蓝底上蓝字的对比度已够
                     !entry.canRead -> SunColors.TextTertiary
                     else -> SunColors.FileName
                 },
@@ -2721,7 +2805,7 @@ private fun FileRow(
                     // MT 的顺序：先时间后大小，扫一眼就能比出「什么时候、多大」
                     Fmt.timeAs(stamp, style.dateFormat) + " " + Fmt.sizeCompact(entry.size)
                 },
-                color = if (selected) SunColors.TextSecondary else SunColors.FileMeta,
+                color = SunColors.FileMeta,
                 fontSize = skin.meta,
                 // 纸墨模板用等宽元信息：时间与大小按列对齐，扫读时不用逐字比长度
                 fontFamily = if (skin.metaMono) FontFamily.Monospace else FontFamily.Default,
@@ -2957,7 +3041,7 @@ private fun BusyBar(op: com.suibian.sunfile.vm.OpState, modifier: Modifier = Mod
     Surface(
         modifier = modifier.fillMaxWidth().padding(horizontal = 12.dp),
         color = SunColors.Surface4,
-        shape = SunShapes.Medium,
+        shape = SunShapes.Dialog,
         border = androidx.compose.foundation.BorderStroke(1.dp, SunColors.Hairline)
     ) {
         Column(Modifier.padding(12.dp)) {

@@ -296,6 +296,9 @@ object Shell {
 
     private val DATE_FMT = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US)
     private val DATE_FMT_SEC = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US)
+    private val DATE_EN = SimpleDateFormat("MMM d HH:mm", Locale.US)
+    private val DATE_EN_YEAR = SimpleDateFormat("MMM d yyyy", Locale.US)
+    private val DATE_FORMATS = listOf(DATE_FMT_SEC, DATE_FMT, DATE_EN, DATE_EN_YEAR)
 
     /**
      * 用 `ls -la` 列出真实目录内容。返回 null 表示连提权通道都读不到。
@@ -315,18 +318,30 @@ object Shell {
         return entries
     }
 
-    private fun parseLine(dir: String, line: String): FileEntry? {
-        val parts = line.trim().split(Regex("\\s+"), limit = 8)
-        if (parts.size < 8) return null
-        val perms = parts[0]
+    /**
+     * 解析一行 `ls -la` 输出。
+     *
+     * 不按空白切 8 段的原因：文件名里可以有空格（`My File.txt`），
+     * 切完只剩第一段，列表里就会凭空多出一堆不存在的文件。
+     * 这里用正则把前 7 个字段固定住，剩下的整体当名字。
+     */
+    private val LS_LINE = Regex(
+        "^([bcdlps-][rwxsStT-]{9})[.+@]?\\s+\\d+\\s+\\S+\\s+\\S+\\s+(\\d+)\\s+" +
+            "(\\S+\\s+\\d+\\s+[\\d:]+|\\d{4}-\\d{2}-\\d{2}\\s+[\\d:]+)\\s+(.+)$"
+    )
+
+    internal fun parseLine(dir: String, line: String): FileEntry? {
+        val m = LS_LINE.find(line.trim()) ?: return null
+        val perms = m.groupValues[1]
         if (perms.length < 10) return null
         val mode = perms[0]
-        val nameRaw = parts[7]
+        val size = m.groupValues[2].toLongOrNull() ?: 0L
+        val stamp = m.groupValues[3].trim()
+        val nameRaw = m.groupValues[4]
         // 符号链接显示为 "name -> target"，只取名称部分
         val name = nameRaw.substringBefore(" -> ")
         if (name.isEmpty() || name == "." || name == "..") return null
-        val size = parts[4].toLongOrNull() ?: 0L
-        val time = parseTime(parts[5], parts[6])
+        val time = parseTime(stamp)
         val file = File(dir, name)
         val isLink = mode == 'l'
         val isDir = if (isLink) {
@@ -347,10 +362,12 @@ object Shell {
         )
     }
 
-    private fun parseTime(date: String, time: String): Long {
-        val stamp = "$date $time"
-        return runCatching { DATE_FMT.parse(stamp)?.time ?: 0L }.getOrNull()
-            ?: runCatching { DATE_FMT_SEC.parse(stamp)?.time ?: 0L }.getOrDefault(0L)
+    /** toybox 的日期可能是 `Dec  3 22:04`、`2025-12-03 22:04`，也可能是 `12月 3 22:04` */
+    private fun parseTime(stamp: String): Long {
+        DATE_FORMATS.forEach { fmt ->
+            runCatching { fmt.parse(stamp)?.time }.getOrNull()?.let { return it }
+        }
+        return 0L
     }
 
     // ---------------- 读 ----------------

@@ -82,6 +82,13 @@ object FileRepo {
 
     // ---------------- 目录枚举 ----------------
 
+    /** 这些一级目录直接交给 `ls -la`，比 Java 层枚举更完整 */
+    private val SYSTEM_ROOTS = setOf(
+        "/system", "/system_ext", "/vendor", "/product", "/odm", "/oem",
+        "/apex", "/data", "/data/local", "/data/local/tmp", "/proc", "/sys",
+        "/dev", "/mnt", "/storage", "/sdcard", "/init.rc"
+    )
+
     fun list(dir: File, showHidden: Boolean, sort: SortSpec): List<FileEntry> =
         listDetailed(dir, showHidden, sort).entries
 
@@ -97,10 +104,16 @@ object FileRepo {
 
         // 根目录与系统分区：普通 API 要么直接失败，要么只吐出零星几条（隐藏了大部分）。
         // 本地 sh（应用自己的 uid）就能完整枚举 /、/system、/vendor 这些公开区域，
-        // 不需要 Shizuku 或 Root —— 这也是「终端能看根目录」的同一个通道。
-        if (Shell.shellReady && (dir.absolutePath == "/" || (isSystemRestricted(dir) && !dir.canRead()))) {
-            val viaShell = Shell.list(dir.absolutePath, showHidden)
-            if (viaShell != null) return DirListing(sort(viaShell, sort), false, null)
+        // 不需要 Shizuku 或 Root —— 这正是终端里 `ls -la /` 的同一条通道。
+        // 一级系统目录一律走 shell：Java 的 File.list 会漏掉 SELinux 放行但 stat 失败的项，
+        // 而且在部分机型上对 / 直接返回 null。
+        val path = dir.absolutePath
+        val preferShell = path == "/" || path in SYSTEM_ROOTS || (isSystemRestricted(dir) && !dir.canRead())
+        if (Shell.shellReady && preferShell) {
+            val viaShell = Shell.list(path, showHidden)
+            if (viaShell != null && (viaShell.isNotEmpty() || !dir.canRead())) {
+                return DirListing(sort(viaShell, sort), false, null)
+            }
         }
 
         val names: Array<String>? = try {

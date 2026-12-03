@@ -63,7 +63,7 @@ class TerminalSession(
             env["LANG"] = "en_US.UTF-8"
             env["SHELL"] = shellPath
             env["ENV"] = "$home/.profile"
-            env["PS1"] = "\\e[32m\\u@sun\\e[0m:\\e[34m\\w\\e[0m\\$ "
+            env["PS1"] = "\\e[1;32m\\u@sun\\e[0m:\\e[1;34m\\w\\e[0m\\$ "
             env.remove("LD_PRELOAD")
             env.remove("LD_LIBRARY_PATH")
 
@@ -115,7 +115,7 @@ class TerminalSession(
         put(
             File(root, ".profile"),
             """
-            export PS1='\e[32m\u@sun\e[0m:\e[34m\w\e[0m\$ '
+            export PS1='\e[1;32m\u@sun\e[0m:\e[1;34m\w\e[0m\$ '
             export PATH="$home/bin:/system/bin:/system/xbin:/vendor/bin:/product/bin"
             export TERM=xterm-256color
             export HOME="$home"
@@ -135,24 +135,9 @@ class TerminalSession(
                 "if [ -z \"\$1\" ]; then echo '用法: open <目录>'; exit 1; fi\n" +
                 "echo \"在文件管理器中打开: \$1\"\n"
         )
-        put(
-            File(bin, "pkg"),
-            "#!/system/bin/sh\n" +
-                "echo '内置终端不带包管理。需要 apt/pacman 请安装 ZeroTermux 或 Termux。'\n" +
-                "echo '本终端定位是直接操作本机文件系统，与应用内的文件管理共用同一套权限。'\n"
-        )
-        put(
-            File(bin, "sun-help"),
-            "#!/system/bin/sh\n" +
-                "echo 'SunTerm 常用命令'\n" +
-                "echo '  ls / ll / la      列目录'\n" +
-                "echo '  cd / pwd          切换/显示目录'\n" +
-                "echo '  open <目录>       交给文件管理器打开'\n" +
-                "echo '  cat / less        看文件（less 需系统自带）'\n" +
-                "echo '  clear             清屏'\n" +
-                "echo '  exit              结束会话'\n" +
-                "echo '  其余按 /system/bin/sh 语法执行，支持管道、重定向、后台任务'\n"
-        )
+        // 只补最基础的几个别名，不写帮助文案：终端里 `ls`/`cd` 本身就是帮助
+        put(File(bin, "l"), "#!/system/bin/sh\nls -C \"$@\"\n")
+        put(File(bin, "pwd"), "#!/system/bin/sh\ncommand pwd \"$@\"\n")
     }
 
     // ---------------- 读写 ----------------
@@ -208,10 +193,33 @@ class TerminalSession(
         writer = null
     }
 
+    /**
+     * 当前工作目录。
+     *
+     * 没有 pty 控制通道可问，但提示符里就写着 `user@sun:/path$` ——
+     * 从最后一条提示符里取路径即可，`~` 换回 HOME。取不到就回 HOME。
+     */
+    fun cwd(): String {
+        val lines = buffer.screenText().lines()
+        for (i in lines.indices.reversed()) {
+            val line = lines[i]
+            val at = line.lastIndexOf("@sun:")
+            if (at < 0) continue
+            val rest = line.substring(at + 5)
+            val end = rest.indexOf('$')
+            if (end <= 0) continue
+            val raw = rest.substring(0, end).trim()
+            if (raw.startsWith("/")) return raw
+            if (raw == "~") return home
+            if (raw.startsWith("~/")) return home + raw.substring(1)
+        }
+        return home
+    }
+
     /** 会话标题：优先 OSC 设置的标题，否则用当前目录 */
     fun title(): String {
         val t = buffer.title
         if (t.isNotBlank()) return t
-        return "终端 $id"
+        return cwd().substringAfterLast('/').ifEmpty { "/" }
     }
 }

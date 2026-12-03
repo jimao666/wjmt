@@ -486,8 +486,8 @@ fun RemoteBrowserPage(
     if (showDelete && e != null) {
         AlertDialog(
             onDismissRequest = { showDelete = false; target = null },
-            containerColor = SunColors.Surface2,
-            shape = RoundedCornerShape(14.dp),
+            containerColor = SunColors.Surface4,
+            shape = SunShapes.Dialog,
             title = { Text("删除", color = SunColors.TextPrimary, fontSize = 15.sp) },
             text = {
                 Text(
@@ -538,8 +538,8 @@ fun RemoteBrowserPage(
     if (showInfo) {
         AlertDialog(
             onDismissRequest = { showInfo = false },
-            containerColor = SunColors.Surface2,
-            shape = RoundedCornerShape(14.dp),
+            containerColor = SunColors.Surface4,
+            shape = SunShapes.Dialog,
             title = { Text(mount.name, color = SunColors.TextPrimary, fontSize = 15.sp) },
             text = {
                 Column {
@@ -666,8 +666,8 @@ private fun TextPromptDialog(
     var text by remember { mutableStateOf(initial) }
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = SunColors.Surface2,
-        shape = RoundedCornerShape(14.dp),
+        containerColor = SunColors.Surface4,
+        shape = SunShapes.Dialog,
         title = { Text(title, color = SunColors.TextPrimary, fontSize = 15.sp) },
         text = {
             OutlinedTextField(
@@ -717,8 +717,8 @@ private fun RemoteActionSheet(
 ) {
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = SunColors.Surface2,
-        shape = RoundedCornerShape(14.dp),
+        containerColor = SunColors.Surface4,
+        shape = SunShapes.Dialog,
         title = {
             Text(entry.name, color = SunColors.TextPrimary, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         },

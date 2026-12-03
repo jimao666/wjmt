@@ -50,8 +50,8 @@ fun ToolPickerDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = SunColors.Surface2,
-        shape = SunShapes.Medium,
+        containerColor = SunColors.Surface4,
+        shape = SunShapes.Dialog,
         title = { Text("管理工具", color = SunColors.TextPrimary, fontSize = 15.sp) },
         text = {
             Column(

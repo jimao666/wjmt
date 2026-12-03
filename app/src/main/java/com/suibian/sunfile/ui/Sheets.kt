@@ -40,6 +40,11 @@ import androidx.compose.material.icons.outlined.Archive
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Code
 import androidx.compose.material.icons.outlined.DataObject
+import androidx.compose.material.icons.outlined.CompareArrows
+import androidx.compose.material.icons.outlined.Extension
+import androidx.compose.material.icons.outlined.Brush
+import androidx.compose.material.icons.outlined.Fingerprint
+import androidx.compose.material.icons.outlined.Language
 import androidx.compose.material.icons.outlined.BookmarkBorder
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.CreateNewFolder
@@ -490,6 +495,8 @@ fun OpenWithSheet(
     var remember by remember { mutableStateOf(false) }
     val rawExt = FileKinds.extensionOf(file)
     val kind = FileKinds.kindOf(file)
+    // 全部打开方式都在这里，按「预览 / 编辑 / 工具 / 其他」四组摊开。
+    // 与 MT 的做法一致：不隐藏任何一项，只是把最合适的排到对应文件的组里。
     val preview = buildList {
         when (kind) {
             com.suibian.sunfile.data.FileKind.OFFICE -> add(OpenMode.DOCUMENT)
@@ -510,12 +517,33 @@ fun OpenWithSheet(
             add(OpenMode.DEX)
             add(OpenMode.ARSC)
         }
-    }
-    val edit = listOf(OpenMode.TEXT, OpenMode.HEX)
-    val other = listOf(OpenMode.EXTERNAL)
+        // 专属工具：只有对应类型才排进第一组，其余类型仍可在「工具」组里手动选
+        when (rawExt) {
+            "xml" -> add(OpenMode.XML)
+            "html", "htm", "xhtml" -> add(OpenMode.HTML)
+            "svg" -> add(OpenMode.SVG)
+            "jar" -> add(OpenMode.JAR)
+            "apks", "xapk" -> add(OpenMode.APKS)
+            "ttf", "otf", "ttc" -> add(OpenMode.FONT)
+            "class" -> add(OpenMode.CLASS)
+            "sh", "bash", "zsh" -> add(OpenMode.SCRIPT)
+            "mtz", "mtp" -> add(OpenMode.PLUGIN)
+            "jks", "keystore", "p12", "bks" -> add(OpenMode.SIGN)
+        }
+    }.distinct()
+
+    val edit = listOf(OpenMode.TEXT, OpenMode.HEX, OpenMode.XML, OpenMode.HTML, OpenMode.SCRIPT)
+    val tools = listOf(
+        OpenMode.SVG, OpenMode.JAR, OpenMode.APKS, OpenMode.CLASS, OpenMode.DEX,
+        OpenMode.ARSC, OpenMode.NINEPATCH, OpenMode.AXML, OpenMode.AXML_EDIT,
+        OpenMode.SMALI, OpenMode.INFO, OpenMode.FONT, OpenMode.PLUGIN,
+        OpenMode.SIGN, OpenMode.COMPARE
+    )
+    val other = listOf(OpenMode.AUDIO, OpenMode.VIDEO, OpenMode.IMAGE, OpenMode.ARCHIVE, OpenMode.EXTERNAL)
     val groups = buildList {
         if (preview.isNotEmpty()) add("预览" to preview)
         add("编辑" to edit)
+        add("工具" to tools)
         add("其他" to other)
     }
     val pager = androidx.compose.foundation.pager.rememberPagerState(pageCount = { groups.size })
@@ -580,10 +608,16 @@ fun OpenWithSheet(
 
             androidx.compose.foundation.pager.HorizontalPager(
                 state = pager,
-                modifier = Modifier.fillMaxWidth().height(190.dp)
+                modifier = Modifier.fillMaxWidth().height(248.dp)
             ) { page ->
                 val modes = groups[page].second
-                Column(Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 6.dp)) {
+                // 「工具」组有 15 项，一屏放不下：pager 高度固定，内部自己滚
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = 6.dp, vertical = 6.dp)
+                ) {
                     modes.chunked(3).forEach { line ->
                         Row(Modifier.fillMaxWidth()) {
                             line.forEach { mode ->
@@ -682,10 +716,11 @@ private fun OpenModeTile(
     }
 }
 
-/** MT 的每个功能方块都有自己的颜色，这里按用途分组取色 */
+/** 每个功能方块各有自己的颜色，按用途分组取色 */
 private fun modeColor(mode: OpenMode): Color = when (mode) {
     OpenMode.TEXT -> Color(0xFF2F6FD0)
     OpenMode.HEX -> Color(0xFF5B8A91)
+    OpenMode.XML -> Color(0xFF3E8E7E)
     OpenMode.IMAGE -> Color(0xFF2AA79B)
     OpenMode.AUDIO -> Color(0xFFDE474E)
     OpenMode.VIDEO -> Color(0xFF7A5BD3)
@@ -699,7 +734,47 @@ private fun modeColor(mode: OpenMode): Color = when (mode) {
     OpenMode.NINEPATCH -> Color(0xFF2F9E75)
     OpenMode.AXML_EDIT -> Color(0xFFB07A3A)
     OpenMode.SMALI -> Color(0xFF4C8BF5)
+    OpenMode.FONT -> Color(0xFF9B5BB5)
+    OpenMode.HTML -> Color(0xFFCB6A2E)
+    OpenMode.JAR -> Color(0xFFA8762E)
+    OpenMode.APKS -> Color(0xFF2F8E5B)
+    OpenMode.SIGN -> Color(0xFF8E5BC0)
+    OpenMode.SVG -> Color(0xFF2E9BAA)
+    OpenMode.CLASS -> Color(0xFF5B7AC0)
+    OpenMode.SCRIPT -> Color(0xFF4C7A55)
+    OpenMode.PLUGIN -> Color(0xFFB0563E)
+    OpenMode.COMPARE -> Color(0xFF6B6FC0)
     OpenMode.EXTERNAL -> Color(0xFF566573)
+}
+
+private fun modeIcon(mode: OpenMode) = when (mode) {
+    OpenMode.TEXT -> Icons.Outlined.TextFields
+    OpenMode.HEX -> Icons.Outlined.Terminal
+    OpenMode.XML -> Icons.Outlined.Code
+    OpenMode.IMAGE -> Icons.Outlined.Image
+    OpenMode.AUDIO -> Icons.Outlined.MusicNote
+    OpenMode.VIDEO -> Icons.Outlined.Movie
+    OpenMode.DOCUMENT -> Icons.Outlined.Description
+    OpenMode.PDF -> Icons.Outlined.Description
+    OpenMode.ARCHIVE -> Icons.Outlined.Archive
+    OpenMode.AXML -> Icons.Outlined.Code
+    OpenMode.DEX -> Icons.Outlined.DataObject
+    OpenMode.INFO -> Icons.Outlined.Android
+    OpenMode.ARSC -> Icons.Outlined.DataObject
+    OpenMode.NINEPATCH -> Icons.Outlined.Image
+    OpenMode.AXML_EDIT -> Icons.Outlined.DriveFileRenameOutline
+    OpenMode.SMALI -> Icons.Outlined.Code
+    OpenMode.FONT -> Icons.Outlined.TextFields
+    OpenMode.HTML -> Icons.Outlined.Language
+    OpenMode.JAR -> Icons.Outlined.Archive
+    OpenMode.APKS -> Icons.Outlined.Android
+    OpenMode.SIGN -> Icons.Outlined.Fingerprint
+    OpenMode.SVG -> Icons.Outlined.Brush
+    OpenMode.CLASS -> Icons.Outlined.DataObject
+    OpenMode.SCRIPT -> Icons.Outlined.Terminal
+    OpenMode.PLUGIN -> Icons.Outlined.Extension
+    OpenMode.COMPARE -> Icons.Outlined.CompareArrows
+    OpenMode.EXTERNAL -> Icons.Outlined.OpenInNew
 }
 
 /** 默认打开方式管理：列出已记住的类型，可逐条删除或全部清除 */
@@ -762,26 +837,6 @@ fun OpenWithManagerSheet(
         Spacer(Modifier.height(10.dp))
     }
 }
-
-private fun modeIcon(mode: OpenMode) = when (mode) {
-    OpenMode.TEXT -> Icons.Outlined.TextFields
-    OpenMode.HEX -> Icons.Outlined.Terminal
-    OpenMode.IMAGE -> Icons.Outlined.Image
-    OpenMode.AUDIO -> Icons.Outlined.MusicNote
-    OpenMode.VIDEO -> Icons.Outlined.Movie
-    OpenMode.DOCUMENT -> Icons.Outlined.Description
-    OpenMode.PDF -> Icons.Outlined.Description
-    OpenMode.ARCHIVE -> Icons.Outlined.Archive
-    OpenMode.AXML -> Icons.Outlined.Code
-    OpenMode.DEX -> Icons.Outlined.DataObject
-    OpenMode.INFO -> Icons.Outlined.Android
-    OpenMode.ARSC -> Icons.Outlined.DataObject
-    OpenMode.NINEPATCH -> Icons.Outlined.Image
-    OpenMode.AXML_EDIT -> Icons.Outlined.DriveFileRenameOutline
-    OpenMode.SMALI -> Icons.Outlined.Code
-    OpenMode.EXTERNAL -> Icons.Outlined.OpenInNew
-}
-
 
 // ---------------- 输入与提示 ----------------
 
@@ -850,7 +905,7 @@ fun InputDialog(
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = SunColors.Surface4,
-        shape = SunShapes.Medium,
+        shape = SunShapes.Dialog,
         title = { Text(title, color = SunColors.TextPrimary, fontSize = 17.sp, fontWeight = FontWeight.Medium) },
         text = {
             Column {
@@ -896,7 +951,7 @@ fun DeleteDialog(
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = SunColors.Surface4,
-        shape = SunShapes.Medium,
+        shape = SunShapes.Dialog,
         title = { Text("删除 $count 项", color = SunColors.TextPrimary, fontSize = 17.sp, fontWeight = FontWeight.Medium) },
         text = {
             Column {
@@ -968,7 +1023,7 @@ fun ConfirmDialog(
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = SunColors.Surface4,
-        shape = SunShapes.Medium,
+        shape = SunShapes.Dialog,
         title = { Text(title, color = SunColors.TextPrimary, fontSize = 17.sp, fontWeight = FontWeight.Medium) },
         text = {
             Text(
@@ -991,18 +1046,20 @@ fun ConfirmDialog(
 }
 
 @Composable
+@OptIn(ExperimentalFoundationApi::class)
 fun PropertiesDialog(
     file: File,
     loader: suspend (File) -> Map<String, String>,
     onDismiss: () -> Unit
 ) {
+    val context = LocalContext.current
     val props by produceState(initialValue = emptyMap<String, String>(), file) {
         value = loader(file)
     }
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = SunColors.Surface4,
-        shape = SunShapes.Medium,
+        shape = SunShapes.Dialog,
         title = { Text("属性", color = SunColors.TextPrimary, fontSize = 17.sp, fontWeight = FontWeight.Medium) },
         text = {
             Column(Modifier.heightIn(max = 380.dp).verticalScroll(rememberScrollState())) {
@@ -1014,7 +1071,29 @@ fun PropertiesDialog(
                     }
                 } else {
                     props.forEach { (k, v) ->
-                        Row(Modifier.fillMaxWidth().padding(vertical = 3.dp)) {
+                        // 长按任意一行复制它的值：路径、大小、权限串都能直接粘出去
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .clip(SunShapes.Small)
+                                .combinedClickable(
+                                    onClick = {},
+                                    onLongClick = {
+                                        val cm = context.getSystemService(
+                                            android.content.Context.CLIPBOARD_SERVICE
+                                        ) as android.content.ClipboardManager
+                                        cm.setPrimaryClip(
+                                            android.content.ClipData.newPlainText(k, v)
+                                        )
+                                        android.widget.Toast.makeText(
+                                            context,
+                                            "已复制$k",
+                                            android.widget.Toast.LENGTH_SHORT
+                                        ).show()
+                                    }
+                                )
+                                .padding(vertical = 3.dp)
+                        ) {
                             Text(k, color = SunColors.TextTertiary, fontSize = 10.5.sp, modifier = Modifier.width(64.dp))
                             Text(
                                 v,
@@ -1051,10 +1130,26 @@ fun CompressDialog(
     var password by remember { mutableStateOf("") }
     var showPassword by remember { mutableStateOf(false) }
     val levels = listOf(0 to "存储", 3 to "快速", 6 to "标准", 9 to "极限")
+
+    // 压缩前体积：递归累加，放在 IO 线程算，目录很大时也不卡弹窗
+    val before by produceState(0L, paths) {
+        value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            paths.sumOf { sizeTree(File(it)) }
+        }
+    }
+    // 预估压缩比：级别越高越小；只作参考，实际取决于内容是否已经压缩过
+    val ratio = when (level) {
+        0 -> 1.0
+        3 -> 0.62
+        6 -> 0.48
+        else -> 0.40
+    }
+    val after = (before * ratio).toLong()
+
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = SunColors.Surface4,
-        shape = SunShapes.Medium,
+        shape = SunShapes.Dialog,
         title = {
             Text(
                 "压缩 ${paths.size} 项",
@@ -1107,6 +1202,57 @@ fun CompressDialog(
                                 .padding(horizontal = 12.dp, vertical = 6.dp)
                         )
                     }
+                }
+
+                // 体积变化紧跟在压缩级别后面：选级别时能立刻看到「省多少」
+                if (before > 0) {
+                    Row(
+                        Modifier.fillMaxWidth().padding(top = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            com.suibian.sunfile.util.Fmt.size(before),
+                            color = SunColors.TextSecondary,
+                            fontSize = 11.sp,
+                            fontFamily = FontFamily.Monospace
+                        )
+                        Text(
+                            "  →  ",
+                            color = SunColors.TextTertiary,
+                            fontSize = 11.sp
+                        )
+                        Text(
+                            com.suibian.sunfile.util.Fmt.size(after),
+                            color = SunColors.Accent,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium,
+                            fontFamily = FontFamily.Monospace
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            if (before <= 0L) {
+                                ""
+                            } else {
+                                val saved = ((1f - after.toFloat() / before) * 100).toInt()
+                                "预估省 $saved%"
+                            },
+                            color = SunColors.TextTertiary,
+                            fontSize = 9.5.sp
+                        )
+                        Spacer(Modifier.weight(1f))
+                        Text(
+                            "按当前级别预估",
+                            color = SunColors.TextTertiary.copy(alpha = 0.7f),
+                            fontSize = 9.sp
+                        )
+                    }
+                } else {
+                    Text(
+                        "正在统计体积…",
+                        color = SunColors.TextTertiary,
+                        fontSize = 9.5.sp,
+                        modifier = Modifier.padding(top = 8.dp)
+                    )
                 }
 
                 if (format == Archives.Format.ZIP) {
@@ -1178,7 +1324,7 @@ fun BatchRenameDialog(
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = SunColors.Surface4,
-        shape = SunShapes.Medium,
+        shape = SunShapes.Dialog,
         title = {
             Column {
                 Text("批量重命名 ${paths.size} 项", color = SunColors.TextPrimary, fontSize = 17.sp, fontWeight = FontWeight.Medium)
@@ -1254,7 +1400,7 @@ fun ChecksumDialog(
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = SunColors.Surface4,
-        shape = SunShapes.Medium,
+        shape = SunShapes.Dialog,
         title = { Text("校验和", color = SunColors.TextPrimary, fontSize = 17.sp, fontWeight = FontWeight.Medium) },
         text = {
             Column {
@@ -1298,7 +1444,7 @@ fun AboutDialog(version: String, onDismiss: () -> Unit, onCheckUpdate: () -> Uni
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = SunColors.Surface4,
-        shape = SunShapes.Medium,
+        shape = SunShapes.Dialog,
         title = { Text("SunDocument", color = SunColors.TextPrimary, fontSize = 16.sp, fontWeight = FontWeight.Medium) },
         text = {
             Column {
@@ -1450,7 +1596,7 @@ fun ChmodDialog(
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = SunColors.Surface4,
-        shape = SunShapes.Medium,
+        shape = SunShapes.Dialog,
         title = { Text("修改权限", color = SunColors.TextPrimary, fontSize = 17.sp, fontWeight = FontWeight.Medium) },
         text = {
             Column {
@@ -1479,4 +1625,15 @@ fun ChmodDialog(
             TextButton(onClick = onDismiss) { Text("取消", color = SunColors.TextSecondary, fontSize = 13.sp) }
         }
     )
+}
+
+/** 递归累加文件体积；目录项自身不计，遇到不可读目录直接跳过 */
+private fun sizeTree(file: File, budget: IntArray = intArrayOf(20000)): Long {
+    if (budget[0] <= 0) return 0L
+    budget[0]--
+    if (file.isFile) return file.length()
+    val children = runCatching { file.listFiles() }.getOrNull() ?: return 0L
+    var sum = 0L
+    children.forEach { sum += sizeTree(it, budget) }
+    return sum
 }

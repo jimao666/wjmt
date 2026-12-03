@@ -65,6 +65,7 @@ import com.suibian.sunfile.data.RemoteServer
 import com.suibian.sunfile.ui.theme.NumberStyle
 import com.suibian.sunfile.ui.theme.topBarBackground
 import com.suibian.sunfile.ui.theme.SunColors
+import com.suibian.sunfile.ui.theme.SunShapes
 import com.suibian.sunfile.util.Fmt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -196,8 +197,8 @@ fun AppsPage(onBack: () -> Unit) {
     detail?.let { app ->
         androidx.compose.material3.AlertDialog(
             onDismissRequest = { detail = null },
-            containerColor = SunColors.Surface2,
-            shape = RoundedCornerShape(14.dp),
+            containerColor = SunColors.Surface4,
+            shape = SunShapes.Dialog,
             title = { Text(app.label, color = SunColors.TextPrimary, fontSize = 15.sp) },
             text = {
                 Column {

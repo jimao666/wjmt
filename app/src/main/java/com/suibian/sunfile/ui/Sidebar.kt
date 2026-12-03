@@ -100,21 +100,23 @@ import kotlinx.coroutines.withContext
 enum class AppTool(
     val id: String,
     val label: String,
-    val icon: ImageVector
+    val icon: ImageVector,
+    /** 与网络/远程相关的工具：侧栏底部的「网络工具」弹窗只列这些 */
+    val network: Boolean = false
 ) {
     PLUGINS("plugins", "插件", Icons.Outlined.Extension),
     TERMINAL("terminal", "终端", Icons.Outlined.Terminal),
-    REMOTE("remote", "远程管理", Icons.Outlined.Router),
+    REMOTE("remote", "远程管理", Icons.Outlined.Router, network = true),
     APPS("apps", "已安装应用", Icons.Outlined.Apps),
     EDITOR("editor", "文本编辑器", Icons.Outlined.Description),
-    MCP("mcp", "MCP 服务", Icons.Outlined.Dns),
+    MCP("mcp", "MCP 服务", Icons.Outlined.Dns, network = true),
     COLOR("color", "取色器", Icons.Outlined.Palette),
     SIGN("sign", "签名密钥", Icons.Outlined.Fingerprint),
     SMALI("smali", "Smali 指令", Icons.Outlined.Code),
     PASSWORD("password", "常用密码", Icons.Outlined.Key),
     MUSIC("music", "音乐播放器", Icons.Outlined.MusicNote),
-    STREAM("stream", "流媒体播放器", Icons.Outlined.PlayCircleOutline),
-    PAYLOAD("payload", "远程 Payload", Icons.Outlined.Send),
+    STREAM("stream", "流媒体播放器", Icons.Outlined.PlayCircleOutline, network = true),
+    PAYLOAD("payload", "远程 Payload", Icons.Outlined.Send, network = true),
     SYSINFO("sysinfo", "系统信息", Icons.Outlined.Memory),
     TRASH("trash", "回收站", Icons.Outlined.Delete);
 
@@ -161,6 +163,7 @@ fun SidebarContent(
     onAddNetwork: () -> Unit,
     onManageGroups: () -> Unit,
     onManageTools: () -> Unit,
+    onNetworkTools: () -> Unit,
     onSettings: () -> Unit,
     onOpenTool: (AppTool) -> Unit,
     onOpenNetwork: (NetworkMount) -> Unit,
@@ -201,7 +204,13 @@ fun SidebarContent(
                     .size(26.dp)
                     .clip(RoundedCornerShape(7.dp))
                     // 唯一的品牌色块：主蓝底 + 白字，是整条侧栏里唯一允许的实心蓝
-                    .background(SunColors.Accent, RoundedCornerShape(7.dp)),
+                    // 品牌块用蓝→紫的斜向渐变，给侧栏一个手绘感的落点
+                    .background(
+                        androidx.compose.ui.graphics.Brush.linearGradient(
+                            listOf(SunColors.Accent, SunColors.AccentPink)
+                        ),
+                        RoundedCornerShape(7.dp)
+                    ),
                 contentAlignment = Alignment.Center
             ) {
                 Text(
@@ -271,7 +280,7 @@ fun SidebarContent(
         AnimatedVisibility(netOpen, enter = expandVertically(), exit = shrinkVertically()) {
             Column {
                 if (networks.isEmpty()) {
-                    EmptyHint("长按顶部三点可添加")
+                    EmptyHint("还没有网络存储")
                 } else {
                     networks.forEach { net ->
                         NetworkRow(
@@ -317,18 +326,18 @@ fun SidebarContent(
                         .fillMaxWidth()
                         .padding(horizontal = 8.dp)
                         .clip(RoundedCornerShape(7.dp))
-                        .clickable { onManageTools() }
+                        .clickable { onNetworkTools() }
                         .padding(start = 8.dp, end = 12.dp, top = 9.dp, bottom = 9.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Icon(
-                        Icons.Outlined.Tune,
+                        Icons.Outlined.Router,
                         null,
                         tint = SunColors.OnTopBarMuted,
                         modifier = Modifier.size(15.dp)
                     )
                     Spacer(Modifier.width(12.dp))
-                    Text("管理工具", color = SunColors.OnTopBarMuted, fontSize = 12.5.sp)
+                    Text("网络工具", color = SunColors.OnTopBarMuted, fontSize = 12.5.sp)
                 }
             }
         }

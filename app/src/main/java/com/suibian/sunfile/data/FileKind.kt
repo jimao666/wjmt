@@ -6,21 +6,32 @@ import java.io.File
 enum class FileKind { DIR, TEXT, IMAGE, AUDIO, VIDEO, ARCHIVE, APK, PDF, OFFICE, BINARY }
 
 enum class OpenMode(val label: String) {
-    TEXT("文本编辑器"),
-    HEX("十六进制编辑器"),
-    IMAGE("图片查看器"),
-    AUDIO("音乐播放器"),
-    VIDEO("视频播放器"),
+    TEXT("编辑文本"),
+    HEX("十六进制"),
+    XML("Xml 功能"),
+    INFO("Apk 信息"),
+    FONT("查看字体"),
+    HTML("HTML 功能"),
+    JAR("Jar 功能"),
+    ARCHIVE("浏览压缩包"),
+    AUDIO("播放音乐"),
+    DEX("Dex 功能"),
+    APKS("Apks 功能"),
+    SIGN("导入签名"),
+    SVG("Svg 功能"),
+    CLASS("Class 功能"),
+    IMAGE("查看图片"),
+    VIDEO("播放视频"),
+    ARSC("Arsc 功能"),
+    SCRIPT("Linux 脚本"),
+    PLUGIN("插件信息"),
+    NINEPATCH("点九编辑"),
+    COMPARE("对比结果"),
     DOCUMENT("文档查看器"),
     PDF("PDF 阅读器"),
-    ARCHIVE("压缩包浏览器"),
     AXML("AXML 反编译"),
-    DEX("Dex 结构浏览"),
-    INFO("安装包信息"),
-    ARSC("资源表编辑"),
     AXML_EDIT("清单编辑"),
     SMALI("Smali 编辑"),
-    NINEPATCH("点九图编辑"),
     EXTERNAL("用其他应用打开")
 }
 
@@ -132,7 +143,20 @@ object FileKinds {
         // 点九图与资源表有自己的编辑器，别落到普通图片查看器 / 十六进制里
         if (name.endsWith(".9.png")) return OpenMode.NINEPATCH
         if (name.endsWith(".arsc")) return OpenMode.ARSC
-        if (name.endsWith(".apk") || name.endsWith(".apks")) return null
+        // 有专属工具的扩展名先各回各家
+        when (name.substringAfterLast('.', "")) {
+            "ttf", "otf", "ttc" -> return OpenMode.FONT
+            "jar" -> return OpenMode.JAR
+            "apks", "xapk" -> return OpenMode.APKS
+            "class" -> return OpenMode.CLASS
+            "svg" -> return OpenMode.SVG
+            "sh", "bash", "zsh" -> return OpenMode.SCRIPT
+            "mtz", "mtp" -> return OpenMode.PLUGIN
+            "xml" -> return OpenMode.XML
+            "html", "htm", "xhtml" -> return OpenMode.HTML
+            "jks", "keystore", "p12", "bks" -> return OpenMode.SIGN
+        }
+        if (name.endsWith(".apk")) return null
         return when (kindOf(file)) {
         FileKind.DIR -> null
         FileKind.TEXT -> OpenMode.TEXT
