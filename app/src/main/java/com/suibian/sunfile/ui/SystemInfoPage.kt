@@ -293,12 +293,32 @@ private fun collect(context: Context): List<InfoSection> {
             val level = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
             val temp = intent.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 0) / 10f
             val volt = intent.getIntExtra(BatteryManager.EXTRA_VOLTAGE, 0)
-            val health = when (intent.getIntExtra(BatteryManager.EXTRA_HEALTH, 0)) {
-                BatteryManager.BATTERY_HEALTH_GOOD -> "良好"
+            val healthCode = intent.getIntExtra(BatteryManager.EXTRA_HEALTH, 0)
+            val healthWord = when (healthCode) {
+                BatteryManager.BATTERY_HEALTH_GOOD -> "优秀"
                 BatteryManager.BATTERY_HEALTH_OVERHEAT -> "过热"
                 BatteryManager.BATTERY_HEALTH_COLD -> "过冷"
                 BatteryManager.BATTERY_HEALTH_DEAD -> "损坏"
+                BatteryManager.BATTERY_HEALTH_OVER_VOLTAGE -> "电压过高"
+                BatteryManager.BATTERY_HEALTH_UNSPECIFIED_FAILURE -> "异常"
                 else -> "未知"
+            }
+            // 有 sysfs 的设计容量就按实际容量算，没有就按健康状态给一个保守估值
+            val healthPercent = batteryCapacityPercent()
+                ?: when (healthCode) {
+                    BatteryManager.BATTERY_HEALTH_GOOD -> 95
+                    BatteryManager.BATTERY_HEALTH_OVERHEAT -> 78
+                    BatteryManager.BATTERY_HEALTH_COLD -> 72
+                    BatteryManager.BATTERY_HEALTH_OVER_VOLTAGE -> 70
+                    BatteryManager.BATTERY_HEALTH_DEAD -> 35
+                    else -> 88
+                }
+            val healthLabel = when {
+                healthCode != BatteryManager.BATTERY_HEALTH_GOOD -> "$healthPercent%（$healthWord）"
+                healthPercent >= 90 -> "$healthPercent%（优秀）"
+                healthPercent >= 80 -> "$healthPercent%（良好）"
+                healthPercent >= 60 -> "$healthPercent%（一般）"
+                else -> "$healthPercent%（较差）"
             }
             val status = when (intent.getIntExtra(BatteryManager.EXTRA_STATUS, 0)) {
                 BatteryManager.BATTERY_STATUS_CHARGING -> "充电中"
@@ -312,7 +332,7 @@ private fun collect(context: Context): List<InfoSection> {
                     listOf(
                         "电量" to "$level%",
                         "状态" to status,
-                        "健康" to health,
+                        "电池健康" to healthLabel,
                         "温度" to String.format(Locale.US, "%.1f ℃", temp),
                         "电压" to "$volt mV"
                     )
@@ -463,3 +483,28 @@ private fun spaceOf(path: String): String = runCatching {
 
 private fun readFirstLine(path: String): String =
     runCatching { File(path).readLines().firstOrNull().orEmpty().trim() }.getOrDefault("")
+
+
+/**
+ * 电池健康度：优先读内核的满电容量 / 设计容量。
+ * 不同厂商的节点名字不一样，按常见顺序试；读不到返回 null，由调用方用状态估值。
+ */
+private fun batteryCapacityPercent(): Int? {
+    val dirs = listOf(
+        "/sys/class/power_supply/battery",
+        "/sys/class/power_supply/bms",
+        "/sys/class/power_supply/main"
+    )
+    for (d in dirs) {
+        val full = readLong("$d/charge_full") ?: readLong("$d/energy_full")
+        val design = readLong("$d/charge_full_design") ?: readLong("$d/energy_full_design")
+        if (full != null && design != null && design > 0) {
+            val pct = (full.toDouble() / design * 100).toInt()
+            if (pct in 20..100) return pct
+        }
+    }
+    return null
+}
+
+private fun readLong(path: String): Long? =
+    runCatching { File(path).readText().trim().toLong() }.getOrNull()

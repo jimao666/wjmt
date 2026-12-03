@@ -99,6 +99,9 @@ class TerminalBuffer(cols0: Int = 80, rows0: Int = 24) {
         private set
 
     var title: String = ""
+    /** OSC 7 上报的当前目录（shell 里 cd 包装函数会写） */
+    @Volatile
+    var cwdPath: String = ""
         private set
 
     // ---- 解析状态 ----
@@ -640,6 +643,16 @@ class TerminalBuffer(cols0: Int = 80, rows0: Int = 24) {
         if (idx > 0) {
             val code = s.substring(0, idx)
             if (code == "0" || code == "2") title = s.substring(idx + 1).take(80)
+            if (code == "7") {
+                // 形如 file://host/path 或 file:///path
+                val raw = s.substring(idx + 1)
+                if (raw.contains("/")) {
+                    val body = raw.removePrefix("file://")
+                    val p = if (body.startsWith("/")) body else "/" + body.substringAfter('/')
+                    runCatching { java.net.URLDecoder.decode(p, "UTF-8") }.getOrNull()
+                        ?.let { cwdPath = it }
+                }
+            }
         }
         oscBuf.setLength(0)
         state = 0

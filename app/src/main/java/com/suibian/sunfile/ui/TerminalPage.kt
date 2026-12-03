@@ -160,6 +160,8 @@ fun TerminalPage(
     val keyboard = LocalSoftwareKeyboardController.current
     val focus = remember { FocusRequester() }
     var field by remember { mutableStateOf(TextFieldValue("")) }
+    // 已经发给 shell 的本地镜像：用来算「新增 / 删除」的差集，退格才能真的删字
+    var sent by remember { mutableStateOf("") }
 
     val measurer = rememberTextMeasurer(cacheSize = 1024)
     val density = LocalDensity.current
@@ -464,6 +466,7 @@ fun TerminalPage(
             KeyCap("$") { sendKey("$") }
             KeyCap("&") { sendKey("&") }
             KeyCap(";") { sendKey(";") }
+            KeyCap("⌫") { sendKey("\u007f") }
             KeyCap("↩") { sendKey("\r") }
         }
 
@@ -502,13 +505,29 @@ fun TerminalPage(
                 BasicTextField(
                     value = field,
                     onValueChange = { v ->
-                        // 输入法组词期间不发送，等候选词确定后再送，避免把拼音打进 shell
+                        // 组词期间只更新本地，不回显拼音；提交后按差集发送：
+                        // 新增字符直接送，退格送 DEL，替换先删后补。
                         if (v.composition == null) {
-                            val text = v.text
-                            if (text.isNotEmpty()) {
-                                send(text)
+                            val next = v.text
+                            if (next.contains('\n')) {
+                                send("\r")
                                 field = TextFieldValue("")
+                                sent = ""
                             } else {
+                                if (next.startsWith(sent)) {
+                                    val add = next.substring(sent.length)
+                                    if (add.isNotEmpty()) send(add)
+                                } else {
+                                    var common = 0
+                                    while (common < next.length && common < sent.length &&
+                                        next[common] == sent[common]
+                                    ) common++
+                                    val del = sent.length - common
+                                    if (del > 0) send("\u007f".repeat(del))
+                                    val add = next.substring(common)
+                                    if (add.isNotEmpty()) send(add)
+                                }
+                                sent = next
                                 field = v
                             }
                         } else {
@@ -517,7 +536,9 @@ fun TerminalPage(
                         kbVisible = true
                     },
                     textStyle = TextStyle(
-                        color = TermFg,
+                        // 文字已经由 shell 回显在终端里；本地只留一个看不见的光标，
+                        // 组词时再显示候选文字，避免同一行出现两遍
+                        color = if (field.composition != null) TermFg else Color.Transparent,
                         fontSize = 11.5.sp,
                         fontFamily = FontFamily.Monospace
                     ),
@@ -529,7 +550,12 @@ fun TerminalPage(
                         .onPreviewKeyEvent { e ->
                             if (e.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
                             when (e.key) {
-                                Key.Enter -> { send("\r"); true }
+                                Key.Enter -> {
+                                    send("\r")
+                                    field = TextFieldValue("")
+                                    sent = ""
+                                    true
+                                }
                                 Key.Backspace -> { send("\u007f"); true }
                                 Key.Escape -> { send("\u001b"); true }
                                 Key.Tab -> { send("\t"); true }

@@ -79,6 +79,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -283,6 +284,11 @@ fun EditorOverlay(
     var burstKey by remember { mutableIntStateOf(0) }
     var completion by remember { mutableStateOf<CompletionResult?>(null) }
     var completionIndex by remember { mutableIntStateOf(0) }
+    // 片段展开后的占位符：Tab 依次跳转，Esc 结束
+    var snippetStops by remember { mutableStateOf<List<IntRange>>(emptyList()) }
+    var snippetIndex by remember { mutableIntStateOf(0) }
+    // 捏合缩放时锁定的锚点：屏幕位置不变，只改字号
+    var zoomAnchor by remember { mutableStateOf<Pair<Float, Float>?>(null) }
     var encodingMenu by remember { mutableStateOf(false) }
     var previewOpen by remember { mutableStateOf(false) }
 
@@ -358,7 +364,10 @@ fun EditorOverlay(
             completion = null
             return
         }
-        val next = CompletionEngine.suggest(state.lang, tv.text, tv.selection.start, 6)
+        val next = CompletionEngine.suggest(
+            state.lang, tv.text, tv.selection.start, 6,
+            baseDir = (state.file ?: file).parentFile
+        )
         if (next?.typed != completion?.typed || next?.replaceEnd != completion?.replaceEnd) {
             completionIndex = 0
         }
@@ -369,6 +378,20 @@ fun EditorOverlay(
         val c = completion ?: return
         val start = c.replaceStart.coerceIn(0, value.text.length)
         val end = c.replaceEnd.coerceIn(start, value.text.length)
+        val body = item.snippetBody
+        if (body != null) {
+            val exp = CompletionEngine.expandSnippet(body)
+            val newText = value.text.substring(0, start) + exp.text + value.text.substring(end)
+            val stops = exp.stops.map { (start + it.first)..(start + it.last) }
+            snippetStops = stops
+            snippetIndex = 0
+            val sel = stops.firstOrNull()?.let { TextRange(it.first, it.last + 1) }
+                ?: TextRange(start + exp.firstCursor)
+            value = TextFieldValue(newText, sel)
+            completion = null
+            vm.updateText(newText)
+            return
+        }
         val newText = value.text.substring(0, start) + item.insert + value.text.substring(end)
         val caret = (start + item.insert.length - item.caretBack).coerceIn(0, newText.length)
         value = TextFieldValue(newText, TextRange(caret))
@@ -376,9 +399,34 @@ fun EditorOverlay(
         vm.updateText(newText)
     }
 
+    /** Tab 在片段占位符之间跳；没有片段时返回 false 交给输入框 */
+    fun jumpSnippet(): Boolean {
+        if (snippetStops.isEmpty()) return false
+        if (snippetIndex >= snippetStops.size) {
+            snippetStops = emptyList()
+            snippetIndex = 0
+            return false
+        }
+        val r = snippetStops[snippetIndex]
+        snippetIndex++
+        value = value.copy(selection = TextRange(r.first, (r.last + 1).coerceAtMost(value.text.length)))
+        return true
+    }
+
     // 外接键盘：↑↓ 选择、Tab/Enter 接受、Esc 关闭
     fun onKeyEvent(e: KeyEvent): Boolean {
-        val c = completion ?: return false
+        val c = completion
+        if (c == null) {
+            return when {
+                e.key == Key.Tab && snippetStops.isNotEmpty() -> jumpSnippet()
+                e.key == Key.Escape && snippetStops.isNotEmpty() -> {
+                    snippetStops = emptyList()
+                    snippetIndex = 0
+                    true
+                }
+                else -> false
+            }
+        }
         return when (e.key) {
             Key.Tab, Key.Enter -> {
                 if (c.items.isNotEmpty()) {
@@ -425,6 +473,11 @@ fun EditorOverlay(
     }
 
     val lineHeight = (fontSize * 1.55f).sp
+    val density = LocalDensity.current
+    val lineHpx = with(density) { lineHeight.toPx() }
+    val topPadPx = with(density) { 8.dp.toPx() }
+    val vScroll = rememberScrollState()
+    val hScroll = rememberScrollState()
     val textColor = SunColors.TextPrimary
     val textStyle = remember(fontSize, textColor) {
         TextStyle(
@@ -688,13 +741,21 @@ fun EditorOverlay(
                     .bringIntoViewResponder(KeepViewportResponder)
                     .background(SunColors.Bg)
                     // 双指捏合：先按图层缩放预览，松手才提交字号，避免每帧整段重排
-                    .pointerInput(Unit) {
+                    .pointerInput(lineHpx) {
                         awaitEachGesture {
                             awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
                             var acc = 1f
+                            var anchorY = -1f
+                            var anchorLine = 0f
                             while (true) {
                                 val event = awaitPointerEvent(PointerEventPass.Initial)
                                 if (event.changes.size >= 2) {
+                                    if (anchorY < 0f) {
+                                        // 以两指中心为锚：这一点下面的代码在缩放前后保持不动
+                                        val cy = event.changes.map { it.position.y }.average().toFloat()
+                                        anchorY = cy
+                                        anchorLine = (vScroll.value + cy - topPadPx) / lineHpx
+                                    }
                                     val z = event.calculateZoom()
                                     if (z != 1f && z > 0f) {
                                         acc = (acc * z).coerceIn(0.18f, 4.5f)
@@ -706,17 +767,14 @@ fun EditorOverlay(
                             }
                             val next = (liveFontSize * acc).roundToInt().coerceIn(6, 30)
                             zoomPreview = 1f
-                            if (next != fontSize) {
+                            if (next != liveFontSize) {
+                                if (anchorY >= 0f) zoomAnchor = anchorLine to anchorY
                                 fontSize = next
                                 onEditorPrefs(next, null, null, null)
                             }
                         }
                     }
             ) {
-                val density = LocalDensity.current
-                val lineHpx = with(density) { lineHeight.toPx() }
-                val vScroll = rememberScrollState()
-                val hScroll = rememberScrollState()
                 val topPad = 8.dp
                 val minFieldHeight = (maxHeight - topPad * 2).coerceAtLeast(40.dp)
 
@@ -784,7 +842,12 @@ fun EditorOverlay(
                         BasicTextField(
                             value = value,
                             onValueChange = { nv ->
+                                val oldText = value.text
                                 val smart = if (heavy) nv else Syntax.smartEdit(nv, value)
+                                // 片段占位符要跟着编辑一起平移，否则 Tab 会跳到旧位置
+                                if (snippetStops.isNotEmpty() && smart.text != oldText) {
+                                    snippetStops = shiftStops(oldText, smart.text, snippetStops)
+                                }
                                 value = smart
                                 if (!heavy) refreshSuggestions(smart) else completion = null
                             },
@@ -839,6 +902,16 @@ fun EditorOverlay(
                             CompletionDoc(comp.items.getOrNull(completionIndex.coerceIn(0, comp.items.lastIndex)))
                         }
                     }
+                }
+
+                // 缩放提交后，把锚点那一行滚回原来的屏幕位置：视觉焦点不漂移
+                LaunchedEffect(zoomAnchor, fontSize) {
+                    val a = zoomAnchor ?: return@LaunchedEffect
+                    withFrameNanos { }
+                    val newLineH = with(density) { (fontSize * 1.55f).sp.toPx() }
+                    val target = (a.first * newLineH - a.second + topPadPx).toInt()
+                    vScroll.scrollTo(target.coerceAtLeast(0))
+                    zoomAnchor = null
                 }
 
                 // 光标进入可视区外时做最小滚动：既不跳回第一行，也不会让光标跑出屏幕
@@ -1453,6 +1526,7 @@ private fun CompletionRow(item: CompletionItem, active: Boolean, onClick: () -> 
         CompletionKind.MEMBER -> SunColors.Accent
         CompletionKind.TYPE -> SunColors.Warning
         CompletionKind.WORD -> SunColors.TextTertiary
+        CompletionKind.PATH -> SunColors.FileName
     }
     Row(
         Modifier
@@ -1496,7 +1570,7 @@ private fun CompletionRow(item: CompletionItem, active: Boolean, onClick: () -> 
             modifier = Modifier.weight(1f)
         )
         Spacer(Modifier.width(6.dp))
-        Text(item.detail, color = SunColors.TextTertiary, fontSize = 8.5.sp, maxLines = 1)
+        Text(item.menu, color = badge.copy(alpha = 0.85f), fontSize = 8.sp, maxLines = 1)
     }
 }
 
@@ -1586,4 +1660,33 @@ private fun fuzzyHit(query: String, text: String): Int? {
         }
     }
     return if (i == query.length) score else null
+}
+
+
+/**
+ * 文本改动后平移片段占位符区间：只处理「单段替换」——
+ * 输入、退格、粘贴都符合这个形状，足够覆盖编辑器里的实际操作。
+ */
+private fun shiftStops(old: String, new: String, stops: List<IntRange>): List<IntRange> {
+    if (stops.isEmpty()) return stops
+    var prefix = 0
+    while (prefix < old.length && prefix < new.length && old[prefix] == new[prefix]) prefix++
+    var suffix = 0
+    while (suffix < old.length - prefix && suffix < new.length - prefix &&
+        old[old.length - 1 - suffix] == new[new.length - 1 - suffix]
+    ) suffix++
+    val changedEnd = old.length - suffix
+    val delta = new.length - old.length
+
+    fun map(p: Int): Int = when {
+        p >= changedEnd -> p + delta
+        p >= prefix -> prefix
+        else -> p
+    }.coerceIn(0, new.length)
+
+    return stops.map { r ->
+        val a = map(r.first)
+        val b = map(r.last)
+        a..b.coerceAtLeast(a)
+    }
 }

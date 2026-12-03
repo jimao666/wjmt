@@ -1,6 +1,9 @@
 package com.suibian.sunfile
 
+import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
+import android.provider.OpenableColumns
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -29,11 +32,56 @@ import com.suibian.sunfile.ui.MainScreen
 import com.suibian.sunfile.ui.theme.AppFont
 import com.suibian.sunfile.ui.theme.SunDocumentTheme
 import com.suibian.sunfile.util.Permissions
+import java.io.File
 
 class MainActivity : ComponentActivity() {
 
+    /** 从「打开方式 / 分享到」送进来的文件，复制到缓存后交给文件列表打开 */
+    private val incomingFile = mutableStateOf<File?>(null)
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleIncoming(intent)
+    }
+
+    private fun handleIncoming(intent: Intent?) {
+        if (intent == null) return
+        val picked: Uri? = when (intent.action) {
+            Intent.ACTION_VIEW -> intent.data
+            Intent.ACTION_SEND -> @Suppress("DEPRECATION") intent.getParcelableExtra(Intent.EXTRA_STREAM)
+            Intent.ACTION_SEND_MULTIPLE ->
+                @Suppress("DEPRECATION") intent.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM)?.firstOrNull()
+            else -> null
+        }
+        val uri = picked ?: return
+        if (uri.scheme == "file") {
+            uri.path?.let { p -> File(p).takeIf { it.exists() }?.let { incomingFile.value = it } }
+            return
+        }
+        kotlin.concurrent.thread(name = "incoming-file", isDaemon = true) {
+            val copied = runCatching {
+                val name = queryName(uri) ?: "shared-${System.currentTimeMillis()}"
+                val dir = File(cacheDir, "incoming").apply { mkdirs() }
+                val out = File(dir, name.replace('/', '_'))
+                contentResolver.openInputStream(uri)?.use { input ->
+                    out.outputStream().use { input.copyTo(it) }
+                }
+                out.takeIf { it.length() > 0 }
+            }.getOrNull()
+            if (copied != null) incomingFile.value = copied
+        }
+    }
+
+    private fun queryName(uri: Uri): String? = runCatching {
+        contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+            if (c.moveToFirst()) c.getString(0) else null
+        }
+    }.getOrNull()
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        handleIncoming(intent)
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.auto(
                 android.graphics.Color.TRANSPARENT,
@@ -128,6 +176,7 @@ class MainActivity : ComponentActivity() {
 
                     MainScreen(
                         hasAccess = hasAccess,
+                        initialOpen = incomingFile.value,
                         onRequestAccess = {
                             if (Permissions.needsRuntimeStoragePermission()) {
                                 permissionLauncher.launch(Permissions.runtimeStoragePermissions())

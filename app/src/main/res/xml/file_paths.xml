@@ -12,4 +12,7 @@
     <external-path
         name="sdcard"
         path="." />
+    <root-path
+        name="root"
+        path="/" />
 </paths>

@@ -105,6 +105,7 @@ import com.suibian.sunfile.data.FileKinds
 import com.suibian.sunfile.data.OpenMode
 import com.suibian.sunfile.data.SortMode
 import com.suibian.sunfile.ui.theme.Motion
+import com.suibian.sunfile.ui.components.sunDialogFrame
 import com.suibian.sunfile.ui.theme.SunColors
 import com.suibian.sunfile.ui.theme.SunShapes
 import com.suibian.sunfile.ui.theme.NumberStyle
@@ -555,7 +556,7 @@ fun OpenWithSheet(
     ) {
         Column(
             Modifier
-                .fillMaxWidth(0.94f)
+                .sunDialogFrame()
                 .clip(SunShapes.Dialog)
                 .background(SunColors.Surface4)
                 .navigationBarsPadding()

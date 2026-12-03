@@ -1,12 +1,25 @@
 package com.suibian.sunfile.ui.editor
 
+import java.io.File
+
 /**
- * 代码补全引擎（对齐 VS Code 的行为）：
- *  - 前缀 / 驼峰 / 子序列三级模糊匹配，逐字符记录命中位置用于高亮
- *  - 文档内标识符按出现频次加权，同文件定义的符号额外提权
- *  - 根据光标前的字符推断语义上下文：成员访问、import、注解、普通位置
- *  - 每一项都带一句说明，浮层下方展示「它是干什么用的」
- *  - 返回替换区间，接受补全时只替换正在输入的这个词
+ * 代码补全引擎。
+ *
+ * 结构对着 nvim-cmp 的「多来源 + 优先级」模型做：
+ *
+ *  | 来源        | 优先级 | 内容                                   |
+ *  |-------------|--------|----------------------------------------|
+ *  | 本文件符号  | 1000   | 本文档里 fun/class/val 定义的名字       |
+ *  | 注解        | 950    | @Override / @Composable …              |
+ *  | 类型/导入   | 900    | import 场景下的常见 FQCN                |
+ *  | 片段        | 750    | 带 ${1:占位符} 的代码模板，Tab 可跳转   |
+ *  | 成员        | 700    | 常见 API + 本文档里出现过的 .member     |
+ *  | 关键字      | 600    | 当前语言关键字                          |
+ *  | 路径        | 500    | 引号内的相对/绝对路径                   |
+ *  | 缓冲词      | 250    | 文档中出现过的标识符，按频次加权        |
+ *
+ * 匹配用「前缀 → 驼峰 → 子序列」三级评分，命中字符会回传给界面加粗；
+ * 每一项都带一句说明，浮层底部展开，像 nvim-cmp 的 documentation 窗口。
  */
 
 enum class CompletionKind(val tag: String, val label: String) {
@@ -15,8 +28,16 @@ enum class CompletionKind(val tag: String, val label: String) {
     SYMBOL("F", "本文件"),
     MEMBER("M", "成员"),
     TYPE("T", "类型"),
-    WORD("W", "文中词")
+    WORD("W", "文中词"),
+    PATH("P", "路径")
 }
+
+data class SnippetDef(
+    val key: String,
+    val body: String,
+    val title: String,
+    val doc: String
+)
 
 data class CompletionItem(
     val label: String,
@@ -29,7 +50,11 @@ data class CompletionItem(
     /** 一句话说明这个补全项是做什么的 */
     val documentation: String = "",
     /** 插入后光标相对文本末尾的偏移（用 0 表示放到末尾） */
-    val caretBack: Int = 0
+    val caretBack: Int = 0,
+    /** 片段原文（含 ${1:…} 占位符）；为空表示普通插入 */
+    val snippetBody: String? = null,
+    /** 右侧来源标签，例如 [片段] / [成员] */
+    val menu: String = kind.label
 )
 
 data class CompletionResult(
@@ -39,9 +64,18 @@ data class CompletionResult(
     val typed: String
 )
 
+/** 片段展开结果：文本 + 占位符区间（按出现顺序） */
+data class SnippetExpansion(
+    val text: String,
+    val stops: List<IntRange>,
+    /** 第一个光标位置；没有占位符时等于文本长度 */
+    val firstCursor: Int
+)
+
 object CompletionEngine {
 
-    private const val MAX_LABEL = 48
+    private const val MAX_LABEL = 60
+    private const val MAX_ITEMS = 120
 
     // ---------------- 常用成员库 ----------------
 
@@ -138,6 +172,19 @@ object CompletionEngine {
             Triple("catch()", "Promise", "Promise 失败回调"),
             Triple("json()", "Promise<any>", "把响应体解析为 JSON")
         ),
+        Lang.TYPESCRIPT to listOf(
+            Triple("length", "number", "长度"),
+            Triple("map()", "T[]", "映射为新数组"),
+            Triple("filter()", "T[]", "按条件筛选"),
+            Triple("forEach()", "void", "遍历"),
+            Triple("reduce()", "U", "归约为单个值"),
+            Triple("push()", "number", "尾部追加"),
+            Triple("includes()", "boolean", "是否包含"),
+            Triple("split()", "string[]", "按分隔符切分"),
+            Triple("trim()", "string", "去掉首尾空白"),
+            Triple("then()", "Promise<T>", "Promise 成功回调"),
+            Triple("catch()", "Promise<T>", "Promise 失败回调")
+        ),
         Lang.PYTHON to listOf(
             Triple("append()", "None", "列表尾部追加"),
             Triple("extend()", "None", "用另一个列表扩展"),
@@ -156,10 +203,26 @@ object CompletionEngine {
             Triple("readlines()", "list", "按行读取为列表"),
             Triple("write()", "int", "写入并返回字符数"),
             Triple("close()", "None", "关闭资源")
+        ),
+        Lang.GO to listOf(
+            Triple("Error()", "string", "实现 error 接口"),
+            Triple("String()", "string", "实现 Stringer 接口"),
+            Triple("Write()", "(int, error)", "写入字节"),
+            Triple("Read()", "(int, error)", "读取字节"),
+            Triple("Close()", "error", "关闭资源")
+        ),
+        Lang.RUST to listOf(
+            Triple("unwrap()", "T", "取 Result/Option 的值，失败会 panic"),
+            Triple("expect()", "T", "同 unwrap，panic 时带说明"),
+            Triple("iter()", "Iter", "产生迭代器"),
+            Triple("collect()", "C", "把迭代器收集成集合"),
+            Triple("map()", "Map", "对迭代器元素做变换"),
+            Triple("filter()", "Filter", "按条件筛选迭代器"),
+            Triple("clone()", "T", "克隆一份"),
+            Triple("len()", "usize", "长度")
         )
     )
 
-    /** import 场景下给出真实类名 + 用途，而不是只列包名 */
     private data class ImportHint(val fqcn: String, val doc: String)
 
     private val importHints = listOf(
@@ -213,7 +276,8 @@ object CompletionEngine {
         "Entity" to "声明数据库表对应的实体",
         "Dao" to "声明数据库访问对象",
         "Query" to "在 Dao 上声明一条 SQL 查询",
-        "Serializable" to "可被序列化"
+        "Serializable" to "可被序列化",
+        "Suppress" to "抑制指定的静态检查"
     )
 
     private val keywordDocs = mapOf(
@@ -289,63 +353,117 @@ object CompletionEngine {
         "DELETE" to "删除数据"
     )
 
-    private val snippetDefs: Map<Lang, List<Snippet>> = mapOf(
+    // ---------------- 片段 ----------------
+
+    private val snippetDefs: Map<Lang, List<SnippetDef>> = mapOf(
         Lang.KOTLIN to listOf(
-            Snippet("fun", "fun name() {\n    \n}", "函数", "声明一个函数，光标停在函数体内"),
-            Snippet("if", "if (condition) {\n    \n}", "条件", "条件分支，光标停在花括号内"),
-            Snippet("for", "for (i in 0 until n) {\n    \n}", "循环", "按次数循环"),
-            Snippet("when", "when (value) {\n    else -> Unit\n}", "分支", "多分支表达式"),
-            Snippet("try", "try {\n    \n} catch (e: Exception) {\n    \n}", "异常", "捕获并处理异常"),
-            Snippet("class", "class Name {\n    \n}", "类", "声明一个类"),
-            Snippet("logd", "android.util.Log.d(\"TAG\", \"\")", "日志", "输出一条调试日志")
+            SnippetDef("fun", "fun \${1:name}(\${2:args}) {\n    \$0\n}", "函数", "声明一个函数，Tab 依次跳到函数名、参数、函数体"),
+            SnippetDef("if", "if (\${1:condition}) {\n    \$0\n}", "条件", "条件分支"),
+            SnippetDef("for", "for (\${1:i} in \${2:0 until n}) {\n    \$0\n}", "循环", "按范围循环"),
+            SnippetDef("when", "when (\${1:value}) {\n    \${2:else} -> \$0\n}", "分支", "多分支表达式"),
+            SnippetDef("try", "try {\n    \$0\n} catch (\${1:e}: Exception) {\n    \n}", "异常", "捕获并处理异常"),
+            SnippetDef("class", "class \${1:Name} {\n    \$0\n}", "类", "声明一个类"),
+            SnippetDef("data", "data class \${1:Name}(\n    \${2:val id: Int}\n)", "数据类", "数据类，自带 equals / copy"),
+            SnippetDef("logd", "android.util.Log.d(\"\${1:TAG}\", \"\${2:message}\")", "日志", "输出一条调试日志"),
+            SnippetDef("toast", "Toast.makeText(\${1:context}, \"\${2:message}\", Toast.LENGTH_SHORT).show()", "提示", "弹出短提示")
         ),
         Lang.JAVA to listOf(
-            Snippet("main", "public static void main(String[] args) {\n    \n}", "入口", "程序入口方法"),
-            Snippet("if", "if (condition) {\n    \n}", "条件", "条件分支"),
-            Snippet("for", "for (int i = 0; i < n; i++) {\n    \n}", "循环", "计数循环"),
-            Snippet("try", "try {\n    \n} catch (Exception e) {\n    \n}", "异常", "捕获并处理异常"),
-            Snippet("class", "public class Name {\n    \n}", "类", "声明一个公有类"),
-            Snippet("logd", "android.util.Log.d(\"TAG\", \"\");", "日志", "输出一条调试日志")
-        ),
-        Lang.PYTHON to listOf(
-            Snippet("def", "def name():\n    ", "函数", "定义一个函数"),
-            Snippet("if", "if condition:\n    ", "条件", "条件分支"),
-            Snippet("for", "for i in range(n):\n    ", "循环", "按次数循环"),
-            Snippet("class", "class Name:\n    ", "类", "定义一个类"),
-            Snippet("try", "try:\n    \nexcept Exception as e:\n    ", "异常", "捕获并处理异常")
+            SnippetDef("main", "public static void main(String[] args) {\n    \$0\n}", "入口", "程序入口方法"),
+            SnippetDef("if", "if (\${1:condition}) {\n    \$0\n}", "条件", "条件分支"),
+            SnippetDef("for", "for (int \${1:i} = 0; \$1 < \${2:n}; \$1++) {\n    \$0\n}", "循环", "计数循环"),
+            SnippetDef("try", "try {\n    \$0\n} catch (\${1:Exception} \${2:e}) {\n    \n}", "异常", "捕获并处理异常"),
+            SnippetDef("class", "public class \${1:Name} {\n    \$0\n}", "类", "声明一个公有类"),
+            SnippetDef("logd", "android.util.Log.d(\"\${1:TAG}\", \"\${2:message}\");", "日志", "输出一条调试日志")
         ),
         Lang.JAVASCRIPT to listOf(
-            Snippet("fn", "function name() {\n    \n}", "函数", "声明一个函数"),
-            Snippet("arrow", "const name = () => {\n    \n}", "箭头函数", "声明一个箭头函数"),
-            Snippet("if", "if (condition) {\n    \n}", "条件", "条件分支"),
-            Snippet("for", "for (let i = 0; i < n; i++) {\n    \n}", "循环", "计数循环"),
-            Snippet("log", "console.log()", "输出", "在控制台打印")
+            SnippetDef("fn", "function \${1:name}(\${2:args}) {\n    \$0\n}", "函数", "声明一个函数"),
+            SnippetDef("arrow", "const \${1:name} = (\${2:args}) => {\n    \$0\n}", "箭头函数", "声明一个箭头函数"),
+            SnippetDef("if", "if (\${1:condition}) {\n    \$0\n}", "条件", "条件分支"),
+            SnippetDef("for", "for (let \${1:i} = 0; \$1 < \${2:n}; \$1++) {\n    \$0\n}", "循环", "计数循环"),
+            SnippetDef("log", "console.log(\${1:value})", "输出", "在控制台打印"),
+            SnippetDef("promise", "new Promise((resolve, reject) => {\n    \$0\n})", "Promise", "创建 Promise")
+        ),
+        Lang.TYPESCRIPT to listOf(
+            SnippetDef("fn", "function \${1:name}(\${2:args}): \${3:void} {\n    \$0\n}", "函数", "带返回类型的函数"),
+            SnippetDef("intf", "interface \${1:Name} {\n    \${2:field}: \${3:string}\n}", "接口", "声明 TypeScript 接口"),
+            SnippetDef("type", "type \${1:Name} = {\n    \${2:field}: \${3:string}\n}", "类型", "声明类型别名"),
+            SnippetDef("arrow", "const \${1:name} = (\${2:args}): \${3:void} => {\n    \$0\n}", "箭头函数", "带类型的箭头函数")
+        ),
+        Lang.PYTHON to listOf(
+            SnippetDef("def", "def \${1:name}(\${2:args}):\n    \$0", "函数", "定义一个函数"),
+            SnippetDef("if", "if \${1:condition}:\n    \$0", "条件", "条件分支"),
+            SnippetDef("for", "for \${1:i} in \${2:range(n)}:\n    \$0", "循环", "遍历"),
+            SnippetDef("class", "class \${1:Name}:\n    def __init__(self):\n        \$0", "类", "定义一个类"),
+            SnippetDef("try", "try:\n    \$0\nexcept \${1:Exception} as \${2:e}:\n    ", "异常", "捕获并处理异常"),
+            SnippetDef("main", "if __name__ == \"__main__\":\n    \$0", "入口", "脚本入口")
+        ),
+        Lang.GO to listOf(
+            SnippetDef("func", "func \${1:name}(\${2:args}) \${3:error} {\n    \$0\n}", "函数", "声明一个函数"),
+            SnippetDef("iferr", "if err != nil {\n    return \$0\n}", "错误处理", "检查错误并返回"),
+            SnippetDef("struct", "type \${1:Name} struct {\n    \${2:Field} \${3:string}\n}", "结构体", "声明结构体"),
+            SnippetDef("for", "for \${1:i} := 0; \$1 < \${2:n}; \$1++ {\n    \$0\n}", "循环", "计数循环")
+        ),
+        Lang.RUST to listOf(
+            SnippetDef("fn", "fn \${1:name}(\${2:args}) -> \${3:()} {\n    \$0\n}", "函数", "声明一个函数"),
+            SnippetDef("struct", "struct \${1:Name} {\n    \${2:field}: \${3:String},\n}", "结构体", "声明结构体"),
+            SnippetDef("impl", "impl \${1:Name} {\n    \$0\n}", "实现", "为类型实现方法"),
+            SnippetDef("match", "match \${1:value} {\n    \${2:_} => \$0,\n}", "匹配", "模式匹配")
+        ),
+        Lang.C to listOf(
+            SnippetDef("main", "int main(int argc, char **argv) {\n    \$0\n    return 0;\n}", "入口", "程序入口"),
+            SnippetDef("for", "for (int \${1:i} = 0; \$1 < \${2:n}; \$1++) {\n    \$0\n}", "循环", "计数循环"),
+            SnippetDef("if", "if (\${1:condition}) {\n    \$0\n}", "条件", "条件分支")
+        ),
+        Lang.CPP to listOf(
+            SnippetDef("main", "int main(int argc, char **argv) {\n    \$0\n    return 0;\n}", "入口", "程序入口"),
+            SnippetDef("for", "for (int \${1:i} = 0; \$1 < \${2:n}; \$1++) {\n    \$0\n}", "循环", "计数循环"),
+            SnippetDef("class", "class \${1:Name} {\npublic:\n    \${2:Name}() = default;\n    \$0\n};", "类", "声明一个类")
+        ),
+        Lang.SHELL to listOf(
+            SnippetDef("if", "if [ \${1:condition} ]; then\n    \$0\nfi", "条件", "条件判断"),
+            SnippetDef("for", "for \${1:i} in \${2:*}; do\n    \$0\ndone", "循环", "遍历"),
+            SnippetDef("fn", "\${1:name}() {\n    \$0\n}", "函数", "声明 shell 函数")
+        ),
+        Lang.HTML to listOf(
+            SnippetDef("html5", "<!DOCTYPE html>\n<html lang=\"\${1:zh}\">\n<head>\n    <meta charset=\"utf-8\">\n    <title>\${2:标题}</title>\n</head>\n<body>\n    \$0\n</body>\n</html>", "HTML5", "完整 HTML5 骨架"),
+            SnippetDef("div", "<div class=\"\${1:name}\">\n    \$0\n</div>", "div", "块容器"),
+            SnippetDef("a", "<a href=\"\${1:url}\">\${2:text}</a>", "链接", "超链接"),
+            SnippetDef("img", "<img src=\"\${1:url}\" alt=\"\${2:desc}\">", "图片", "插入图片")
+        ),
+        Lang.CSS to listOf(
+            SnippetDef("flex", "display: flex;\nalign-items: center;\njustify-content: \${1:center};", "Flex", "弹性布局三件套"),
+            SnippetDef("grid", "display: grid;\ngrid-template-columns: repeat(\${1:2}, 1fr);\ngap: \${2:8px};", "Grid", "网格布局")
+        ),
+        Lang.SQL to listOf(
+            SnippetDef("select", "SELECT \${1:*}\nFROM \${2:table}\nWHERE \${3:condition};", "查询", "基础查询"),
+            SnippetDef("insert", "INSERT INTO \${1:table} (\${2:columns})\nVALUES (\${3:values});", "插入", "插入一行"),
+            SnippetDef("update", "UPDATE \${1:table}\nSET \${2:column} = \${3:value}\nWHERE \${4:condition};", "更新", "更新数据")
         )
     )
 
-    private data class Snippet(val key: String, val body: String, val title: String, val doc: String)
+    fun snippetsFor(lang: Lang): List<SnippetDef> = snippetDefs[lang].orEmpty()
 
     // ---------------- 入口 ----------------
 
-    fun suggest(lang: Lang, document: String, caret: Int, limit: Int = 8): CompletionResult? {
+    fun suggest(
+        lang: Lang,
+        document: String,
+        caret: Int,
+        limit: Int = 8,
+        baseDir: File? = null
+    ): CompletionResult? {
         if (caret < 0 || caret > document.length) return null
         val (start, typed) = wordBefore(document, caret)
-        // 只看光标前面一小段：不复制整篇文档，长文本下每键都调用也不会卡
-        val from = (start - 260).coerceAtLeast(0)
+        val from = (start - 320).coerceAtLeast(0)
         val before = document.substring(from, start).trimEnd()
-        val context = contextOf(before)
+        val ctx = contextOf(before)
 
-        val forceContext = typed.isEmpty()
-
-        // 明显不需要补全的输入直接返回，省掉一次索引与匹配
         if (typed.length > 40) return null
         if (typed.isNotEmpty() && typed.all { it.isDigit() }) return null
-        // 光标停在空白位置时不主动弹面板，只有 "." "import" "@" 才提示
-        if (typed.isEmpty() && context == Ctx.PLAIN) return null
+        if (typed.isEmpty() && ctx == Ctx.PLAIN) return null
 
-        val index = indexOf(document)
-
-        val pool = ArrayList<CompletionItem>(64)
+        val index = indexOf(document, lang)
+        val pool = ArrayList<CompletionItem>(96)
         val seen = HashSet<String>()
 
         fun add(item: CompletionItem) {
@@ -355,16 +473,16 @@ object CompletionEngine {
             pool.add(item)
         }
 
-        when (context) {
+        when (ctx) {
             Ctx.MEMBER -> {
                 commonMembers[lang]?.forEach { (name, type, doc) ->
-                    add(scored(name, name, type, CompletionKind.MEMBER, typed, 120, doc))
+                    add(scored(name, name, type, CompletionKind.MEMBER, typed, 700, doc, menu = "[成员]"))
                 }
                 index.members.forEach { name ->
                     add(
                         scored(
-                            name, name, "本文件成员", CompletionKind.MEMBER, typed, 60,
-                            "在当前文件中以 .$name 的形式出现过"
+                            name, name, "本文件成员", CompletionKind.MEMBER, typed, 660,
+                            "在当前文件里以 .$name 的形式出现过", menu = "[本文件]"
                         )
                     )
                 }
@@ -375,7 +493,7 @@ object CompletionEngine {
                     add(
                         scored(
                             hint.fqcn, hint.fqcn, hint.fqcn.substringBeforeLast('.'),
-                            CompletionKind.TYPE, typed, 160, hint.doc
+                            CompletionKind.TYPE, typed, 900, hint.doc, menu = "[导入]"
                         )
                     )
                 }
@@ -383,7 +501,26 @@ object CompletionEngine {
 
             Ctx.ANNOTATION -> {
                 annotationDocs.forEach { (name, doc) ->
-                    add(scored(name, "@$name", "注解", CompletionKind.TYPE, typed, 160, doc))
+                    add(scored(name, "@$name", "注解", CompletionKind.TYPE, typed, 950, doc, menu = "[注解]"))
+                }
+            }
+
+            Ctx.PATH -> {
+                val dir = baseDir
+                val prefix = pathPrefixIn(document, caret)
+                val folder = dir?.let { resolveFolder(it, prefix?.text.orEmpty()) }
+                folder?.listFiles()?.take(60)?.forEach { f ->
+                    val name = if (f.isDirectory) "${f.name}/" else f.name
+                    val typedPath = prefix?.text.orEmpty()
+                    val dirPart = if (typedPath.contains('/')) typedPath.substringBeforeLast('/') else ""
+                    val full = if (dirPart.isEmpty()) name else "$dirPart/$name"
+                    add(
+                        scored(
+                            name, full, if (f.isDirectory) "目录" else "文件",
+                            CompletionKind.PATH, typed, 500,
+                            "插入相对路径 $full", menu = "[路径]"
+                        )
+                    )
                 }
             }
 
@@ -392,8 +529,8 @@ object CompletionEngine {
                     snippetDefs[lang]?.forEach { sn ->
                         add(
                             scored(
-                                sn.key, sn.body, sn.title, CompletionKind.SNIPPET, typed, 40,
-                                sn.doc, labelOverride = sn.key
+                                sn.key, sn.body, sn.title, CompletionKind.SNIPPET, typed, 750,
+                                sn.doc, labelOverride = sn.key, menu = "[片段]", snippet = sn.body
                             )
                         )
                     }
@@ -401,54 +538,84 @@ object CompletionEngine {
                 index.symbols.forEach { (name, kindName) ->
                     add(
                         scored(
-                            name, name, kindName, CompletionKind.SYMBOL, typed, 90,
-                            "本文件${kindName}「$name」"
+                            name, name, kindName, CompletionKind.SYMBOL, typed, 1000,
+                            "本文件${kindName}「$name」", menu = "[本文件]"
                         )
                     )
                 }
-                keywordsOf(lang).forEach { kw ->
+                Syntax.keywordsOf(lang).forEach { kw ->
                     add(
                         scored(
-                            kw, kw, "关键字", CompletionKind.KEYWORD, typed, 30,
-                            keywordDocs[kw] ?: "${lang.label} 关键字"
+                            kw, kw, "关键字", CompletionKind.KEYWORD, typed, 600,
+                            keywordDocs[kw] ?: "${lang.label} 关键字", menu = "[关键字]"
                         )
                     )
                 }
                 index.freq.forEach { (word, freq) ->
-                    val bonus = (freq * 6).coerceAtMost(100)
+                    val bonus = (freq * 4).coerceAtMost(80)
                     add(
                         scored(
-                            word, word, "出现 $freq 次", CompletionKind.WORD, typed, bonus,
-                            "文档中已出现过 $freq 次的词"
+                            word, word, "出现 $freq 次", CompletionKind.WORD, typed, 250 + bonus,
+                            "文档中已出现过 $freq 次的词", menu = "[缓冲]"
                         )
                     )
                 }
             }
         }
 
-        if (pool.isEmpty() && !forceContext) return null
+        if (pool.isEmpty()) return null
         val sorted = pool.sortedWith(
-            compareByDescending<CompletionItem> { it.score }.thenBy { it.label.length }.thenBy { it.label }
-        ).take(limit)
+            compareByDescending<CompletionItem> { it.score }
+                .thenBy { it.label.length }
+                .thenBy { it.label }
+        ).take(limit.coerceAtMost(MAX_ITEMS))
         if (sorted.isEmpty()) return null
         return CompletionResult(sorted, start, caret, typed)
     }
 
-    private enum class Ctx { PLAIN, MEMBER, IMPORT, ANNOTATION }
+    private enum class Ctx { PLAIN, MEMBER, IMPORT, ANNOTATION, PATH }
 
     private fun contextOf(before: String): Ctx {
         if (before.endsWith("@")) return Ctx.ANNOTATION
         val line = before.substringAfterLast('\n')
-        if (line.trimStart().startsWith("import ") && !line.trimEnd().endsWith(";")) return Ctx.IMPORT
+        val t = line.trimStart()
+        if (t.startsWith("import ") || t.startsWith("from ") || t.startsWith("#include") ||
+            t.startsWith("require ") || t.startsWith("use ")
+        ) return Ctx.IMPORT
+        // 引号里的路径
+        val quotes = before.takeLast(200)
+        val lastQuote = maxOf(quotes.lastIndexOf('"'), quotes.lastIndexOf('\''))
+        if (lastQuote >= 0 && lastQuote > maxOf(quotes.lastIndexOf('\n'), quotes.lastIndexOf(' '))) {
+            val inner = quotes.substring(lastQuote + 1)
+            if (inner.contains('/') || inner.startsWith(".")) return Ctx.PATH
+        }
         if (before.endsWith(".") && !before.endsWith("..")) {
-            // 排除数字小数点
             val prev = before.dropLast(1).lastOrNull()
             if (prev != null && (prev.isLetterOrDigit() || prev == '_' || prev == ')' || prev == ']')) return Ctx.MEMBER
         }
+        if (before.endsWith("/") || before.endsWith("\\")) return Ctx.PATH
         return Ctx.PLAIN
     }
 
-    /** 取光标前正在输入的词与起点 */
+    private data class PathPrefix(val text: String)
+
+    private fun pathPrefixIn(document: String, caret: Int): PathPrefix? {
+        val start = maxOf(
+            document.lastIndexOf('"', caret - 1),
+            document.lastIndexOf('\'', caret - 1)
+        )
+        if (start < 0 || start >= caret) return null
+        val text = document.substring(start + 1, caret)
+        if (text.length > 200) return null
+        return PathPrefix(text)
+    }
+
+    private fun resolveFolder(base: File, prefix: String): File? {
+        val dirPart = prefix.substringBeforeLast('/', "")
+        val f = if (dirPart.isEmpty()) base else File(base, dirPart)
+        return if (f.isDirectory) f else base.takeIf { it.isDirectory }
+    }
+
     private fun wordBefore(document: String, caret: Int): Pair<Int, String> {
         var s = caret
         while (s > 0) {
@@ -458,86 +625,7 @@ object CompletionEngine {
         return s to document.substring(s, caret)
     }
 
-    // ---------------- 评分 ----------------
-
-    private fun scored(
-        label: String,
-        insert: String,
-        detail: String,
-        kind: CompletionKind,
-        typed: String,
-        base: Int,
-        documentation: String = "",
-        labelOverride: String? = null
-    ): CompletionItem {
-        val (score, hits) = match(label, typed)
-        return CompletionItem(
-            label = labelOverride ?: label,
-            insert = insert,
-            detail = detail,
-            kind = kind,
-            score = base + score,
-            hits = hits,
-            documentation = documentation,
-            caretBack = 0
-        )
-    }
-
-    /**
-     * 三级匹配：
-     *  1. 前缀（忽略大小写）→ 最高分，越接近完整词越高
-     *  2. 驼峰缩写（如 NPE → NullPointerException）
-     *  3. 子序列（如 fns → findNextStatement），按间隔扣分
-     */
-    private fun match(label: String, typed: String): Pair<Int, List<Int>> {
-        if (typed.isEmpty()) return 0 to emptyList()
-        val lower = label.lowercase()
-        val t = typed.lowercase()
-
-        if (lower.startsWith(t)) {
-            val bonus = 400 - (label.length - typed.length).coerceAtLeast(0) * 4
-            return (600 + bonus) to (0 until typed.length).toList()
-        }
-
-        // 驼峰缩写
-        val boundaries = ArrayList<Int>()
-        for (i in label.indices) {
-            if (i == 0 || label[i].isUpperCase() || label[i] == '_' || label[i] == '.') boundaries.add(i)
-        }
-        if (t.length <= boundaries.size) {
-            val hits = ArrayList<Int>(t.length)
-            var ok = true
-            for (k in t.indices) {
-                val idx = boundaries.getOrNull(k) ?: run { ok = false; -1 }
-                if (idx < 0 || label[idx].lowercaseChar() != t[k]) {
-                    ok = false; break
-                }
-                hits.add(idx)
-            }
-            if (ok) return (420 - hits.sum()) to hits
-        }
-
-        // 子序列
-        val hits = ArrayList<Int>(t.length)
-        var cursor = 0
-        var gaps = 0
-        for (ch in t) {
-            var found = -1
-            for (i in cursor until label.length) {
-                if (label[i].lowercaseChar() == ch) {
-                    found = i; break
-                }
-            }
-            if (found < 0) return Int.MIN_VALUE / 2 to emptyList()
-            if (hits.isNotEmpty()) gaps += found - hits.last() - 1
-            hits.add(found)
-            cursor = found + 1
-        }
-        if (hits.firstOrNull() != 0 && gaps > 6) return Int.MIN_VALUE / 2 to emptyList()
-        return (260 - gaps * 8 - label.length) to hits
-    }
-
-    // ---------------- 文档索引缓存 ----------------
+    // ---------------- 文档索引（缓存） ----------------
 
     private data class DocIndex(
         val freq: List<Pair<String, Int>>,
@@ -553,10 +641,10 @@ object CompletionEngine {
      * 以「长度 + 首尾片段」做键，O(1) 判断文档是否变化；
      * 重建至少间隔 400ms，连续输入时沿用上一份索引，避免每键都全量扫描。
      */
-    private fun indexOf(document: String): DocIndex {
+    private fun indexOf(document: String, lang: Lang): DocIndex {
         val head = if (document.length > 48) document.substring(0, 48) else document
         val tail = if (document.length > 48) document.substring(document.length - 48) else document
-        val key = document.length.toLong() * 1_000_003L + head.hashCode() * 31L + tail.hashCode()
+        val key = document.length.toLong() * 1_000_003L + head.hashCode() * 31L + tail.hashCode() + lang.ordinal
         cache?.let {
             if (key == cacheKey) return it
             if (System.currentTimeMillis() - cacheAt < 400) return it
@@ -571,45 +659,185 @@ object CompletionEngine {
     private val wordRegex = Regex("[A-Za-z_][A-Za-z0-9_]{1,30}")
     private val memberRegex = Regex("\\.([A-Za-z_][A-Za-z0-9_]{1,24})")
     private val symbolRegex = Regex(
-        "\\b(fun|def|function|class|interface|object|struct|enum|trait|val|var|let|const|type)\\s+([A-Za-z_][A-Za-z0-9_]{1,30})"
+        "\\b(?:fun|def|function|class|interface|object|struct|enum|trait|val|var|let|const|type)\\s+([A-Za-z_][A-Za-z0-9_]{1,30})"
     )
 
     private fun wordFreq(document: String): List<Pair<String, Int>> {
-        val tail = if (document.length > 40_000) document.takeLast(40_000) else document
+        val tail = if (document.length > 60_000) document.takeLast(60_000) else document
         val map = HashMap<String, Int>(512)
-        wordRegex.findAll(tail).forEach {
-            val w = it.value
-            map[w] = (map[w] ?: 0) + 1
-        }
+        wordRegex.findAll(tail).forEach { map[it.value] = (map[it.value] ?: 0) + 1 }
         return map.entries
             .sortedByDescending { it.value }
-            .take(120)
+            .take(160)
             .map { it.key to it.value }
     }
 
     private fun memberNamesOf(document: String): List<String> {
-        val tail = if (document.length > 40_000) document.takeLast(40_000) else document
+        val tail = if (document.length > 60_000) document.takeLast(60_000) else document
         return memberRegex.findAll(tail)
             .map { it.groupValues[1] }
             .distinct()
-            .take(60)
+            .take(80)
             .toList()
     }
 
     private fun symbolDefs(document: String): List<Pair<String, String>> {
-        val tail = if (document.length > 40_000) document.takeLast(40_000) else document
+        val tail = if (document.length > 60_000) document.takeLast(60_000) else document
         val out = LinkedHashMap<String, String>()
         for (m in symbolRegex.findAll(tail)) {
             val kind = when (m.groupValues[1]) {
                 "fun", "def", "function" -> "函数"
-                "class", "interface", "object", "struct", "enum", "trait" -> "类型"
-                "val", "var", "let", "const", "type" -> "变量"
-                else -> "符号"
+                "class", "interface", "object", "struct", "enum", "trait", "type" -> "类型"
+                else -> "变量"
             }
             out.putIfAbsent(m.groupValues[2], kind)
         }
-        return out.entries.map { it.key to it.value }.take(80)
+        return out.entries.map { it.key to it.value }.take(100)
     }
 
-    private fun keywordsOf(lang: Lang): Set<String> = Syntax.keywordsOf(lang)
-}
+    // ---------------- 评分 ----------------
+
+    private fun scored(
+        label: String,
+        insert: String,
+        detail: String,
+        kind: CompletionKind,
+        typed: String,
+        base: Int,
+        documentation: String = "",
+        labelOverride: String? = null,
+        menu: String = kind.label,
+        snippet: String? = null
+    ): CompletionItem {
+        val (score, hits) = match(label, typed)
+        return CompletionItem(
+            label = labelOverride ?: label,
+            insert = insert,
+            detail = detail,
+            kind = kind,
+            score = base + score,
+            hits = hits,
+            documentation = documentation,
+            caretBack = 0,
+            snippetBody = snippet,
+            menu = menu
+        )
+    }
+
+    private fun match(label: String, typed: String): Pair<Int, List<Int>> {
+        if (typed.isEmpty()) return 0 to emptyList()
+        val lower = label.lowercase()
+        val t = typed.lowercase()
+        val smartCase = typed.any { it.isUpperCase() }
+
+        fun eq(a: Char, b: Char) = if (smartCase) a == b else a.lowercaseChar() == b.lowercaseChar()
+
+        if (lower.startsWith(t)) {
+            val bonus = 480 - (label.length - typed.length).coerceAtLeast(0) * 4
+            val exact = if (label.startsWith(typed)) 60 else 0
+            return (900 + bonus + exact) to (0 until typed.length).toList()
+        }
+
+        // 词边界（下划线、驼峰、点）上的缩写：NPE → NullPointerException
+        val boundaries = ArrayList<Int>()
+        for (i in label.indices) {
+            if (i == 0 || label[i].isUpperCase() || label[i] == '_' || label[i] == '.') boundaries.add(i)
+        }
+        if (t.length <= boundaries.size) {
+            val hits = ArrayList<Int>(t.length)
+            var ok = true
+            for (k in t.indices) {
+                val idx = boundaries.getOrNull(k) ?: run { ok = false; -1 }
+                if (idx < 0 || !eq(label[idx], typed[k])) {
+                    ok = false
+                    break
+                }
+                hits.add(idx)
+            }
+            if (ok) return (740 - hits.sum()) to hits
+        }
+
+        // 子序列
+        val hits = ArrayList<Int>(t.length)
+        var cursor = 0
+        var gaps = 0
+        for (ch in typed) {
+            var found = -1
+            for (i in cursor until label.length) {
+                if (eq(label[i], ch)) { found = i; break }
+            }
+            if (found < 0) return (-1_000_000) to emptyList()
+            if (hits.isNotEmpty()) gaps += found - hits.last() - 1
+            hits.add(found)
+            cursor = found + 1
+        }
+        if (hits.firstOrNull() != 0 && gaps > 8) return (-1_000_000) to emptyList()
+        return (560 - gaps * 10 - label.length) to hits
+    }
+
+    // ---------------- 片段展开 ----------------
+
+    /**
+     * 展开 `${1:name}` / `$1` / `$0`：
+     * 返回去掉标记后的文本、每个占位符的区间（按编号顺序）、首个光标位置。
+     */
+    fun expandSnippet(body: String): SnippetExpansion {
+        val sb = StringBuilder(body.length)
+        val stops = ArrayList<Pair<Int, IntRange>>()
+        var i = 0
+        val n = body.length
+
+        fun record(num: Int, from: Int, to: Int) {
+            val key = if (num == 0) Int.MAX_VALUE else num
+            if (stops.none { it.second.first == from && it.second.last == to }) {
+                stops.add(key to (from until to))
+            }
+        }
+
+        while (i < n) {
+            val c = body[i]
+            if (c == '\\' && i + 1 < n && body[i + 1] == '$') {
+                sb.append('$'); i += 2; continue
+            }
+            if (c != '$') { sb.append(c); i++; continue }
+            // ${n:default}
+            if (i + 1 < n && body[i + 1] == '{') {
+                var j = i + 2
+                while (j < n && body[j].isDigit()) j++
+                if (j < n && body[j] == ':') {
+                    var depth = 1
+                    var k = j + 1
+                    while (k < n) {
+                        if (body[k] == '{') depth++
+                        else if (body[k] == '}') {
+                            depth--
+                            if (depth == 0) break
+                        }
+                        k++
+                    }
+                    val num = body.substring(i + 2, j).toIntOrNull() ?: 0
+                    val def = body.substring(j + 1, k.coerceAtMost(n))
+                    val at = sb.length
+                    sb.append(def)
+                    record(num, at, at + def.length)
+                    i = (k + 1).coerceAtMost(n)
+                    continue
+                }
+            }
+            // $n
+            if (i + 1 < n && body[i + 1].isDigit()) {
+                var j = i + 1
+                while (j < n && body[j].isDigit()) j++
+                val num = body.substring(i + 1, j).toIntOrNull() ?: 0
+                val at = sb.length
+                record(num, at, at)
+                i = j
+                continue
+            }
+            sb.append('$'); i++
+        }
+
+        val text = sb.toString()
+        val ordered = stops.sortedBy { it.first }.map { it.second }
+        return SnippetExpansion(text, ordered, ordered.firstOrNull()?.first ?: text.length)
+    }}

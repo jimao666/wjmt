@@ -246,6 +246,7 @@ private sealed interface Viewer {
 fun MainScreen(
     hasAccess: Boolean,
     onRequestAccess: () -> Unit,
+    initialOpen: File? = null,
     vm: FileManagerViewModel = viewModel(),
     updateVm: UpdateViewModel = viewModel(),
     editorVm: EditorViewModel = viewModel()
@@ -286,7 +287,16 @@ fun MainScreen(
         )
     }
 
-    var page by remember { mutableStateOf<Page>(Page.Files) }
+    // 页面用真正的返回栈：从侧栏进工具、从设置进子页，按返回都回到「进来之前」的地方
+    var pageStack by remember { mutableStateOf<List<Page>>(listOf(Page.Files)) }
+    val page = pageStack.last()
+    fun go(next: Page) {
+        if (next == page) return
+        pageStack = if (next == Page.Files) listOf(Page.Files) else pageStack + next
+    }
+    fun goBack() {
+        pageStack = if (pageStack.size > 1) pageStack.dropLast(1) else pageStack
+    }
     var overflowOpen by remember { mutableStateOf(false) }
     var sheet by remember { mutableStateOf<SheetKind?>(null) }
     var dialog by remember { mutableStateOf<DialogKind?>(null) }
@@ -390,13 +400,7 @@ fun MainScreen(
     }
 
     BackHandler(enabled = drawerState.isOpen) { scope.launch { drawerState.close() } }
-    BackHandler(enabled = drawerState.isClosed && page != Page.Files) {
-        page = when (page) {
-            Page.Changelog, Page.Plugins, Page.Trash, Page.Mcp, Page.Inspect, Page.MtPlugins,
-            Page.Thanks -> Page.Settings
-            else -> Page.Files
-        }
-    }
+    BackHandler(enabled = drawerState.isClosed && page != Page.Files) { goBack() }
     BackHandler(enabled = drawerState.isClosed && page == Page.Files && pane.selectionMode) {
         vm.clearSelection()
     }
@@ -525,6 +529,14 @@ fun MainScreen(
         openFile(file, origin)
     }
 
+    // 从其他应用「打开 / 分享」进来的文件：等目录初始化完再打开
+    LaunchedEffect(initialOpen) {
+        val f = initialOpen ?: return@LaunchedEffect
+        if (!f.exists()) return@LaunchedEffect
+        delay(260)
+        openFromList(f, Offset.Zero)
+    }
+
     fun copyPath(path: String) {
         val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
         cm.setPrimaryClip(ClipData.newPlainText("path", path))
@@ -552,7 +564,7 @@ fun MainScreen(
                     tools = AppTool.resolve(prefs.sidebarTools),
                     onNavigate = { path ->
                         vm.navigate(path)
-                        page = Page.Files
+                        go(Page.Files)
                         scope.launch { drawerState.close() }
                     },
                     onToggleTheme = { center ->
@@ -580,29 +592,29 @@ fun MainScreen(
                     onManageGroups = { storeDialog = StorageDialog.ManageGroups },
                     onManageTools = { toolPicker = true },
                     onNetworkTools = { networkToolsOpen = true },
-                    onSettings = { page = Page.Settings; scope.launch { drawerState.close() } },
+                    onSettings = { go(Page.Settings); scope.launch { drawerState.close() } },
                     onOpenTool = { tool ->
                         if (tool == AppTool.EDITOR) {
                             val tmp = File(context.cacheDir, "未命名-${System.currentTimeMillis() / 1000}.txt")
                             runCatching { tmp.createNewFile() }
                             editorOrigin = Offset.Zero
                             editorTarget = tmp
-                            page = Page.Files
+                            go(Page.Files)
                         } else {
-                            page = toolPage(tool)
+                            go(toolPage(tool))
                         }
                         scope.launch { drawerState.close() }
                     },
                     onOpenNetwork = { net ->
                         networkMount = net
-                        page = Page.Network
+                        go(Page.Network)
                         scope.launch { drawerState.close() }
                     },
                     onRemoveLocal = { StorageBook.removeLocal(it) },
                     onRemoveNetwork = { StorageBook.removeNetwork(it.uri) },
                     onOpenBookmark = { path ->
                         vm.navigate(path)
-                        page = Page.Files
+                        go(Page.Files)
                         scope.launch { drawerState.close() }
                     }
                 )
@@ -678,7 +690,7 @@ fun MainScreen(
                         onSelectAll = { vm.selectAll() },
                         onInvertSelection = { vm.invertSelection() },
                         onToggleHidden = { vm.toggleHidden() },
-                        onSettings = { page = Page.Settings },
+                        onSettings = { go(Page.Settings) },
                         onCheckUpdate = { updateVm.check(silent = false, useAccelerator = prefs.useAccelerator) },
                         onPaste = { vm.paste() },
                         onProperties = {
@@ -730,21 +742,21 @@ fun MainScreen(
                     Page.Search -> Unit
 
                     Page.Terminal -> TerminalPage(
-                        onBack = { page = Page.Files },
+                        onBack = { goBack() },
                         onOpenPath = { path ->
                             vm.navigate(path)
-                            page = Page.Files
+                            go(Page.Files)
                         }
                     )
 
-                    Page.Changelog -> ChangelogPage(onBack = { page = Page.Settings })
+                    Page.Changelog -> ChangelogPage(onBack = { goBack() })
 
-                    Page.Thanks -> ThanksPage(onBack = { page = Page.Settings })
+                    Page.Thanks -> ThanksPage(onBack = { goBack() })
 
                     Page.Saf -> SafPage(
                         path = safPath,
                         label = if (safPath.endsWith("obb")) "Android/obb" else "Android/data",
-                        onBack = { page = Page.Files },
+                        onBack = { goBack() },
                         onOpen = { f -> openFromList(f, Offset.Zero) },
                         onExport = { node ->
                             val dest = panes[active].currentDir
@@ -762,52 +774,53 @@ fun MainScreen(
                         }
                     )
 
-                    Page.SysInfo -> SystemInfoPage(onBack = { page = Page.Files })
+                    Page.SysInfo -> SystemInfoPage(onBack = { goBack() })
 
-                    Page.Plugins -> PluginPage(onBack = { page = Page.Files }, onMtPlugins = { page = Page.MtPlugins })
+                    Page.Plugins -> PluginPage(onBack = { goBack() }, onMtPlugins = { go(Page.MtPlugins) })
 
-                    Page.Mcp -> McpPage(onBack = { page = Page.Settings })
+                    Page.Mcp -> McpPage(onBack = { goBack() })
 
-                    Page.Inspect -> InspectPage(onBack = { page = Page.Settings })
+                    Page.Inspect -> InspectPage(onBack = { goBack() })
 
-                    Page.MtPlugins -> MtPluginPage(onBack = { page = Page.Plugins })
+                    Page.MtPlugins -> MtPluginPage(onBack = { goBack() })
 
-                    Page.Apps -> AppsPage(onBack = { page = Page.Files })
+                    Page.Apps -> AppsPage(onBack = { goBack() })
 
-                    Page.Remote -> RemotePage(onBack = { page = Page.Files }, defaultRoot = pane.path)
+                    Page.Remote -> RemotePage(onBack = { goBack() }, defaultRoot = pane.path)
 
                     Page.Network -> {
                         val nm = networkMount
                         if (nm == null) {
-                            page = Page.Files
+                            // 不在组合期间改导航状态：放到下一帧再退回去
+                            LaunchedEffect(Unit) { go(Page.Files) }
                         } else {
                             RemoteBrowserPage(
                                 mount = nm,
-                                onBack = { page = Page.Files },
-                                onOpenLocalPath = { p -> vm.navigate(p); page = Page.Files }
+                                onBack = { goBack() },
+                                onOpenLocalPath = { p -> vm.navigate(p); go(Page.Files) }
                             )
                         }
                     }
 
-                    Page.Signing -> SigningPage(onBack = { page = Page.Files })
+                    Page.Signing -> SigningPage(onBack = { goBack() })
 
-                    Page.SmaliRef -> SmaliRefPage(onBack = { page = Page.Files })
+                    Page.SmaliRef -> SmaliRefPage(onBack = { goBack() })
 
-                    Page.Passwords -> PasswordPage(onBack = { page = Page.Files })
+                    Page.Passwords -> PasswordPage(onBack = { goBack() })
 
-                    Page.Stream -> StreamPage(onBack = { page = Page.Files })
+                    Page.Stream -> StreamPage(onBack = { goBack() })
 
-                    Page.Payload -> PayloadPage(onBack = { page = Page.Files })
+                    Page.Payload -> PayloadPage(onBack = { goBack() })
 
-                    Page.ColorPick -> ColorPickerPage(onBack = { page = Page.Files })
+                    Page.ColorPick -> ColorPickerPage(onBack = { goBack() })
 
-                    Page.Music -> MusicPage(onBack = { page = Page.Files })
+                    Page.Music -> MusicPage(onBack = { goBack() })
 
                     Page.Trash -> {
                         val items = remember(trashTick) { vm.trashItems() }
                         TrashPage(
                             items = items,
-                            onBack = { page = Page.Settings },
+                            onBack = { goBack() },
                             onRestore = { item -> vm.restoreTrash(item) { trashTick++ } },
                             onPurge = { item -> vm.purgeTrash(item) { trashTick++ } },
                             onEmpty = { vm.emptyTrash { trashTick++ } }
@@ -817,7 +830,7 @@ fun MainScreen(
                     Page.Settings -> SettingsPage(
                         prefs = prefs,
                         apply = { block -> vm.updatePrefs(block) },
-                        onBack = { page = Page.Files },
+                        onBack = { goBack() },
                         onRequestRoot = {
                             scope.launch {
                                 val ok = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
@@ -868,7 +881,7 @@ fun MainScreen(
                             }
                         },
                         onCheckUpdate = { updateVm.check(silent = false, useAccelerator = prefs.useAccelerator) },
-                        onChangelog = { page = Page.Changelog },
+                        onChangelog = { go(Page.Changelog) },
                         onAbout = { dialog = DialogKind.About },
                         onOpenSource = {
                             runCatching {
@@ -880,7 +893,7 @@ fun MainScreen(
                                 )
                             }
                         },
-                        onThanks = { page = Page.Thanks },
+                        onThanks = { go(Page.Thanks) },
                         onAppInfo = {
                             runCatching {
                                 context.startActivity(
@@ -891,7 +904,7 @@ fun MainScreen(
                                 )
                             }
                         },
-                        onTrash = { page = Page.Trash },
+                        onTrash = { go(Page.Trash) },
                         dataDir = remember {
                             runCatching { com.suibian.sunfile.data.Mt2.root(context).absolutePath }
                                 .getOrDefault("")
@@ -927,7 +940,7 @@ fun MainScreen(
             }
         }
         val pluginActions = remember(entry.path, selectedFiles) {
-            runCatching { com.suibian.sunfile.data.Plugins.actionsFor(context, selectedFiles) }.getOrDefault(emptyList())
+            runCatching { com.suibian.sunfile.data.PluginHub.actionsFor(context, selectedFiles) }.getOrDefault(emptyList())
         }
         EntryActionMenu(
             entry = entry,
@@ -1018,7 +1031,7 @@ fun MainScreen(
                             scope.launch {
                                 val out = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                                     runCatching {
-                                        com.suibian.sunfile.data.Plugins.run(
+                                        com.suibian.sunfile.data.PluginHub.run(
                                             context,
                                             act,
                                             selectedFiles,
@@ -1197,13 +1210,13 @@ fun MainScreen(
             onOpenTool = { tool ->
                 networkToolsOpen = false
                 scope.launch { drawerState.close() }
-                page = toolPage(tool)
+                go(toolPage(tool))
             },
             onOpenNetwork = { net ->
                 networkToolsOpen = false
                 scope.launch { drawerState.close() }
                 vm.navigate(net.uri)
-                page = Page.Files
+                go(Page.Files)
             },
             onAddNetwork = {
                 networkToolsOpen = false
@@ -1620,7 +1633,7 @@ fun MainScreen(
                 onDismiss = { updateVm.dismiss() },
                 onHistory = {
                     updateVm.dismiss()
-                    page = Page.Changelog
+                    go(Page.Changelog)
                 }
             )
         }
@@ -1999,7 +2012,6 @@ private fun FilesPage(
                     onUp = { onUp(0) },
                     onRefresh = { onRefresh(0) }
                 )
-                PaneDivider()
                 PaneView(
                     index = 1,
                     pane = panes[1],
@@ -2348,11 +2360,6 @@ private object BottomBarStyle {
  * 两栏之间只用一条与内容同色的细线分隔。
  * 聚焦状态改由栏底色与内容亮度表达，不再出现蓝色高亮线。
  */
-@Composable
-private fun PaneDivider() {
-    // 两栏之间用 2dp 高对比线切开：暗色下近黑、亮色下深灰，边界一目了然
-    Box(Modifier.width(2.dp).fillMaxHeight().background(SunColors.PaneDivider))
-}
 
 @Composable
 private fun PaneView(

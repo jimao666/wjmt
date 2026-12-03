@@ -6,9 +6,13 @@ import android.graphics.BitmapFactory
 import android.graphics.ImageDecoder
 import android.net.Uri
 import android.os.Build
+import android.util.Base64
 import android.util.LruCache
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.io.InputStream
@@ -20,19 +24,16 @@ import java.util.concurrent.Executors
 /**
  * 自定义壁纸。
  *
- * 三种来源走同一条通道：
- * - 本地图片（`content://`，系统相册选出来的）
- * - 图片直链（`https://…/a.jpg`）
- * - 图片 API（`https://…/random.php` 每次返回不同图，靠 [load] 的 bust 参数绕过网络与磁盘缓存）
+ * 三种来源走同一条通道：本地图片（content://）、图片直链、图片 API。
  *
- * 不引入第三方图片库：壁纸只需要「一张大图」，按屏幕尺寸采样解码就够了。
+ * 图片 API 的返回并不总是「一张图」——大量壁纸站返回的是
+ * `{"url": "https://…"}`、`{"data":{"imgurl":"…"}}`，或者一个 HTML 页面
+ * （真正的图在 og:image / img src 里），甚至 `data:image/jpeg;base64,…`。
+ * 这一版把这些都拆开：先按图片解码，失败就按 JSON / HTML / base64 找真正的图，
+ * 再重新取一次。重定向也自己跟（http → https 的跨协议跳转系统默认不跟）。
  *
- * 缓存策略（上一版每次启动都换壁纸时最容易踩的地方）：
- * - 磁盘与内存的键只看**地址本身**，不看 bust。否则每次启动 bust 一变，
- *   缓存文件就永远命中不了，等于每次开机都重新下一张，网一差就只剩兜底渐变。
- * - bust 只作用在请求头上（`Cache-Control: no-cache` 与地址里追加的时间戳），
- *   用来让图床返回新图；拿到新图后覆盖同一份缓存。
- * - 新图没到之前旧图继续显示，失败也不清空已显示的图 —— 避免闪一下空白。
+ * 缓存策略：磁盘与内存的键只看地址，不看 bust；bust 只用于「绕过缓存去拿新图」，
+ * 并记进 State，避免「换一张」因为 key 没变而被提前 return 掉。
  */
 object Backdrop {
 
@@ -41,7 +42,9 @@ object Backdrop {
         val loading: Boolean = false,
         val error: String? = null,
         /** 当前显示内容对应的来源地址，用于避免重复加载同一张 */
-        val key: String = ""
+        val key: String = "",
+        /** 这张图是用哪个 bust 拉到的；bust 变化时必须重新拉 */
+        val bust: Long = 0L
     )
 
     private val _state = MutableStateFlow(State())
@@ -55,7 +58,6 @@ object Backdrop {
         Thread(r, "sun-backdrop").apply { isDaemon = true; priority = Thread.MIN_PRIORITY }
     }
 
-    /** 同一时刻只允许一个加载任务，切图时旧任务的结果直接丢弃 */
     @Volatile
     private var token = 0
 
@@ -72,10 +74,6 @@ object Backdrop {
 
     private fun cacheFile(context: Context, key: String) = File(dir(context), "$key.img")
 
-    /**
-     * 加载壁纸。[bust] 只影响「要不要重新请求」，不影响缓存键：
-     * 传 0 表示按缓存用，传时间戳表示强制换一张。
-     */
     fun load(context: Context, source: String, bust: Long) {
         val src = source.trim()
         if (src.isEmpty()) {
@@ -83,32 +81,32 @@ object Backdrop {
             return
         }
         val key = hash(src)
-        if (_state.value.key == src && (_state.value.bitmap != null || _state.value.loading)) return
+        val cur = _state.value
+        // 同一地址、同一 bust、手里已经有图 —— 真的不用再拉
+        if (cur.key == src && cur.bust == bust && (cur.bitmap != null || cur.loading)) return
 
         val my = ++token
         val cached = mem.get(key)
         if (cached != null) {
-            // 内存里已有这张，先立刻显示；如果这次是「换一张」再后台去取新图
-            _state.value = State(cached, bust > 0, null, src)
+            // 先立刻显示旧图；bust 变了就后台再取新图
+            _state.value = State(cached, bust > 0L && cur.bust != bust, null, src, bust)
             if (bust <= 0L) return
         } else {
-            _state.value = State(_state.value.bitmap, true, null, src)
+            _state.value = State(cur.bitmap, true, null, src, bust)
         }
 
         val app = context.applicationContext
-        val requestUrl = withBust(src, bust)
         pool.execute {
             var out: Bitmap? = null
             var err: String? = null
             try {
                 val file = cacheFile(app, key)
-                // 不是「换一张」时才吃磁盘缓存；换图要真正走一次网络
                 if (bust <= 0L && file.exists() && file.length() > 1024) {
                     out = decodeFile(file)
                     if (out == null) file.delete()
                 }
                 if (out == null) {
-                    val bytes = fetch(app, requestUrl)
+                    val bytes = fetchResolved(app, src, bust)
                     if (bytes != null) {
                         out = decodeBytes(bytes)
                         if (out != null) {
@@ -117,10 +115,9 @@ object Backdrop {
                                 prune(app, key)
                             }
                         } else {
-                            err = "这个地址返回的不是图片"
+                            err = "这个地址返回的内容不是图片"
                         }
                     } else if (file.exists()) {
-                        // 网络失败但手里有旧图：先把旧图放出来，别让界面空着
                         out = decodeFile(file)
                         if (out == null) err = "无法获取图片，检查链接或网络"
                     } else {
@@ -135,10 +132,9 @@ object Backdrop {
             if (my != token) return@execute
             if (out != null) {
                 mem.put(key, out)
-                _state.value = State(out, false, null, src)
+                _state.value = State(out, false, null, src, bust)
             } else {
-                // 失败时保留原来显示的那张（如果有）
-                _state.value = State(_state.value.bitmap, false, err, _state.value.key)
+                _state.value = State(_state.value.bitmap, false, err, _state.value.key, bust)
             }
         }
     }
@@ -146,22 +142,29 @@ object Backdrop {
     /** 强制重新拉一次当前地址（设置里的「换一张」） */
     fun refresh(context: Context, source: String) = load(context, source, System.currentTimeMillis())
 
+    /** 设置页的「测试」：只下载并解码，不改变正在显示的壁纸 */
+    fun probe(context: Context, source: String): String {
+        val src = source.trim()
+        if (src.isEmpty()) return "地址为空"
+        return runCatching {
+            val bytes = fetchResolved(context.applicationContext, src, System.currentTimeMillis())
+                ?: return "连接失败：检查网络、域名与协议"
+            val bmp = decodeBytes(bytes) ?: return "拿到了内容，但不是能解码的图片"
+            "可用 · ${bmp.width}×${bmp.height} · ${bytes.size / 1024} KB"
+        }.getOrElse { it.message ?: "未知错误" }
+    }
+
     fun clear() {
         token++
         _state.value = State()
     }
 
-    /**
-     * 给图片 API 加时间戳，绕开图床与中间层的缓存。
-     * 只对 http(s) 生效；本地 content:// 不能加参数，否则 Uri 直接失效。
-     */
     private fun withBust(src: String, bust: Long): String {
         if (bust <= 0L || !isRemote(src)) return src
         val sep = if (src.contains('?')) '&' else '?'
         return "$src${sep}_sun=$bust"
     }
 
-    /** 只保留最近 6 张，API 换图不会把缓存目录撑爆 */
     private fun prune(context: Context, keep: String) {
         val files = dir(context).listFiles()?.sortedByDescending { it.lastModified() } ?: return
         files.drop(6).forEach { f ->
@@ -174,7 +177,140 @@ object Backdrop {
     private fun isRemote(src: String): Boolean =
         src.startsWith("http://", true) || src.startsWith("https://", true)
 
-    private fun fetch(context: Context, src: String): ByteArray? {
+    // ---------------- 下载 ----------------
+
+    /**
+     * 取一张真正能解码的图片字节。
+     * 直链直接下；JSON / HTML / base64 中转的，解析出图片地址后再下一跳（最多 3 跳）。
+     */
+    private fun fetchResolved(context: Context, src: String, bust: Long): ByteArray? {
+        var current = withBust(src, bust)
+        var referer = if (isRemote(src)) originOf(src) else null
+        repeat(3) {
+            val body = fetch(context, current, referer) ?: return null
+            if (looksLikeImage(body)) return body
+            // data:image/...;base64,xxx
+            val text = runCatching { String(body, Charsets.UTF_8) }.getOrNull() ?: return null
+            if (text.startsWith("data:image", true)) {
+                val raw = decodeDataUri(text) ?: return null
+                return raw
+            }
+            val next = extractImageUrl(text, current)
+            if (next.isNullOrBlank()) return null
+            referer = originOf(current)
+            current = next
+        }
+        return null
+    }
+
+    private fun looksLikeImage(bytes: ByteArray): Boolean {
+        if (bytes.size < 4) return false
+        val b0 = bytes[0].toInt() and 0xFF
+        val b1 = bytes[1].toInt() and 0xFF
+        val b2 = bytes[2].toInt() and 0xFF
+        val b3 = bytes[3].toInt() and 0xFF
+        return (b0 == 0xFF && b1 == 0xD8) ||                       // jpeg
+            (b0 == 0x89 && b1 == 0x50 && b2 == 0x4E && b3 == 0x47) || // png
+            (b0 == 0x47 && b1 == 0x49 && b2 == 0x46) ||            // gif
+            (b0 == 0x42 && b1 == 0x4D) ||                          // bmp
+            (b0 == 0x52 && b1 == 0x49 && b2 == 0x46 && b3 == 0x46) || // webp (RIFF)
+            (b0 == 0x00 && b1 == 0x00 && b2 == 0x00)               // heif/avif 常见 ftyp 头
+    }
+
+    private fun decodeDataUri(text: String): ByteArray? = runCatching {
+        val comma = text.indexOf(',')
+        if (comma < 0) return null
+        val meta = text.substring(0, comma)
+        val payload = text.substring(comma + 1)
+        if (meta.contains("base64", true)) Base64.decode(payload, Base64.DEFAULT) else null
+    }.getOrNull()
+
+    /** 从 JSON / HTML 里找真正的图片地址 */
+    private fun extractImageUrl(text: String, base: String): String? {
+        val trimmed = text.trim()
+        if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
+            jsonImageUrl(trimmed)?.let { return absolute(it, base) }
+        }
+        val patterns = listOf(
+            Regex("""<meta[^>]+property\s*=\s*["']og:image["'][^>]+content\s*=\s*["']([^"']+)["']""", RegexOption.IGNORE_CASE),
+            Regex("""<meta[^>]+content\s*=\s*["']([^"']+)["'][^>]+property\s*=\s*["']og:image["']""", RegexOption.IGNORE_CASE),
+            Regex("""<img[^>]+src\s*=\s*["']([^"']+)["']""", RegexOption.IGNORE_CASE)
+        )
+        for (p in patterns) {
+            p.find(text)?.groupValues?.getOrNull(1)?.let { if (it.isNotBlank()) return absolute(it, base) }
+        }
+        // 纯文本里只有一行图片地址的 API
+        if (trimmed.length < 500 && Regex("""^https?://\S+\.(jpg|jpeg|png|webp|gif)(\?\S*)?$""", RegexOption.IGNORE_CASE)
+                .matches(trimmed)
+        ) return trimmed
+        return null
+    }
+
+    private fun jsonImageUrl(text: String): String? {
+        val keys = listOf(
+            "url", "imgurl", "img_url", "image", "img", "pic", "picurl",
+            "src", "hdurl", "original", "origin", "download", "imageUrl"
+        )
+        runCatching {
+            val root: Any = if (text.startsWith("[")) JSONArray(text) else JSONObject(text)
+            walkJson(root, keys, 0)?.let { return it }
+        }
+        // JSON 解析失败（尾部注释、非法转义）时退回正则
+        for (k in keys) {
+            val m = Regex("\"" + Regex.escape(k) + "\"\\s*:\\s*\"([^\"]+)\"", RegexOption.IGNORE_CASE)
+                .find(text)?.groupValues?.getOrNull(1)
+            if (!m.isNullOrBlank()) return unescapeJson(m)
+        }
+        return null
+    }
+
+    private fun walkJson(node: Any?, keys: List<String>, depth: Int): String? {
+        if (node == null || depth > 4) return null
+        when (node) {
+            is JSONObject -> {
+                for (k in keys) {
+                    val v = node.optString(k)
+                    if (v.startsWith("http") || v.startsWith("//")) return v
+                }
+                for (k in node.keys()) {
+                    walkJson(node.opt(k), keys, depth + 1)?.let { return it }
+                }
+            }
+            is JSONArray -> {
+                for (i in 0 until node.length()) {
+                    walkJson(node.opt(i), keys, depth + 1)?.let { return it }
+                }
+            }
+        }
+        return null
+    }
+
+    private fun unescapeJson(s: String): String = s
+        .replace("\\/", "/")
+        .replace("\\u0026", "&")
+        .replace("\\u003d", "=")
+        .replace("\\u003f", "?")
+
+    private fun absolute(url: String, base: String): String = when {
+        url.startsWith("//") -> (if (base.startsWith("https")) "https:" else "http:") + url
+        url.startsWith("http", true) -> url
+        url.startsWith("/") -> originOf(base) + url
+        else -> base.substringBeforeLast('/') + "/" + url
+    }
+
+    private fun originOf(url: String): String = runCatching {
+        val u = URIish(url)
+        "${u.scheme}://${u.host}${if (u.port > 0) ":${u.port}" else ""}"
+    }.getOrDefault(url)
+
+    private class URIish(val url: String) {
+        private val u = runCatching { java.net.URI(url) }.getOrNull()
+        val scheme: String get() = u?.scheme ?: "https"
+        val host: String get() = u?.host ?: ""
+        val port: Int get() = u?.port ?: -1
+    }
+
+    private fun fetch(context: Context, src: String, referer: String?): ByteArray? {
         if (!isRemote(src)) {
             val uri = Uri.parse(src)
             val stream: InputStream? = when {
@@ -183,34 +319,62 @@ object Backdrop {
             }
             return runCatching { stream?.use { it.readBytes() } }.getOrNull()
         }
-        var conn: HttpURLConnection? = null
-        return try {
-            conn = (URL(src).openConnection() as HttpURLConnection).apply {
-                connectTimeout = 10_000
-                readTimeout = 25_000
-                instanceFollowRedirects = true
-                // 换图时不能吃任何中间缓存
-                useCaches = false
-                setRequestProperty("Cache-Control", "no-cache, no-store")
-                setRequestProperty("Pragma", "no-cache")
-                // 部分图床会拦没有 UA / Referer 的请求
-                setRequestProperty(
-                    "User-Agent",
-                    "Mozilla/5.0 (Linux; Android ${Build.VERSION.RELEASE}) SunDocument/2.3"
-                )
-                setRequestProperty(
-                    "Accept",
-                    "image/avif,image/webp,image/apng,image/*,*/*;q=0.8"
-                )
+        var current = src
+        repeat(5) {
+            var conn: HttpURLConnection? = null
+            try {
+                conn = (URL(encodeUrl(current)).openConnection() as HttpURLConnection).apply {
+                    connectTimeout = 10_000
+                    readTimeout = 25_000
+                    instanceFollowRedirects = false
+                    useCaches = false
+                    setRequestProperty("Cache-Control", "no-cache, no-store")
+                    setRequestProperty("Pragma", "no-cache")
+                    setRequestProperty("Accept-Encoding", "identity")
+                    setRequestProperty(
+                        "User-Agent",
+                        "Mozilla/5.0 (Linux; Android ${Build.VERSION.RELEASE}; Mobile) " +
+                            "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Mobile Safari/537.36 SunDocument/2.4"
+                    )
+                    setRequestProperty(
+                        "Accept",
+                        "image/avif,image/webp,image/apng,image/*,application/json,text/html,*/*;q=0.8"
+                    )
+                    referer?.let { setRequestProperty("Referer", it) }
+                }
+                val code = conn.responseCode
+                if (code in 300..399) {
+                    val loc = conn.getHeaderField("Location") ?: return null
+                    current = absolute(loc, current)
+                    return@repeat
+                }
+                if (code !in 200..299) return null
+                return conn.inputStream.use { readLimited(it) }
+            } catch (e: Exception) {
+                return null
+            } finally {
+                conn?.disconnect()
             }
-            if (conn.responseCode !in 200..299) return null
-            conn.inputStream.use { it.readBytes() }
-        } catch (e: Exception) {
-            null
-        } finally {
-            conn?.disconnect()
         }
+        return null
     }
+
+    /** 壁纸不需要无限大：超过 40MB 直接放弃，避免把内存打爆 */
+    private fun readLimited(input: InputStream): ByteArray {
+        val out = ByteArrayOutputStream(64 * 1024)
+        val buf = ByteArray(16 * 1024)
+        var total = 0
+        while (true) {
+            val n = input.read(buf)
+            if (n < 0) break
+            total += n
+            if (total > 40 * 1024 * 1024) break
+            out.write(buf, 0, n)
+        }
+        return out.toByteArray()
+    }
+
+    private fun encodeUrl(src: String): String = src.replace(" ", "%20")
 
     private fun sampleOf(w: Int, h: Int): Int {
         var sample = 1
@@ -229,10 +393,6 @@ object Backdrop {
         BitmapFactory.decodeFile(file.absolutePath, opts)
     }.getOrNull()
 
-    /**
-     * 解码。API 28 起优先用 ImageDecoder —— 它对 HEIF / AVIF / 动图首帧
-     * 的支持比 BitmapFactory 完整，不少图床现在直接回 webp/avif。
-     */
     private fun decodeBytes(bytes: ByteArray): Bitmap? {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             val viaDecoder = runCatching {

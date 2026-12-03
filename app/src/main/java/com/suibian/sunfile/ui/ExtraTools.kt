@@ -45,6 +45,7 @@ import androidx.compose.ui.unit.sp
 import com.suibian.sunfile.data.Archives
 import com.suibian.sunfile.data.Axml
 import com.suibian.sunfile.data.Shell
+import com.suibian.sunfile.ui.components.sunDialogFrame
 import com.suibian.sunfile.ui.theme.SunColors
 import com.suibian.sunfile.ui.theme.SunShapes
 import com.suibian.sunfile.util.Fmt
@@ -1142,8 +1143,8 @@ fun ExternalAppSheet(
     ) {
         Column(
             Modifier
-                .fillMaxWidth(0.94f)
-                .clip(RoundedCornerShape(24.dp))
+                .sunDialogFrame()
+                .clip(RoundedCornerShape(com.suibian.sunfile.ui.components.DialogSpec.Radius))
                 .background(SunColors.Surface4)
                 .padding(bottom = 8.dp)
         ) {

@@ -28,6 +28,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontFamily
@@ -79,12 +80,20 @@ fun StorageDialogHost(
             var kind by remember { mutableStateOf(com.suibian.sunfile.data.NetKind.SMB) }
             var uri by remember { mutableStateOf("smb://") }
             var group by remember { mutableStateOf(groups.firstOrNull() ?: DEFAULT_GROUP) }
+            val scope = androidx.compose.runtime.rememberCoroutineScope()
+            var testing by remember { mutableStateOf(false) }
+            var testMsg by remember { mutableStateOf("") }
+            // 只填了 192.168.1.2/share 也能用：按当前协议补全前缀
+            fun normalized(): String {
+                val t = uri.trim()
+                return if (t.contains("://")) t else "${kind.scheme}://$t"
+            }
             Shell(
                 title = "添加网络存储",
                 confirm = "添加",
                 onDismiss = onDismiss,
-                onConfirm = { if (uri.contains("://")) onAddNetwork(name, uri, group) },
-                enabled = uri.contains("://")
+                onConfirm = { if (uri.isNotBlank()) onAddNetwork(name, normalized(), group) },
+                enabled = uri.isNotBlank() && !testing
             ) {
                 // 协议决定链接前缀：选完直接把输入框的 scheme 换掉，省得用户记格式
                 Row(
@@ -125,6 +134,44 @@ fun StorageDialogHost(
                     },
                     mono = true
                 )
+                Spacer(Modifier.height(8.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        if (testing) "连接中…" else "测试连接",
+                        color = if (uri.isNotBlank() && !testing) SunColors.Accent else SunColors.TextTertiary,
+                        fontSize = 10.5.sp,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .clickable(enabled = uri.isNotBlank() && !testing) {
+                                testing = true
+                                testMsg = ""
+                                scope.launch {
+                                    val r = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                        runCatching {
+                                            com.suibian.sunfile.data.remote.RemoteFsFactory.open(
+                                                com.suibian.sunfile.data.NetworkMount(
+                                                    name.ifBlank { "test" }, normalized(), group, kind
+                                                )
+                                            ).use { fs -> fs.list(fs.rootPath).size }
+                                        }.getOrElse { e -> e.message ?: "连接失败" }
+                                    }
+                                    testMsg = if (r is Int) "连接成功 · 根目录 $r 项" else "失败：$r"
+                                    testing = false
+                                }
+                            }
+                            .padding(horizontal = 8.dp, vertical = 5.dp)
+                    )
+                    if (testMsg.isNotEmpty()) {
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            testMsg,
+                            color = if (testMsg.startsWith("连接成功")) SunColors.Success else SunColors.Warning,
+                            fontSize = 10.sp,
+                            maxLines = 2,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
                 Spacer(Modifier.height(10.dp))
                 Text("名称（可留空）", color = SunColors.TextTertiary, fontSize = 10.sp)
                 Spacer(Modifier.height(6.dp))

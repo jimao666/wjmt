@@ -1372,8 +1372,8 @@ fun AudioSheetOverlay(file: File, playlist: List<File>, onClose: () -> Unit) {
             Column(
                 Modifier
                     .align(Alignment.Center)
-                    .fillMaxWidth(0.90f)
-                    .widthIn(max = 420.dp)
+                    .fillMaxWidth(0.92f)
+                    .widthIn(max = 440.dp)
                     .clip(RoundedCornerShape(20.dp))
                     .background(SunColors.Surface3)
                     .padding(horizontal = 20.dp, vertical = 18.dp)

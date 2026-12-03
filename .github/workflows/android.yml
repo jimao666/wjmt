@@ -34,7 +34,7 @@ jobs:
             # 普通推送：版本号取 build.gradle.kts 里的默认值，
             # 这样一次 push 就能构建并发布一个正式版本，无需再手工打标签
             NAME=$(grep -oE 'appVersionName[^\n]*\?: "[^"]+"' app/build.gradle.kts | sed -E 's/.*"([^"]+)"$/\1/')
-            NAME="${NAME:-2.3.0}"
+            NAME="${NAME:-2.4.0}"
           fi
           echo "name=${NAME}" >> "$GITHUB_OUTPUT"
           echo "Resolved version: ${NAME}"

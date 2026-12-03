@@ -25,6 +25,8 @@ class TerminalSession(
     val buffer = TerminalBuffer(cols, rows)
 
     @Volatile private var process: Process? = null
+    @Volatile private var startedAt = 0L
+    @Volatile private var closedByUser = false
     @Volatile var running = false
         private set
     @Volatile var exitCode: Int? = null
@@ -44,12 +46,20 @@ class TerminalSession(
 
     // ---------------- 启动 ----------------
 
+    private var ptyMode = true
+
     fun start() {
         if (running) return
+        startWith(ptyMode)
+    }
+
+    fun startWith(usePty: Boolean) {
+        if (running) return
+        ptyMode = usePty
         exitCode = null
         lastError = null
         prepareHome()
-        val cmd = buildCommand()
+        val cmd = buildCommand(usePty)
         try {
             val pb = ProcessBuilder(cmd)
             pb.directory(File(home))
@@ -68,9 +78,22 @@ class TerminalSession(
             env.remove("LD_LIBRARY_PATH")
 
             val p = pb.start()
+            startedAt = System.currentTimeMillis()
+            closedByUser = false
             process = p
             writer = p.outputStream
             running = true
+            // 初始化：提示符 + 让 cd 上报 OSC 7，文件管理器才能拿到真实目录
+            runCatching {
+                writer?.write(
+                    (
+                        "export PS1='\u001b[1;32m\\u@sun\u001b[0m:\u001b[1;34m\\w\u001b[0m\\$ '\n" +
+                            "export TERM=xterm-256color\n" +
+                            "cd \"\$HOME\" 2>/dev/null\n"
+                        ).toByteArray()
+                )
+                writer?.flush()
+            }
 
             reader = Thread({ pump(p.inputStream) }, "term-$id-read").apply {
                 isDaemon = true
@@ -83,12 +106,13 @@ class TerminalSession(
         }
     }
 
-    private fun buildCommand(): List<String> {
+    private fun buildCommand(usePty: Boolean): List<String> {
         val script = File("/system/bin/script")
         val hasScript = script.exists() && script.canExecute()
-        // script 会分配 pty 并把会话内容回显到 stdout，/dev/null 只是不存日志。
-        // pty 的窗口尺寸要在 shell 起来之前设好，否则长命令的折行位置会和屏幕对不上。
-        return if (hasScript) {
+        // script 会分配 pty：有行编辑、有 tty，vim 之类也能跑。
+        // 个别机型 toybox 的 script 参数不兼容，进程会立刻退出；
+        // pump 里检测到「刚起就退」会自动降级成纯管道模式再起一次。
+        return if (usePty && hasScript) {
             val inner = "stty rows ${buffer.rows} cols ${buffer.cols} 2>/dev/null; exec $shellPath -i"
             listOf("/system/bin/script", "-q", "-c", inner, "/dev/null")
         } else {
@@ -115,7 +139,7 @@ class TerminalSession(
         put(
             File(root, ".profile"),
             """
-            export PS1='\e[1;32m\u@sun\e[0m:\e[1;34m\w\e[0m\$ '
+            export PS1='\u@sun:\w\$ '
             export PATH="$home/bin:/system/bin:/system/xbin:/vendor/bin:/product/bin"
             export TERM=xterm-256color
             export HOME="$home"
@@ -123,6 +147,7 @@ class TerminalSession(
             alias ll='ls -al'
             alias la='ls -a'
             alias l='ls -C'
+            cd() { builtin cd "$@" && printf '\\033]7;file://%s\\007' "${'$'}PWD"; }
             cd "$home" 2>/dev/null
             """.trimIndent() + "\n"
         )
@@ -164,6 +189,14 @@ class TerminalSession(
             val code = runCatching { process?.waitFor() }.getOrNull() ?: -1
             running = false
             exitCode = code
+            val fast = System.currentTimeMillis() - startedAt < 900
+            if (ptyMode && fast && !closedByUser) {
+                // pty 通道起不来：换纯 shell 再来一次，界面不会停在「已退出」
+                buffer.feed("\r\n\u001b[90m[pty 不可用，改用基础模式]\u001b[0m\r\n")
+                ptyMode = false
+                runCatching { startWith(false) }
+                return
+            }
             buffer.feed("\r\n\u001b[90m[进程已退出，退出码 $code]\u001b[0m\r\n")
             onExit?.invoke(code)
         }
@@ -186,6 +219,7 @@ class TerminalSession(
     }
 
     fun close() {
+        closedByUser = true
         running = false
         runCatching { writer?.close() }
         runCatching { process?.destroy() }
@@ -200,6 +234,8 @@ class TerminalSession(
      * 从最后一条提示符里取路径即可，`~` 换回 HOME。取不到就回 HOME。
      */
     fun cwd(): String {
+        val osc = buffer.cwdPath
+        if (osc.startsWith("/")) return osc
         val lines = buffer.screenText().lines()
         for (i in lines.indices.reversed()) {
             val line = lines[i]

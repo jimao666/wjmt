@@ -33,6 +33,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.suibian.sunfile.data.NetworkMount
+import com.suibian.sunfile.ui.components.sunDialogFrame
 import com.suibian.sunfile.ui.theme.SunColors
 import com.suibian.sunfile.ui.theme.SunShapes
 
@@ -58,11 +59,10 @@ fun NetworkToolsDialog(
     ) {
         Column(
             Modifier
-                .fillMaxWidth(0.94f)
-                .clip(RoundedCornerShape(26.dp))
+                .sunDialogFrame()
+                .clip(RoundedCornerShape(com.suibian.sunfile.ui.components.DialogSpec.Radius))
                 .background(SunColors.Surface4)
                 .padding(bottom = 8.dp)
-                .heightIn(max = 560.dp)
         ) {
             // 顶部：标题 + 一句话说明，不加分隔线，靠留白分隔
             Column(Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 18.dp)) {
@@ -83,7 +83,7 @@ fun NetworkToolsDialog(
             Column(
                 Modifier
                     .fillMaxWidth()
-                    .heightIn(max = 470.dp)
+                    .heightIn(max = 452.dp)
                     .verticalScroll(rememberScrollState())
                     .padding(horizontal = 14.dp, vertical = 12.dp)
             ) {
@@ -179,10 +179,11 @@ private fun NetworkToolCard(
 ) {
     Column(
         modifier
+            .height(116.dp)
             .clip(RoundedCornerShape(18.dp))
             .background(SunColors.Surface3)
             .clickable { onClick() }
-            .padding(horizontal = 12.dp, vertical = 13.dp)
+            .padding(horizontal = 12.dp, vertical = 12.dp)
     ) {
         Box(
             Modifier
@@ -213,6 +214,7 @@ private fun NetworkToolCard(
             fontSize = 9.5.sp,
             lineHeight = 13.sp,
             maxLines = 2,
+            minLines = 2,
             overflow = TextOverflow.Ellipsis
         )
     }

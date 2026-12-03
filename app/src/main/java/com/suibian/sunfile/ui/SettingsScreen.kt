@@ -501,13 +501,26 @@ private fun TextSettingDialog(
 
 @Composable
 private fun Category(text: String) {
-    Text(
-        text,
-        color = SunColors.TextPrimary,
-        fontSize = 13.sp,
-        fontWeight = FontWeight.Medium,
-        modifier = Modifier.padding(start = 20.dp, top = 22.dp, bottom = 6.dp)
-    )
+    // 分级标题统一用蓝：与外置存储、网络存储这些分组名形成稳定的视觉锚点
+    Row(
+        Modifier.padding(start = 20.dp, top = 22.dp, bottom = 6.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(
+            Modifier
+                .size(width = 2.dp, height = 12.dp)
+                .clip(RoundedCornerShape(1.dp))
+                .background(SunColors.FileName)
+        )
+        Spacer(Modifier.width(8.dp))
+        Text(
+            text,
+            color = SunColors.FileName,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.Medium,
+            letterSpacing = 0.3.sp
+        )
+    }
 }
 
 @Composable
@@ -633,10 +646,13 @@ private fun BackdropSection(
     onChange: ((AppPrefs) -> AppPrefs) -> Unit
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     var picker by remember { mutableStateOf(false) }
     var editUrl by remember { mutableStateOf(false) }
     var draft by remember { mutableStateOf("") }
     var apiHint by remember { mutableStateOf(false) }
+    var probing by remember { mutableStateOf(false) }
+    var probeResult by remember { mutableStateOf("") }
 
     val docPicker = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument()
@@ -695,6 +711,7 @@ private fun BackdropSection(
                         picker = false
                         draft = ""
                         apiHint = true
+                        probeResult = ""
                         editUrl = true
                     }
                 }
@@ -761,9 +778,41 @@ private fun BackdropSection(
                         )
                     }
                     Spacer(Modifier.height(8.dp))
+                    // 测试按钮：真的发一次请求并解码，避免「保存了却看不到图」
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            if (probing) "测试中…" else "测试此地址",
+                            color = if (draft.trim().startsWith("http", true) && !probing) SunColors.Accent else SunColors.TextTertiary,
+                            fontSize = 11.sp,
+                            modifier = Modifier
+                                .clip(SunShapes.Small)
+                                .clickable(enabled = draft.trim().startsWith("http", true) && !probing) {
+                                    probing = true
+                                    probeResult = ""
+                                    scope.launch {
+                                        val r = withContext(Dispatchers.IO) {
+                                            com.suibian.sunfile.data.Backdrop.probe(context, draft.trim())
+                                        }
+                                        probeResult = r
+                                        probing = false
+                                    }
+                                }
+                                .padding(horizontal = 8.dp, vertical = 5.dp)
+                        )
+                        if (probeResult.isNotEmpty()) {
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                probeResult,
+                                color = if (probeResult.startsWith("可用")) SunColors.Success else SunColors.Warning,
+                                fontSize = 10.sp,
+                                maxLines = 2
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(6.dp))
                     Text(
                         if (apiHint) {
-                            "每次点「换一张」都会重新请求一次，返回什么就显示什么。接口需要直接返回图片本体，不能是 JSON 或网页。"
+                            "每次点「换一张」都会重新请求。直链、返回 JSON / 网页的接口、base64 数据都能识别；下面可以先测一次。"
                         } else {
                             "支持 http 与 https，也支持带查询参数的地址。图片会缓存到本地，下次启动不用重新下载。"
                         },

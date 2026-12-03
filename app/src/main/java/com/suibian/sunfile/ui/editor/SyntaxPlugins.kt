@@ -52,6 +52,37 @@ object SyntaxPlugins {
                     f.bufferedReader().use { parse(it.readText())?.let { p -> result[p.id] = p } }
                 }
             }
+            // 统一插件清单：plugin.json 里的 syntax 段并入语法表，
+            // 装一个插件就能同时带来动作与新语言，不用再去另一个目录放 JSON
+            runCatching {
+                File(context.filesDir, "plugins").listFiles { f -> f.isDirectory }?.forEach { dir ->
+                    if (File(dir, ".disabled").exists()) return@forEach
+                    val manifest = File(dir, "plugin.json")
+                    if (!manifest.exists()) return@forEach
+                    val o = JSONObject(manifest.readText())
+                    val syn = o.optJSONObject("syntax") ?: return@forEach
+                    val id = o.optString("id").ifBlank { dir.name }
+                    val exts = ArrayList<String>()
+                    (syn.opt("extensions") as? JSONArray)?.let { arr ->
+                        for (i in 0 until arr.length()) exts.add(arr.optString(i))
+                    }
+                    if (exts.isEmpty()) return@forEach
+                    val keywords = HashSet<String>()
+                    (syn.opt("keywords") as? JSONArray)?.let { arr ->
+                        for (i in 0 until arr.length()) keywords.add(arr.optString(i))
+                    }
+                    result[id] = SyntaxPlugin(
+                        id = id,
+                        name = o.optString("name", id),
+                        extensions = exts,
+                        keywords = keywords,
+                        lineComment = syn.optString("lineComment").ifBlank { null },
+                        blockStart = syn.optString("blockStart").ifBlank { null },
+                        blockEnd = syn.optString("blockEnd").ifBlank { null },
+                        caseInsensitive = syn.optBoolean("caseInsensitive", false)
+                    )
+                }
+            }
             plugins = result.values.toList()
             byExt = result.values.flatMap { p -> p.extensions.map { it.lowercase() to p } }.toMap()
             loaded = true
@@ -60,6 +91,16 @@ object SyntaxPlugins {
     }
 
     fun all(): List<SyntaxPlugin> = plugins
+
+    /** 插件安装 / 删除 / 启停后重新扫描，编辑器立刻能用上新语言 */
+    fun reload(context: Context) {
+        synchronized(this) {
+            loaded = false
+            plugins = emptyList()
+            byExt = emptyMap()
+        }
+        ensureLoaded(context)
+    }
 
     fun byId(id: String?): SyntaxPlugin? = plugins.firstOrNull { it.id == id }
 
@@ -93,7 +134,8 @@ object SyntaxPlugins {
             )
             File(dir, "README.txt").writeText(
                 """
-                每写一个 .json 就多一种语言，字段：
+                推荐直接在「插件」页新建，会写成统一的 plugin.json。
+                也可以在这里放一个语法 JSON，字段：
                   id           唯一标识
                   name         显示名
                   extensions   扩展名数组，不带点

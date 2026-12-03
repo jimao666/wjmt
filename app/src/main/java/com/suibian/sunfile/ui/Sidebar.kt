@@ -71,6 +71,7 @@ import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -199,26 +200,35 @@ fun SidebarContent(
                 .padding(start = 16.dp, end = 6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
+            // 品牌位直接用桌面图标：用户认的是图标，不是字母
+            val appIcon = rememberAppIcon()
             Box(
                 Modifier
                     .size(26.dp)
-                    .clip(RoundedCornerShape(7.dp))
-                    // 唯一的品牌色块：主蓝底 + 白字，是整条侧栏里唯一允许的实心蓝
-                    // 品牌块用蓝→紫的斜向渐变，给侧栏一个手绘感的落点
-                    .background(
-                        androidx.compose.ui.graphics.Brush.linearGradient(
-                            listOf(SunColors.Accent, SunColors.AccentPink)
-                        ),
-                        RoundedCornerShape(7.dp)
-                    ),
+                    .clip(RoundedCornerShape(7.dp)),
                 contentAlignment = Alignment.Center
             ) {
-                Text(
-                    "S",
-                    color = Color.White,
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.SemiBold
-                )
+                if (appIcon != null) {
+                    androidx.compose.foundation.Image(
+                        bitmap = appIcon,
+                        contentDescription = "SunDocument",
+                        modifier = Modifier.size(26.dp).clip(RoundedCornerShape(7.dp))
+                    )
+                } else {
+                    Box(
+                        Modifier
+                            .size(26.dp)
+                            .background(
+                                androidx.compose.ui.graphics.Brush.linearGradient(
+                                    listOf(SunColors.Accent, SunColors.AccentPink)
+                                ),
+                                RoundedCornerShape(7.dp)
+                            ),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text("S", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                }
             }
             Spacer(Modifier.width(10.dp))
             Text(
@@ -728,4 +738,26 @@ private fun MenuCheckItem(label: String, checked: Boolean, onClick: () -> Unit) 
         },
         onClick = onClick
     )
+}
+
+
+/** 应用自己的桌面图标，和启动器里看到的一致 */
+@Composable
+private fun rememberAppIcon(): androidx.compose.ui.graphics.ImageBitmap? {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    return androidx.compose.runtime.remember(context) {
+        runCatching {
+            val d = context.packageManager.getApplicationIcon(context.packageName)
+            val bmp = if (d is android.graphics.drawable.BitmapDrawable) d.bitmap else {
+                val w = (d.intrinsicWidth.takeIf { it > 0 } ?: 96)
+                val h = (d.intrinsicHeight.takeIf { it > 0 } ?: 96)
+                android.graphics.Bitmap.createBitmap(w, h, android.graphics.Bitmap.Config.ARGB_8888).also {
+                    val c = android.graphics.Canvas(it)
+                    d.setBounds(0, 0, c.width, c.height)
+                    d.draw(c)
+                }
+            }
+            bmp.asImageBitmap()
+        }.getOrNull()
+    }
 }
