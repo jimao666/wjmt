@@ -97,6 +97,8 @@ fun SettingsPage(
     val context = LocalContext.current
     val engine by Shell.engineState.collectAsState()
     var dialog by remember { mutableStateOf<TextSetting?>(null) }
+    var dateOpen by remember { mutableStateOf(false) }
+    var fontOpen by remember { mutableStateOf(false) }
 
     Column(
         Modifier
@@ -130,8 +132,6 @@ fun SettingsPage(
         }
 
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
-
-            SettingsHero(BuildConfig.VERSION_NAME)
 
             // ---------------- 启动 ----------------
             Category("启动")
@@ -169,13 +169,10 @@ fun SettingsPage(
             Category("外观")
             ThemeSegmented(prefs.themeMode) { mode -> apply { it.copy(themeMode = mode) } }
             AccentRow(prefs.accentColor) { color -> apply { it.copy(accentColor = color) } }
-            SkinRow(prefs.skinId) { id -> apply { it.copy(skinId = id) } }
             BackdropSection(
                 source = prefs.backdropSource,
                 enabled = prefs.backdropEnabled,
                 blur = prefs.backdropBlur,
-                dim = prefs.backdropDim,
-                anime = prefs.skinId == "anime",
                 onChange = { f -> apply(f) }
             )
             ValueRow(
@@ -201,7 +198,10 @@ fun SettingsPage(
             SwitchRow("文件列表不显示权限", prefs.hidePermissions) {
                 apply { it.copy(hidePermissions = !it.hidePermissions) }
             }
-            ValueRow("时间日期格式", prefs.dateFormat) { dialog = TextSetting.DateFormat }
+            ValueRow("时间日期格式", prefs.dateFormat) { dateOpen = true }
+            ValueRow("应用字体", if (prefs.fontMode == "CUSTOM") prefs.fontName.ifBlank { "自定义字体" } else "系统字体") {
+                fontOpen = true
+            }
             ActionRow("桌面图标", "由系统桌面决定", onAppInfo)
 
             Divider()
@@ -388,18 +388,31 @@ fun SettingsPage(
             }
             ActionRow("检测更新", "v${BuildConfig.VERSION_NAME}", onCheckUpdate)
             ActionRow("历史更新", "", onChangelog)
-            ActionRow("特别鸣谢", "", onThanks)
+            ActionRow("特别鸣谢", "${com.suibian.sunfile.data.Credits.ALL.size} 项", onThanks)
             ActionRow("开源地址", "", onOpenSource)
 
-            Spacer(Modifier.height(32.dp))
-            Text(
-                "SunDocument · Kotlin + Jetpack Compose",
-                color = SunColors.TextTertiary,
-                fontSize = 9.5.sp,
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp)
-            )
-            Spacer(Modifier.height(20.dp))
+            Spacer(Modifier.height(28.dp))
         }
+    }
+
+    if (dateOpen) {
+        DateFormatDialog(
+            current = prefs.dateFormat,
+            onDismiss = { dateOpen = false },
+            onConfirm = { pattern ->
+                apply { it.copy(dateFormat = pattern) }
+                dateOpen = false
+            }
+        )
+    }
+
+    if (fontOpen) {
+        FontPickerDialog(
+            currentPath = prefs.fontPath,
+            currentMode = prefs.fontMode,
+            onDismiss = { fontOpen = false },
+            onApply = { block -> apply(block) }
+        )
     }
 
     dialog?.let { kind ->
@@ -409,7 +422,6 @@ fun SettingsPage(
                 TextSetting.Su -> prefs.customSuCommand
                 TextSetting.StartLeft -> prefs.startPathLeft
                 TextSetting.StartRight -> prefs.startPathRight
-                TextSetting.DateFormat -> prefs.dateFormat
                 TextSetting.Mt2Dir -> prefs.customMt2Dir
                 TextSetting.Installer -> prefs.customInstaller
             },
@@ -420,7 +432,6 @@ fun SettingsPage(
                         TextSetting.Su -> it.copy(customSuCommand = value)
                         TextSetting.StartLeft -> it.copy(startPathLeft = value)
                         TextSetting.StartRight -> it.copy(startPathRight = value)
-                        TextSetting.DateFormat -> it.copy(dateFormat = value)
                         TextSetting.Mt2Dir -> it.copy(customMt2Dir = value)
                         TextSetting.Installer -> it.copy(customInstaller = value)
                     }
@@ -432,7 +443,7 @@ fun SettingsPage(
 }
 
 /** 需要弹出文本输入的设置项 */
-private enum class TextSetting { Su, StartLeft, StartRight, DateFormat, Mt2Dir, Installer }
+private enum class TextSetting { Su, StartLeft, StartRight, Mt2Dir, Installer }
 
 @Composable
 private fun TextSettingDialog(
@@ -446,7 +457,6 @@ private fun TextSettingDialog(
         TextSetting.Su -> "自定义 su 命令"
         TextSetting.StartLeft -> "左窗口启动路径"
         TextSetting.StartRight -> "右窗口启动路径"
-        TextSetting.DateFormat -> "时间日期格式"
         TextSetting.Mt2Dir -> "自定义 MT2 目录"
         TextSetting.Installer -> "自定义系统安装器"
     }
@@ -493,112 +503,6 @@ private fun Category(text: String) {
         fontWeight = FontWeight.Medium,
         modifier = Modifier.padding(start = 20.dp, top = 22.dp, bottom = 6.dp)
     )
-}
-
-/**
- * 设置页头图。
- *
- * 整份界面里唯一允许"有情绪"的地方：一块极淡的蓝到青渐变，一页翻角的纸，
- * 两颗星。它下面就是密集的设置项，所以装饰必须让路 —— 渐变透明度压到
- * 16% 以下，星星放在右侧空白处，不压在任何文字上。
- */
-@Composable
-private fun SettingsHero(version: String) {
-    val accent = SunColors.Accent
-    val neon = SunColors.Neon
-    val star = SunColors.Star
-    val pink = SunColors.AccentPink
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .padding(start = 14.dp, end = 14.dp, top = 10.dp, bottom = 2.dp)
-            .clip(RoundedCornerShape(16.dp))
-            .background(
-                androidx.compose.ui.graphics.Brush.linearGradient(
-                    listOf(accent.copy(alpha = 0.15f), neon.copy(alpha = 0.06f))
-                )
-            )
-            .padding(horizontal = 15.dp, vertical = 13.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        androidx.compose.foundation.Canvas(Modifier.size(44.dp)) {
-            val w = size.width
-            val h = size.height
-            drawRoundRect(
-                brush = androidx.compose.ui.graphics.Brush.verticalGradient(listOf(accent, neon)),
-                cornerRadius = androidx.compose.ui.geometry.CornerRadius(w * 0.27f)
-            )
-            // 一页翻角的纸：和列表里的文件图标同一套语言
-            val paper = androidx.compose.ui.graphics.Path().apply {
-                moveTo(w * 0.30f, h * 0.25f)
-                lineTo(w * 0.60f, h * 0.25f)
-                lineTo(w * 0.71f, h * 0.37f)
-                lineTo(w * 0.71f, h * 0.75f)
-                lineTo(w * 0.30f, h * 0.75f)
-                close()
-            }
-            drawPath(paper, Color.White.copy(alpha = 0.95f))
-            drawPath(
-                androidx.compose.ui.graphics.Path().apply {
-                    moveTo(w * 0.60f, h * 0.25f)
-                    lineTo(w * 0.60f, h * 0.37f)
-                    lineTo(w * 0.71f, h * 0.37f)
-                    close()
-                },
-                accent.copy(alpha = 0.40f)
-            )
-            val line = w * 0.018f
-            for (i in 0..1) {
-                val y = h * (0.50f + i * 0.13f)
-                drawLine(
-                    color = accent.copy(alpha = 0.55f),
-                    start = androidx.compose.ui.geometry.Offset(w * 0.38f, y),
-                    end = androidx.compose.ui.geometry.Offset(w * (if (i == 0) 0.63f else 0.54f), y),
-                    strokeWidth = line,
-                    cap = androidx.compose.ui.graphics.StrokeCap.Round
-                )
-            }
-        }
-        Spacer(Modifier.width(13.dp))
-        Column(Modifier.weight(1f)) {
-            Text(
-                "SunDocument",
-                color = SunColors.TextPrimary,
-                fontSize = 15.5.sp,
-                fontWeight = FontWeight.SemiBold
-            )
-            Spacer(Modifier.height(3.dp))
-            Text(
-                "v$version · 蓝系工具界面",
-                color = SunColors.TextSecondary,
-                fontSize = 10.5.sp
-            )
-        }
-        // 两颗星只占右侧空白，不压文字
-        androidx.compose.foundation.Canvas(Modifier.size(40.dp)) {
-            fun spark(cx: Float, cy: Float, r: Float, c: Color) {
-                val inner = r * 0.26f
-                drawPath(
-                    androidx.compose.ui.graphics.Path().apply {
-                        moveTo(cx, cy - r)
-                        quadraticBezierTo(cx + inner, cy - inner, cx + r, cy)
-                        quadraticBezierTo(cx + inner, cy + inner, cx, cy + r)
-                        quadraticBezierTo(cx - inner, cy + inner, cx - r, cy)
-                        quadraticBezierTo(cx - inner, cy - inner, cx, cy - r)
-                        close()
-                    },
-                    c
-                )
-            }
-            spark(size.width * 0.62f, size.height * 0.38f, size.width * 0.17f, star)
-            spark(size.width * 0.34f, size.height * 0.66f, size.width * 0.09f, pink.copy(alpha = 0.9f))
-            drawCircle(
-                neon.copy(alpha = 0.6f),
-                size.width * 0.03f,
-                androidx.compose.ui.geometry.Offset(size.width * 0.80f, size.height * 0.70f)
-            )
-        }
-    }
 }
 
 @Composable
@@ -716,8 +620,6 @@ private fun BackdropSection(
     source: String,
     enabled: Boolean,
     blur: Int,
-    dim: Int,
-    anime: Boolean,
     onChange: ((AppPrefs) -> AppPrefs) -> Unit
 ) {
     val context = LocalContext.current
@@ -744,20 +646,12 @@ private fun BackdropSection(
     SwitchRow("壁纸背景", enabled) {
         onChange { it.copy(backdropEnabled = !it.backdropEnabled) }
     }
-    if (!anime) {
-        InfoRow("当前模板不透明，壁纸不会显示", "切到「二次元」模板即可看到效果")
-    }
     ValueRow("壁纸图片", backdropLabel(source)) { picker = true }
     if (source.isNotBlank()) {
         ValueRow("壁纸模糊", if (blur <= 0) "关闭" else "$blur dp") {
             val steps = listOf(0, 8, 12, 18, 24, 32)
             val next = steps[(steps.indexOf(blur).coerceAtLeast(0) + 1) % steps.size]
             onChange { it.copy(backdropBlur = next) }
-        }
-        ValueRow("遮罩强度", "$dim%") {
-            val steps = listOf(0, 20, 35, 45, 55, 70)
-            val next = steps[(steps.indexOf(dim).coerceAtLeast(0) + 1) % steps.size]
-            onChange { it.copy(backdropDim = next) }
         }
         if (source.startsWith("http", true)) {
             ActionRow("换一张", "图片 API 每次请求返回不同图") {
@@ -935,97 +829,6 @@ private fun backdropLabel(source: String): String = when {
         if (host.isNullOrBlank()) "图片链接" else host
     }
     else -> "本地图片"
-}
-
-/**
- * 界面模板选择：四套模板差异在密度、圆角、分割线与字号上，
- * 光看名字体会不到，所以每一项左边给一个按该模板行高压缩的缩略预览。
- */
-@Composable
-private fun SkinRow(current: String, onPick: (String) -> Unit) {
-    var open by remember { mutableStateOf(false) }
-    ValueRow("界面模板", com.suibian.sunfile.ui.theme.Skins.byId(current).name) { open = true }
-    if (!open) return
-    AlertDialog(
-        onDismissRequest = { open = false },
-        containerColor = SunColors.Surface2,
-        shape = SunShapes.Dialog,
-        title = { Text("界面模板", color = SunColors.TextPrimary, fontSize = 15.sp) },
-        text = {
-            Column {
-                com.suibian.sunfile.ui.theme.Skins.all.forEach { s ->
-                    val on = s.id == current
-                    Row(
-                        Modifier
-                            .fillMaxWidth()
-                            .clip(SunShapes.Small)
-                            .background(if (on) SunColors.AccentSoft else Color.Transparent)
-                            .clickable { onPick(s.id); open = false }
-                            .padding(horizontal = 8.dp, vertical = 9.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        SkinPreview(s)
-                        Spacer(Modifier.width(11.dp))
-                        Column(Modifier.weight(1f)) {
-                            Text(
-                                s.name,
-                                color = if (on) SunColors.Accent else SunColors.TextPrimary,
-                                fontSize = 13.5.sp
-                            )
-                            Text(s.note, color = SunColors.TextTertiary, fontSize = 10.sp, maxLines = 1)
-                        }
-                        if (on) {
-                            Icon(
-                                Icons.Outlined.Check,
-                                null,
-                                tint = SunColors.Accent,
-                                modifier = Modifier.size(16.dp)
-                            )
-                        }
-                    }
-                }
-            }
-        },
-        confirmButton = {
-            Text(
-                "完成",
-                color = SunColors.Accent,
-                fontSize = 13.sp,
-                modifier = Modifier
-                    .clip(SunShapes.Small)
-                    .clickable { open = false }
-                    .padding(horizontal = 10.dp, vertical = 6.dp)
-            )
-        }
-    )
-}
-
-@Composable
-private fun SkinPreview(s: com.suibian.sunfile.ui.theme.SkinSpec) {
-    Box(
-        Modifier
-            .size(width = 40.dp, height = 32.dp)
-            .clip(s.small)
-            .background(SunColors.Surface1),
-        contentAlignment = Alignment.Center
-    ) {
-        Column(
-            Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 5.dp)
-        ) {
-            repeat(3) { i ->
-                Box(
-                    Modifier
-                        .fillMaxWidth(if (i == 2) 0.62f else 1f)
-                        .height(2.dp)
-                        .clip(RoundedCornerShape(1.dp))
-                        .background(if (i == 0) SunColors.Accent.copy(alpha = 0.65f) else SunColors.Hairline)
-                )
-                if (i < 2) Spacer(Modifier.height((s.rowHeight.value / 15f).dp))
-            }
-        }
-    }
 }
 
 /** 主题色：几个克制的预设，避免用户调出对比度灾难 */

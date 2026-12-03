@@ -591,14 +591,14 @@ fun SearchDialog(
                                         Column(Modifier.weight(1f)) {
                                             Text(
                                                 r.entry.name,
-                                                color = SunColors.TextPrimary,
+                                                color = SunColors.FileName,
                                                 fontSize = 12.5.sp,
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis
                                             )
                                             Text(
                                                 r.relative,
-                                                color = SunColors.TextTertiary,
+                                                color = SunColors.FileMeta,
                                                 fontSize = 9.5.sp,
                                                 fontFamily = FontFamily.Monospace,
                                                 maxLines = 1,

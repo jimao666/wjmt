@@ -128,6 +128,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
@@ -213,6 +214,7 @@ sealed interface Page {
     data object Payload : Page
     data object ColorPick : Page
     data object Music : Page
+    data object Thanks : Page
 }
 
 /** 内置全屏查看器 */
@@ -380,7 +382,8 @@ fun MainScreen(
     BackHandler(enabled = drawerState.isOpen) { scope.launch { drawerState.close() } }
     BackHandler(enabled = drawerState.isClosed && page != Page.Files) {
         page = when (page) {
-            Page.Changelog, Page.Plugins, Page.Trash, Page.Mcp, Page.Inspect, Page.MtPlugins -> Page.Settings
+            Page.Changelog, Page.Plugins, Page.Trash, Page.Mcp, Page.Inspect, Page.MtPlugins,
+            Page.Thanks -> Page.Settings
             else -> Page.Files
         }
     }
@@ -705,6 +708,8 @@ fun MainScreen(
 
                     Page.Changelog -> ChangelogPage(onBack = { page = Page.Settings })
 
+                    Page.Thanks -> ThanksPage(onBack = { page = Page.Settings })
+
                     Page.Saf -> SafPage(
                         path = safPath,
                         label = if (safPath.endsWith("obb")) "Android/obb" else "Android/data",
@@ -844,7 +849,7 @@ fun MainScreen(
                                 )
                             }
                         },
-                        onThanks = { dialog = DialogKind.About },
+                        onThanks = { page = Page.Thanks },
                         onAppInfo = {
                             runCatching {
                                 context.startActivity(
@@ -1569,6 +1574,12 @@ fun MainScreen(
                 editorTarget = null
                 viewer = Viewer.Hex(f)
             },
+            // 历史版本 → 对比分析器（以当前文件为主窗口）
+            onCompareRevision = { revision, current ->
+                editorVm.reset()
+                editorTarget = null
+                viewer = Viewer.Compare(revision, current)
+            },
             onClose = {
                 val pending = zipEdit
                 zipEdit = null
@@ -1796,18 +1807,6 @@ private fun FilesPage(
             onToggleBookmark = onToggleBookmark
         )
 
-        // 顶栏下沿的柔和投影：工具栏压在内容之上，而不是和内容拼成一块
-        Box(
-            Modifier
-                .fillMaxWidth()
-                .height(9.dp)
-                .background(
-                    Brush.verticalGradient(
-                        listOf(SunColors.TopBar.copy(alpha = 0.42f), Color.Transparent)
-                    )
-                )
-        )
-
         // 过滤状态条：只在生效时出现，一行说清过滤条件与剩余数量
         AnimatedVisibility(visible = pane.filter.isNotBlank(), enter = fadeIn(tween(Motion.Fast)), exit = fadeOut(tween(Motion.Fast))) {
             Row(
@@ -1843,50 +1842,80 @@ private fun FilesPage(
 
         if (!hasAccess) GrantBanner(onRequestAccess)
 
-        Row(Modifier.weight(1f).fillMaxWidth()) {
-            PaneView(
-                index = 0,
-                pane = panes[0],
-                active = active == 0,
-                scrollMemory = scrollMemory,
-                modifier = Modifier.weight(1f),
-                onActivate = { onActivate(0) },
-                onOpen = { entry, origin -> onOpenEntry(0, entry, origin) },
-                onLongPress = { entry, origin -> onLongPress(0, entry, origin) },
-                onToggle = { onToggleSelect(0, it) },
-                onQuickSelect = { pos -> onQuickSelect(0, pos) },
-                onDragSelect = { a, b -> onDragSelect(0, a, b) },
-                onUp = { onUp(0) },
-                onRefresh = { onRefresh(0) }
-            )
-            PaneView(
-                index = 1,
-                pane = panes[1],
-                active = active == 1,
-                scrollMemory = scrollMemory,
-                modifier = Modifier.weight(1f),
-                onActivate = { onActivate(1) },
-                onOpen = { entry, origin -> onOpenEntry(1, entry, origin) },
-                onLongPress = { entry, origin -> onLongPress(1, entry, origin) },
-                onToggle = { onToggleSelect(1, it) },
-                onQuickSelect = { pos -> onQuickSelect(1, pos) },
-                onDragSelect = { a, b -> onDragSelect(1, a, b) },
-                onUp = { onUp(1) },
-                onRefresh = { onRefresh(1) }
-            )
-        }
-
-        // 底栏上沿同理：内容淡出到底栏，工具栏是浮在最上面的一层
+        // 双栏主体：一块独立的面板，左右各收缩 8dp、四角 20dp 圆角、带投影。
+        // 上下两条工具栏是满宽的，投影直接压在面板上 —— 视觉上就是「栏浮在面之上」，
+        // 而面板的顶边缩进栏底，两者又连成一体，不会出现断层。
         Box(
             Modifier
+                .weight(1f)
                 .fillMaxWidth()
-                .height(9.dp)
-                .background(
-                    Brush.verticalGradient(
-                        listOf(Color.Transparent, SunColors.Surface1.copy(alpha = 0.45f))
-                    )
+                // 只收左右：顶边贴着工具栏、底边贴着底栏，两者连成一体，
+                // 靠投影而不是留缝来表达「栏浮在面之上」
+                .padding(horizontal = 8.dp)
+        ) {
+            Row(
+                Modifier
+                    .fillMaxSize()
+                    .shadow(14.dp, RoundedCornerShape(20.dp))
+                    .clip(RoundedCornerShape(20.dp))
+                    .background(SunColors.Surface1)
+            ) {
+                PaneView(
+                    index = 0,
+                    pane = panes[0],
+                    active = active == 0,
+                    scrollMemory = scrollMemory,
+                    modifier = Modifier.weight(1f),
+                    onActivate = { onActivate(0) },
+                    onOpen = { entry, origin -> onOpenEntry(0, entry, origin) },
+                    onLongPress = { entry, origin -> onLongPress(0, entry, origin) },
+                    onToggle = { onToggleSelect(0, it) },
+                    onQuickSelect = { pos -> onQuickSelect(0, pos) },
+                    onDragSelect = { a, b -> onDragSelect(0, a, b) },
+                    onUp = { onUp(0) },
+                    onRefresh = { onRefresh(0) }
                 )
-        )
+                PaneDivider()
+                PaneView(
+                    index = 1,
+                    pane = panes[1],
+                    active = active == 1,
+                    scrollMemory = scrollMemory,
+                    modifier = Modifier.weight(1f),
+                    onActivate = { onActivate(1) },
+                    onOpen = { entry, origin -> onOpenEntry(1, entry, origin) },
+                    onLongPress = { entry, origin -> onLongPress(1, entry, origin) },
+                    onToggle = { onToggleSelect(1, it) },
+                    onQuickSelect = { pos -> onQuickSelect(1, pos) },
+                    onDragSelect = { a, b -> onDragSelect(1, a, b) },
+                    onUp = { onUp(1) },
+                    onRefresh = { onRefresh(1) }
+                )
+            }
+            // 栏投在面板上的阴影：画在面板内部最上/最下，内容滚动时会从阴影下穿过
+            Box(
+                Modifier
+                    .align(Alignment.TopCenter)
+                    .fillMaxWidth()
+                    .height(12.dp)
+                    .background(
+                        Brush.verticalGradient(
+                            listOf(SunColors.BarShadow, Color.Transparent)
+                        )
+                    )
+            )
+            Box(
+                Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .height(12.dp)
+                    .background(
+                        Brush.verticalGradient(
+                            listOf(Color.Transparent, SunColors.BarShadow)
+                        )
+                    )
+            )
+        }
 
         BottomBar(
             selectionMode = pane.selectionMode,
@@ -2660,10 +2689,10 @@ private fun FileRow(
             Text(
                 entry.name,
                 color = when {
-                    // 选中行不换蓝字：浅蓝底上再压蓝字，对比度和可读性一起崩
+                    // 选中行用主文字色：浅蓝底上再压蓝字，对比度和可读性一起崩
                     selected -> SunColors.TextPrimary
                     !entry.canRead -> SunColors.TextTertiary
-                    else -> SunColors.TextPrimary
+                    else -> SunColors.FileName
                 },
                 fontSize = skin.nameSize,
                 fontWeight = if (selected) FontWeight.Medium else skin.nameWeight,
@@ -2681,7 +2710,7 @@ private fun FileRow(
                     // MT 的顺序：先时间后大小，扫一眼就能比出「什么时候、多大」
                     Fmt.timeAs(stamp, style.dateFormat) + " " + Fmt.sizeCompact(entry.size)
                 },
-                color = SunColors.TextSecondary,
+                color = if (selected) SunColors.TextSecondary else SunColors.FileMeta,
                 fontSize = skin.meta,
                 // 纸墨模板用等宽元信息：时间与大小按列对齐，扫读时不用逐字比长度
                 fontFamily = if (skin.metaMono) FontFamily.Monospace else FontFamily.Default,
@@ -2740,7 +2769,8 @@ private fun BottomBar(
     Column(
         Modifier
             .fillMaxWidth()
-            .background(SunColors.Surface1)
+            // 底栏用比面板深一档的面色 + 上沿细线，和双栏面板明确分层
+            .background(SunColors.Surface2)
             .drawBehind {
                 val stroke = 0.6.dp.toPx()
                 drawLine(
@@ -2829,7 +2859,7 @@ private fun BottomBar(
                             MenuLine("批量重命名", Icons.Outlined.DriveFileRenameOutline) { moreOpen = false; onBatchRename() }
                             MenuLine("分享", Icons.Outlined.Share) { moreOpen = false; onShare() }
                             if (selectedCount == 2) {
-                                MenuLine("对比", Icons.Outlined.SwapHoriz) { moreOpen = false; onCompare() }
+                                MenuLine("对比分析器", Icons.Outlined.SwapHoriz) { moreOpen = false; onCompare() }
                             }
                             MenuLine("属性", Icons.Outlined.Info) { moreOpen = false; onProperties() }
                             MenuLine("取消选择", Icons.Outlined.Close) { moreOpen = false; onCancel() }

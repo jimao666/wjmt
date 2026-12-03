@@ -23,7 +23,9 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.suibian.sunfile.data.Mt2
 import com.suibian.sunfile.data.PrefsStore
 import com.suibian.sunfile.ui.AppBackdrop
+import com.suibian.sunfile.ui.FontFirstRunDialog
 import com.suibian.sunfile.ui.MainScreen
+import com.suibian.sunfile.ui.theme.AppFont
 import com.suibian.sunfile.ui.theme.SunDocumentTheme
 import com.suibian.sunfile.util.Permissions
 
@@ -60,13 +62,30 @@ class MainActivity : ComponentActivity() {
             }
         }
         val prefsStore = PrefsStore.get(activity)
+        // 每次重新进入应用换一张壁纸：网络图源（图片 API）直接换随机种子，
+        // 本地图源没有可选集合，保持原图不动，也不会白白重解码一次。
+        runCatching {
+            val p = prefsStore.prefs.value
+            if (p.backdropEnabled && p.backdropSource.startsWith("http", true)) {
+                prefsStore.update { it.copy(backdropBust = System.currentTimeMillis()) }
+            }
+        }
+        // 字体只需解析一次，之后由主题重组带出去
+        runCatching {
+            val p = prefsStore.prefs.value
+            AppFont.load(if (p.fontMode == "CUSTOM") p.fontPath else null)
+        }
         setContent {
             val prefs by prefsStore.prefs.collectAsStateWithLifecycle()
             val dark = prefs.themeMode.isDark(androidx.compose.foundation.isSystemInDarkTheme())
+            val fontState = AppFont.current.value
 
-            // 中性模板的顶栏恒为深灰，状态栏固定用亮色图标；
-            // 二次元模板的浅色顶栏是浅玻璃，必须切成深色图标，否则白字压在浅底上直接消失
-            val lightBars = prefs.skinId == "anime" && !dark
+            LaunchedEffect(prefs.fontMode, prefs.fontPath) {
+                AppFont.load(if (prefs.fontMode == "CUSTOM") prefs.fontPath else null)
+            }
+
+            // 顶栏在浅色模式下是浅蓝，状态栏图标必须转深色；深色模式反之。
+            val lightBars = !dark
             SideEffect {
                 WindowCompat.getInsetsController(activity.window, activity.window.decorView)
                     .isAppearanceLightStatusBars = lightBars
@@ -74,44 +93,53 @@ class MainActivity : ComponentActivity() {
                     .isAppearanceLightNavigationBars = !dark
             }
 
-            SunDocumentTheme(mode = prefs.themeMode, accent = prefs.accentColor, skinId = prefs.skinId) {
+            SunDocumentTheme(
+                mode = prefs.themeMode,
+                accent = prefs.accentColor,
+                skinId = prefs.skinId,
+                font = fontState
+            ) {
                 // 壁纸在页面之下，页面自身半透明，所以这层必须包住整个应用而不是某一页
                 Box(Modifier.fillMaxSize()) {
                     AppBackdrop(
-                        // 中性模板的色板不透明，壁纸看不见；不加载也就不会白耗流量
-                        source = if (prefs.backdropEnabled && prefs.skinId == "anime") prefs.backdropSource else "",
+                        source = if (prefs.backdropEnabled) prefs.backdropSource else "",
                         bust = prefs.backdropBust,
                         blurDp = prefs.backdropBlur,
-                        dimPercent = prefs.backdropDim
+                        nightAlpha = prefs.backdropDim
                     )
-                var hasAccess by remember { mutableStateOf(Permissions.hasAllFilesAccess(activity)) }
+                    var hasAccess by remember { mutableStateOf(Permissions.hasAllFilesAccess(activity)) }
 
-                val permissionLauncher = rememberLauncherForActivityResult(
-                    ActivityResultContracts.RequestMultiplePermissions()
-                ) {
-                    hasAccess = Permissions.hasAllFilesAccess(activity)
-                }
-
-                LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
-                    hasAccess = Permissions.hasAllFilesAccess(activity)
-                }
-
-                LaunchedEffect(Unit) {
-                    if (!hasAccess && Permissions.needsRuntimeStoragePermission()) {
-                        permissionLauncher.launch(Permissions.runtimeStoragePermissions())
+                    val permissionLauncher = rememberLauncherForActivityResult(
+                        ActivityResultContracts.RequestMultiplePermissions()
+                    ) {
+                        hasAccess = Permissions.hasAllFilesAccess(activity)
                     }
-                }
 
-                MainScreen(
-                    hasAccess = hasAccess,
-                    onRequestAccess = {
-                        if (Permissions.needsRuntimeStoragePermission()) {
+                    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+                        hasAccess = Permissions.hasAllFilesAccess(activity)
+                    }
+
+                    LaunchedEffect(Unit) {
+                        if (!hasAccess && Permissions.needsRuntimeStoragePermission()) {
                             permissionLauncher.launch(Permissions.runtimeStoragePermissions())
-                        } else {
-                            Permissions.openAllFilesAccessSettings(activity)
                         }
                     }
-                )
+
+                    MainScreen(
+                        hasAccess = hasAccess,
+                        onRequestAccess = {
+                            if (Permissions.needsRuntimeStoragePermission()) {
+                                permissionLauncher.launch(Permissions.runtimeStoragePermissions())
+                            } else {
+                                Permissions.openAllFilesAccessSettings(activity)
+                            }
+                        }
+                    )
+
+                    // 首次进入：选系统字体还是自己导入的字体
+                    if (!prefs.fontAsked) {
+                        FontFirstRunDialog()
+                    }
                 }
             }
         }

@@ -94,7 +94,7 @@ fun StreamPage(onBack: () -> Unit) {
     }
 
     ToolScaffold(
-        title = "流媒体播放",
+        title = "流媒体播放器",
         subtitle = "HTTP / HLS / RTSP 地址",
         onBack = onBack,
         actions = {

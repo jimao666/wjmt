@@ -35,16 +35,16 @@ data class AppPrefs(
     // ---------- 外观 ----------
     /** 主题色覆盖，0 表示跟随内置色板 */
     val accentColor: Long = 0L,
-    /** 界面模板：anime / classic / slate / paper / soft，决定密度、圆角、分割线与字号 */
-    val skinId: String = "anime",
+    /** 界面模板：2.2.0 起固定为 blue（设置项已移除，字段仅作兼容） */
+    val skinId: String = "blue",
     /** 壁纸总开关 */
     val backdropEnabled: Boolean = true,
     /** 壁纸来源：本地 content:// 、图片直链、或图片 API 链接；空表示不使用 */
     val backdropSource: String = "",
     /** 壁纸高斯模糊半径（dp） */
     val backdropBlur: Int = 18,
-    /** 壁纸遮罩强度（百分比）：深色压暗、浅色提亮 */
-    val backdropDim: Int = 45,
+    /** 壁纸遮罩强度（百分比）：白天全透明、黑夜按这个值压暗 */
+    val backdropDim: Int = 55,
     /** 换图计数：图片 API 靠它绕开缓存 */
     val backdropBust: Long = 0L,
     /** -1 紧凑 / 0 标准 / 1 宽松 */
@@ -53,7 +53,17 @@ data class AppPrefs(
     /** 时间列显示创建时间（否则用修改时间） */
     val timeByCreated: Boolean = false,
     val hidePermissions: Boolean = false,
-    val dateFormat: String = "yyyy-MM-dd HH:mm",
+    /** 时间日期格式：默认含年月日时分秒，由设置页的选择框拼出来 */
+    val dateFormat: String = "yyyy-MM-dd HH:mm:ss",
+
+    // ---------- 字体 ----------
+    /** SYSTEM 用系统字体；CUSTOM 用 fontPath 指向的字体文件 */
+    val fontMode: String = "SYSTEM",
+    /** 已选字体文件的绝对路径（复制到 files/fonts 下） */
+    val fontPath: String = "",
+    val fontName: String = "",
+    /** 是否已经做过首次启动的字体选择 */
+    val fontAsked: Boolean = false,
 
     // ---------- 常规 ----------
     val backupBeforeSave: Boolean = false,
@@ -158,17 +168,23 @@ class PrefsStore private constructor(context: Context) {
         autoStartService = sp.getBoolean("auto_start_service", true),
 
         accentColor = sp.getLong("accent_color", 0L),
-        skinId = sp.getString("skin_id", "anime") ?: "anime",
+        // 模板设置已移除：无论旧版本存了什么，一律回到蓝系
+        skinId = "blue",
         backdropEnabled = sp.getBoolean("backdrop_enabled", true),
         backdropSource = sp.getString("backdrop_source", "") ?: "",
         backdropBlur = sp.getInt("backdrop_blur", 18),
-        backdropDim = sp.getInt("backdrop_dim", 45),
+        backdropDim = sp.getInt("backdrop_dim", 55),
         backdropBust = sp.getLong("backdrop_bust", 0L),
         fileListSize = sp.getInt("file_list_size", 0),
         fileNameMaxLines = sp.getInt("file_name_lines", 1).coerceIn(1, 3),
         timeByCreated = sp.getBoolean("time_by_created", false),
         hidePermissions = sp.getBoolean("hide_permissions", false),
-        dateFormat = sp.getString("date_format", "yyyy-MM-dd HH:mm") ?: "yyyy-MM-dd HH:mm",
+        dateFormat = sp.getString("date_format", "yyyy-MM-dd HH:mm:ss") ?: "yyyy-MM-dd HH:mm:ss",
+
+        fontMode = sp.getString("font_mode", "SYSTEM") ?: "SYSTEM",
+        fontPath = sp.getString("font_path", "") ?: "",
+        fontName = sp.getString("font_name", "") ?: "",
+        fontAsked = sp.getBoolean("font_asked", false),
 
         backupBeforeSave = sp.getBoolean("backup_before_save", false),
         keepFileTime = sp.getBoolean("keep_file_time", true),
@@ -395,7 +411,7 @@ class PrefsStore private constructor(context: Context) {
             .putString("start_right", p.startPathRight)
             .putBoolean("auto_start_service", p.autoStartService)
             .putLong("accent_color", p.accentColor)
-            .putString("skin_id", p.skinId)
+            .putString("skin_id", "blue")
             .putBoolean("backdrop_enabled", p.backdropEnabled)
             .putString("backdrop_source", p.backdropSource)
             .putInt("backdrop_blur", p.backdropBlur)
@@ -406,6 +422,10 @@ class PrefsStore private constructor(context: Context) {
             .putBoolean("time_by_created", p.timeByCreated)
             .putBoolean("hide_permissions", p.hidePermissions)
             .putString("date_format", p.dateFormat)
+            .putString("font_mode", p.fontMode)
+            .putString("font_path", p.fontPath)
+            .putString("font_name", p.fontName)
+            .putBoolean("font_asked", p.fontAsked)
             .putBoolean("backup_before_save", p.backupBeforeSave)
             .putBoolean("keep_file_time", p.keepFileTime)
             .putBoolean("input_favorites", p.inputFavorites)

@@ -205,7 +205,7 @@ internal fun OverlayShell(
     }
 }
 
-// ---------------- 十六进制查看器 ----------------
+// ---------------- 十六进制编辑器（只读） ----------------
 
 private const val HEX_PAGE = 512
 private const val HEX_PER_LINE = 8

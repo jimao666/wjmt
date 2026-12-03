@@ -104,17 +104,39 @@ class HexBuffer private constructor(
         return -1
     }
 
+    /**
+     * 全量替换。旧实现每次命中都 delete+insert 复制整块缓冲，命中几千次就是 O(n²)，
+     * 大文件会直接卡住；这里改成单次遍历写出新缓冲，复杂度线性。
+     */
     fun replaceAll(needle: ByteArray, replacement: ByteArray): Int {
         if (needle.isEmpty()) return 0
+        val out = java.io.ByteArrayOutputStream(length + replacement.size * 8)
+        var i = 0
         var hits = 0
-        var at = indexOf(needle, 0)
-        while (at >= 0 && hits < 100_000) {
-            delete(at, needle.size)
-            insert(at, replacement)
-            hits++
-            at = indexOf(needle, at + replacement.size)
+        while (i < length) {
+            if (hits < 100_000 && i + needle.size <= length && matchesAt(i, needle)) {
+                out.write(replacement)
+                i += needle.size
+                hits++
+            } else {
+                out.write(data[i].toInt())
+                i++
+            }
         }
+        if (hits == 0) return 0
+        val next = out.toByteArray()
+        data = next
+        length = next.size
         return hits
+    }
+
+    private fun matchesAt(at: Int, needle: ByteArray): Boolean {
+        var k = 0
+        while (k < needle.size) {
+            if (data[at + k] != needle[k]) return false
+            k++
+        }
+        return true
     }
 
     fun toByteArray(): ByteArray = data.copyOf(length)

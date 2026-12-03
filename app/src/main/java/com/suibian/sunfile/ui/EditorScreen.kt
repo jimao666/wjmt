@@ -97,6 +97,8 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.foundation.relocation.BringIntoViewResponder
+import androidx.compose.foundation.relocation.bringIntoViewResponder
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.SpanStyle
@@ -198,6 +200,24 @@ private fun toggleComment(text: String, fromLine: Int, toLine: Int, prefix: Stri
     return newText to (start until maxOf(start + 1, end))
 }
 
+/**
+ * 输入框的 bring-into-view 响应器：什么也不做。
+ *
+ * BasicTextField 在获得焦点时会把「光标所在矩形」交给父级滚动容器，
+ * 而这里的父级是整段文本的 verticalScroll —— 矩形是相对整块文本的，
+ * 于是父级会把它滚进视口，表现就是「点哪都跳回第一行」。
+ * 吞掉这个请求，再由 [EditorOverlay] 里的手动跟随逻辑按行号做最小滚动。
+ */
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+private val KeepViewportResponder = object : BringIntoViewResponder {
+    override fun calculateRectForParent(rect: androidx.compose.ui.geometry.Rect) = rect
+
+    override suspend fun bringChildIntoView(calculatedRect: () -> androidx.compose.ui.geometry.Rect?) {
+        // 保持当前视口不动
+    }
+}
+
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 fun EditorOverlay(
     file: File,
@@ -207,6 +227,7 @@ fun EditorOverlay(
     prefs: AppPrefs,
     onEditorPrefs: (Int?, Boolean?, Boolean?, Boolean?) -> Unit,
     onOpenHex: (File) -> Unit,
+    onCompareRevision: (File, File) -> Unit = { _, _ -> },
     onClose: () -> Unit
 ) {
     val state by vm.state.collectAsStateWithLifecycle()
@@ -558,7 +579,7 @@ fun EditorOverlay(
                             menuOpen = false
                             selectLines(caretLine)
                         }
-                        EditorMenu("十六进制查看", Icons.Default.FormatLineSpacing) {
+                        EditorMenu("十六进制编辑器", Icons.Default.FormatLineSpacing) {
                             menuOpen = false
                             onOpenHex(state.file ?: file)
                         }
@@ -660,6 +681,10 @@ fun EditorOverlay(
                     .weight(1f)
                     .fillMaxWidth()
                     .clipToBounds()
+                    .then(
+                        if (wrap) Modifier
+                        else Modifier.bringIntoViewResponder(KeepViewportResponder)
+                    )
                     .background(SunColors.Bg)
                     // 双指捏合：先按图层缩放预览，松手才提交字号，避免每帧整段重排
                     .pointerInput(Unit) {
@@ -803,6 +828,19 @@ fun EditorOverlay(
                     }
                 }
 
+                // 光标进入可视区外时做最小滚动：既不跳回第一行，也不会让光标跑出屏幕
+                LaunchedEffect(caretLine, caretColumn) {
+                    val viewH = with(density) { maxHeight.toPx() } - with(density) { topPad.toPx() } * 2
+                    if (viewH <= 0f || lineHpx <= 0f) return@LaunchedEffect
+                    val caretY = with(density) { topPad.toPx() } + (caretLine - 1).coerceAtLeast(0) * lineHpx
+                    val top = vScroll.value
+                    when {
+                        caretY < top -> vScroll.scrollTo(caretY.toInt().coerceAtLeast(0))
+                        caretY + lineHpx > top + viewH ->
+                            vScroll.scrollTo((caretY + lineHpx - viewH).toInt().coerceAtLeast(0))
+                    }
+                }
+
                 // 滚到接近底部就继续追加下一段
                 LaunchedEffect(state.hasMore, state.loadingMore) {
                     if (!state.hasMore) return@LaunchedEffect
@@ -923,6 +961,10 @@ fun EditorOverlay(
                 vm.restoreToEditor(rev)
                 showHistory = false
             },
+            onCompare = { rev ->
+                showHistory = false
+                onCompareRevision(rev.snapshot, state.file ?: file)
+            },
             onClear = {
                 vm.clearHistory()
                 showHistory = false
@@ -970,7 +1012,7 @@ fun EditorOverlay(
                 if (state.lang == Lang.MARKDOWN) "预览 Markdown" to { previewOpen = true }
                 else "预览网页" to { previewOpen = true },
                 "语法插件" to { pluginInfo = true },
-                "十六进制查看" to { onOpenHex(state.file ?: file) }
+                "十六进制编辑器" to { onOpenHex(state.file ?: file) }
             ),
             onDismiss = { commandOpen = false }
         )
@@ -1246,6 +1288,7 @@ private fun HistorySheet(
     revisionCount: Int,
     onPreview: (Revision) -> String,
     onRestore: (Revision) -> Unit,
+    onCompare: (Revision) -> Unit,
     onClear: () -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -1295,6 +1338,9 @@ private fun HistorySheet(
                                     fontSize = 9.5.sp,
                                     style = NumberStyle
                                 )
+                            }
+                            TextButton(onClick = { onCompare(rev) }) {
+                                Text("对比", color = SunColors.TextSecondary, fontSize = 12.sp)
                             }
                             TextButton(onClick = { onRestore(rev) }) {
                                 Text("恢复", color = SunColors.Accent, fontSize = 12.sp)

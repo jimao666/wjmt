@@ -40,7 +40,7 @@ object Backdrop {
     private val _state = MutableStateFlow(State())
     val state: StateFlow<State> = _state
 
-    private val mem = object : LruCache<String, Bitmap>(32 * 1024 * 1024) {
+    private val mem = object : LruCache<String, Bitmap>(16 * 1024 * 1024) {
         override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount
     }
 
@@ -76,6 +76,8 @@ object Backdrop {
             return
         }
         val key = hash("$src|$bust")
+        // 带参数的接口地址追加一个随机量：图床/CDN 才不会一直回同一张
+        val url = if (bust > 0 && src.contains('?')) "$src&_sun=$bust" else src
         if (_state.value.key == key && (_state.value.bitmap != null || _state.value.loading)) return
 
         val my = ++token
@@ -96,7 +98,7 @@ object Backdrop {
                     if (out == null) cached.delete()
                 }
                 if (out == null) {
-                    val bytes = fetch(app, src)
+                    val bytes = fetch(app, url)
                     if (bytes != null) {
                         out = decode(bytes)
                         if (out != null) runCatching {
@@ -123,10 +125,10 @@ object Backdrop {
         _state.value = State()
     }
 
-    /** 只保留最近 4 张，API 换图不会把缓存目录撑爆 */
+    /** 只保留最近 6 张，API 换图不会把缓存目录撑爆 */
     private fun prune(context: Context, keep: String) {
         val files = dir(context).listFiles()?.sortedByDescending { it.lastModified() } ?: return
-        files.drop(4).forEach { f ->
+        files.drop(6).forEach { f ->
             if (f.nameWithoutExtension != keep) f.delete()
         }
         // keep 那张可能落在第 5 位之后，单独保一次

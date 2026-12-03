@@ -1305,7 +1305,7 @@ fun AboutDialog(version: String, onDismiss: () -> Unit, onCheckUpdate: () -> Uni
                 Text("版本 v$version", color = SunColors.TextSecondary, fontSize = 11.5.sp, fontFamily = FontFamily.Monospace)
                 Spacer(Modifier.height(8.dp))
                 Text(
-                    "Kotlin + Jetpack Compose 实现的双栏文件管理器：线性图标、内置编辑器（语法高亮 / 补全 / 历史版本）、压缩包浏览、十六进制与大图查看。",
+                    "Kotlin + Jetpack Compose 实现的双栏文件管理器：线性图标、内置编辑器（语法高亮 / 补全 / 历史版本）、压缩包浏览、十六进制编辑器与大图查看器。",
                     color = SunColors.TextSecondary,
                     fontSize = 11.5.sp,
                     lineHeight = 18.sp
