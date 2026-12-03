@@ -17,6 +17,17 @@ object Changelog {
 
     val entries: List<ChangeEntry> = listOf(
         ChangeEntry(
+            version = "2.2.1",
+            date = "2026-12-03",
+            title = "内置软萌体",
+            items = listOf(
+                "软萌体（RuanMengTi）随安装包内置，无需再导入字体文件即可使用",
+                "首次启动的字体选择里新增「软萌体（内置）」，并用它自己的字形渲染样张",
+                "新装用户的默认字体改为内置软萌体，随时可在设置里换回系统字体或自己的字体",
+                "内置字体直接从安装包读取，不复制到用户存储，也不占额外空间"
+            )
+        ),
+        ChangeEntry(
             version = "2.2.0",
             date = "2026-12-03",
             title = "蓝系重写：悬浮工具栏、对比分析器与字体",

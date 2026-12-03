@@ -23,6 +23,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.suibian.sunfile.data.Mt2
 import com.suibian.sunfile.data.PrefsStore
 import com.suibian.sunfile.ui.AppBackdrop
+import com.suibian.sunfile.ui.FontBuiltinPrompt
 import com.suibian.sunfile.ui.FontFirstRunDialog
 import com.suibian.sunfile.ui.MainScreen
 import com.suibian.sunfile.ui.theme.AppFont
@@ -73,7 +74,7 @@ class MainActivity : ComponentActivity() {
         // 字体只需解析一次，之后由主题重组带出去
         runCatching {
             val p = prefsStore.prefs.value
-            AppFont.load(if (p.fontMode == "CUSTOM") p.fontPath else null)
+            AppFont.load(activity, p.fontMode, p.fontPath)
         }
         setContent {
             val prefs by prefsStore.prefs.collectAsStateWithLifecycle()
@@ -81,7 +82,7 @@ class MainActivity : ComponentActivity() {
             val fontState = AppFont.current.value
 
             LaunchedEffect(prefs.fontMode, prefs.fontPath) {
-                AppFont.load(if (prefs.fontMode == "CUSTOM") prefs.fontPath else null)
+                AppFont.load(activity, prefs.fontMode, prefs.fontPath)
             }
 
             // 顶栏在浅色模式下是浅蓝，状态栏图标必须转深色；深色模式反之。
@@ -136,9 +137,12 @@ class MainActivity : ComponentActivity() {
                         }
                     )
 
-                    // 首次进入：选系统字体还是自己导入的字体
+                    // 首次进入：选内置字体、系统字体，还是自己导入的字体
                     if (!prefs.fontAsked) {
                         FontFirstRunDialog()
+                    } else if (!prefs.fontBuiltinPrompted && prefs.fontMode == "SYSTEM") {
+                        // 老用户升级上来：内置字体是新增的，问一次要不要换
+                        FontBuiltinPrompt()
                     }
                 }
             }

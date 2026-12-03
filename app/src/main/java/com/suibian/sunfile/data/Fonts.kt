@@ -24,6 +24,26 @@ object Fonts {
         val size: Long
     )
 
+    /**
+     * 随包内置的字体。
+     *
+     * 内置字体不走 `files/fonts`，直接放在 `assets/fonts` 里，随 APK 一起分发，
+     * 用户不需要导入，也删不掉 —— 换机型、清数据都还在。
+     */
+    data class Builtin(
+        val id: String,
+        val label: String,
+        /** assets 内的相对路径 */
+        val asset: String
+    )
+
+    val BUILTIN: List<Builtin> = listOf(
+        Builtin(id = "ruanmengti", label = "软萌体", asset = "fonts/RuanMengTi.ttf")
+    )
+
+    fun builtin(id: String? = null): Builtin? =
+        if (id.isNullOrBlank()) BUILTIN.firstOrNull() else BUILTIN.firstOrNull { it.id == id }
+
     private const val MIN_BYTES = 2048L
     private const val MAX_FONT_BYTES = 48L shl 20
 

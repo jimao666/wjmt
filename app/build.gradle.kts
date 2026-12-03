@@ -3,8 +3,8 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
-val appVersionName = (project.findProperty("appVersionName") as String?) ?: "2.2.0"
-val appVersionCode = (project.findProperty("appVersionCode") as String?)?.toInt() ?: 32
+val appVersionName = (project.findProperty("appVersionName") as String?) ?: "2.2.1"
+val appVersionCode = (project.findProperty("appVersionCode") as String?)?.toInt() ?: 33
 
 android {
     namespace = "com.suibian.sunfile"
@@ -47,6 +47,12 @@ android {
             applicationIdSuffix = ".debug"
             versionNameSuffix = "-debug"
         }
+    }
+
+    // 字体不能被压缩进 assets：Typeface 需要按 file descriptor 读原件，
+    // 压缩后的条目在部分机型上会直接报「字体资源不存在」。
+    androidResources {
+        noCompress += listOf("ttf", "otf", "ttc")
     }
 
     compileOptions {

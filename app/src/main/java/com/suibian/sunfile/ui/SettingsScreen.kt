@@ -199,7 +199,11 @@ fun SettingsPage(
                 apply { it.copy(hidePermissions = !it.hidePermissions) }
             }
             ValueRow("时间日期格式", prefs.dateFormat) { dateOpen = true }
-            ValueRow("应用字体", if (prefs.fontMode == "CUSTOM") prefs.fontName.ifBlank { "自定义字体" } else "系统字体") {
+            ValueRow("应用字体", when (prefs.fontMode) {
+                "BUILTIN" -> "软萌体（内置）"
+                "CUSTOM" -> prefs.fontName.ifBlank { "自定义字体" }
+                else -> "系统字体"
+            }) {
                 fontOpen = true
             }
             ActionRow("桌面图标", "由系统桌面决定", onAppInfo)

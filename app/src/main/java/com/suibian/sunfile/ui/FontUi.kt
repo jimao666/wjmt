@@ -39,6 +39,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -62,7 +63,16 @@ fun FontFirstRunDialog() {
     val context = LocalContext.current
     val store = remember { PrefsStore.get(context) }
     val installed = remember { Fonts.installed(context) }
+    val builtin = remember { Fonts.builtin() }
     var busy by remember { mutableStateOf(false) }
+    var mode by remember { mutableStateOf(store.prefs.value.fontMode) }
+
+    // 内置字体的样张用它自己的字形渲染，选之前就能看出区别
+    val builtinFamily = remember {
+        builtin?.let { spec ->
+            runCatching { FontFamily(Font(spec.asset, context.assets)) }.getOrNull()
+        }
+    }
 
     val launcher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
@@ -71,12 +81,14 @@ fun FontFirstRunDialog() {
         busy = false
         result.onSuccess { items ->
             val first = items.first()
+            mode = "CUSTOM"
             store.update {
                 it.copy(
                     fontMode = "CUSTOM",
                     fontPath = first.file.absolutePath,
                     fontName = first.name,
-                    fontAsked = true
+                    fontAsked = true,
+                    fontBuiltinPrompted = true
                 )
             }
             Toast.makeText(context, "已启用 ${first.name}", Toast.LENGTH_SHORT).show()
@@ -93,7 +105,7 @@ fun FontFirstRunDialog() {
             Text("选择字体", color = SunColors.TextPrimary, fontSize = 17.sp, fontWeight = FontWeight.Medium)
         },
         text = {
-            Column {
+            Column(Modifier.heightIn(max = 450.dp).verticalScroll(rememberScrollState())) {
                 Text(
                     "全站文字都会使用这里的选择，之后可以随时在「设置 → 应用字体」里更换。",
                     color = SunColors.TextSecondary,
@@ -101,13 +113,36 @@ fun FontFirstRunDialog() {
                     lineHeight = 17.sp
                 )
                 Spacer(Modifier.height(14.dp))
+                if (builtin != null) {
+                    FontOption(
+                        title = "${builtin.label}（内置）",
+                        subtitle = "随应用提供，不用导入，换机也不丢",
+                        sample = "Aa 文件管理",
+                        sampleFont = builtinFamily,
+                        selected = mode == "BUILTIN",
+                        onClick = {
+                            mode = "BUILTIN"
+                            store.update {
+                                it.copy(
+                                    fontMode = "BUILTIN",
+                                    fontPath = "",
+                                    fontName = builtin.label,
+                                    fontAsked = true,
+                                    fontBuiltinPrompted = true
+                                )
+                            }
+                        }
+                    )
+                    Spacer(Modifier.height(8.dp))
+                }
                 FontOption(
                     title = "系统字体",
                     subtitle = "跟随系统，最省资源，任何机型都不会缺字",
                     sample = "Aa 文件管理",
-                    selected = installed.isEmpty(),
+                    selected = mode == "SYSTEM",
                     onClick = {
-                        store.update { it.copy(fontMode = "SYSTEM", fontAsked = true) }
+                        mode = "SYSTEM"
+                        store.update { it.copy(fontMode = "SYSTEM", fontAsked = true, fontBuiltinPrompted = true) }
                     }
                 )
                 Spacer(Modifier.height(8.dp))
@@ -119,18 +154,20 @@ fun FontFirstRunDialog() {
                         "共 ${installed.size} 个字体，可在设置里切换"
                     },
                     sample = "Aa 文件管理",
-                    selected = installed.isNotEmpty(),
+                    selected = mode == "CUSTOM",
                     onClick = {
                         if (installed.isEmpty()) {
                             launcher.launch(arrayOf("*/*"))
                         } else {
                             val f = installed.first()
+                            mode = "CUSTOM"
                             store.update {
                                 it.copy(
                                     fontMode = "CUSTOM",
                                     fontPath = f.file.absolutePath,
                                     fontName = f.name,
-                                    fontAsked = true
+                                    fontAsked = true,
+                                    fontBuiltinPrompted = true
                                 )
                             }
                         }
@@ -144,7 +181,8 @@ fun FontFirstRunDialog() {
         },
         confirmButton = {
             TextButton(onClick = {
-                store.update { it.copy(fontMode = "SYSTEM", fontAsked = true) }
+                // 「稍后再说」保持当前选择（新装默认就是内置字体），只是不再追问
+                store.update { it.copy(fontAsked = true, fontBuiltinPrompted = true) }
             }) { Text("稍后再说", color = SunColors.TextSecondary, fontSize = 12.5.sp) }
         }
     )
@@ -156,6 +194,7 @@ private fun FontOption(
     subtitle: String,
     sample: String,
     selected: Boolean,
+    sampleFont: FontFamily? = null,
     onClick: () -> Unit
 ) {
     Row(
@@ -172,12 +211,69 @@ private fun FontOption(
             Spacer(Modifier.height(2.dp))
             Text(subtitle, color = SunColors.TextTertiary, fontSize = 10.sp, lineHeight = 14.sp)
             Spacer(Modifier.height(6.dp))
-            Text(sample, color = SunColors.FileName, fontSize = 15.sp)
+            Text(sample, color = SunColors.FileName, fontSize = 15.sp, fontFamily = sampleFont)
         }
         if (selected) {
             Icon(Icons.Outlined.Check, null, tint = SunColors.Accent, modifier = Modifier.size(16.dp))
         }
     }
+}
+
+
+/**
+ * 老用户升级到带内置字体的版本时问一次。
+ *
+ * 老版本里没有这个字体，所以不会自动换上；这里只问一次，
+ * 无论选哪个都记下标记，之后不再打扰。
+ */
+@Composable
+fun FontBuiltinPrompt() {
+    val context = LocalContext.current
+    val store = remember { PrefsStore.get(context) }
+    val builtin = remember { Fonts.builtin() } ?: return
+
+    AlertDialog(
+        onDismissRequest = { store.update { it.copy(fontBuiltinPrompted = true) } },
+        containerColor = SunColors.Surface4,
+        shape = SunShapes.Large,
+        title = { Text("已内置软萌体", color = SunColors.TextPrimary, fontSize = 16.5.sp, fontWeight = FontWeight.Medium) },
+        text = {
+            Column {
+                Text(
+                    "这个版本把「${builtin.label}」直接装进了应用，不用再导入字体文件。要现在换上吗？之后可以在「设置 → 应用字体」里随时切换。",
+                    color = SunColors.TextSecondary,
+                    fontSize = 12.sp,
+                    lineHeight = 18.sp
+                )
+                Spacer(Modifier.height(14.dp))
+                Text(
+                    "Aa 文件管理 0123",
+                    color = SunColors.FileName,
+                    fontSize = 19.sp,
+                    fontFamily = remember {
+                        runCatching { FontFamily(Font(builtin.asset, context.assets)) }.getOrNull()
+                    }
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                store.update {
+                    it.copy(
+                        fontMode = "BUILTIN",
+                        fontPath = "",
+                        fontName = builtin.label,
+                        fontBuiltinPrompted = true
+                    )
+                }
+            }) { Text("使用软萌体", color = SunColors.Accent, fontSize = 13.sp, fontWeight = FontWeight.Medium) }
+        },
+        dismissButton = {
+            TextButton(onClick = { store.update { it.copy(fontBuiltinPrompted = true) } }) {
+                Text("保持系统字体", color = SunColors.TextSecondary, fontSize = 13.sp)
+            }
+        }
+    )
 }
 
 /**
@@ -219,10 +315,20 @@ fun FontPickerDialog(
         title = { Text("应用字体", color = SunColors.TextPrimary, fontSize = 16.sp, fontWeight = FontWeight.Medium) },
         text = {
             Column(Modifier.heightIn(max = 430.dp).verticalScroll(rememberScrollState())) {
+                Fonts.builtin()?.let { b ->
+                    FontRow(
+                        title = "${b.label}（内置）",
+                        subtitle = "随应用提供，不占用存储，不可删除",
+                        active = currentMode == "BUILTIN",
+                        onPick = {
+                            onApply { it.copy(fontMode = "BUILTIN", fontPath = "", fontName = b.label) }
+                        }
+                    )
+                }
                 FontRow(
                     title = "系统字体",
                     subtitle = "跟随系统默认字体",
-                    active = currentMode != "CUSTOM",
+                    active = currentMode != "CUSTOM" && currentMode != "BUILTIN",
                     onPick = {
                         onApply { it.copy(fontMode = "SYSTEM", fontPath = "", fontName = "") }
                     }

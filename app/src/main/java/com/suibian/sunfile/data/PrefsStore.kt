@@ -57,13 +57,18 @@ data class AppPrefs(
     val dateFormat: String = "yyyy-MM-dd HH:mm:ss",
 
     // ---------- 字体 ----------
-    /** SYSTEM 用系统字体；CUSTOM 用 fontPath 指向的字体文件 */
-    val fontMode: String = "SYSTEM",
+    /**
+     * SYSTEM 用系统字体；BUILTIN 用随包内置的字体（不需导入）；
+     * CUSTOM 用 fontPath 指向的字体文件。
+     */
+    val fontMode: String = "BUILTIN",
     /** 已选字体文件的绝对路径（复制到 files/fonts 下） */
     val fontPath: String = "",
     val fontName: String = "",
     /** 是否已经做过首次启动的字体选择 */
     val fontAsked: Boolean = false,
+    /** 是否已经在旧版本升级后提示过「内置软萌体」 */
+    val fontBuiltinPrompted: Boolean = false,
 
     // ---------- 常规 ----------
     val backupBeforeSave: Boolean = false,
@@ -181,10 +186,11 @@ class PrefsStore private constructor(context: Context) {
         hidePermissions = sp.getBoolean("hide_permissions", false),
         dateFormat = sp.getString("date_format", "yyyy-MM-dd HH:mm:ss") ?: "yyyy-MM-dd HH:mm:ss",
 
-        fontMode = sp.getString("font_mode", "SYSTEM") ?: "SYSTEM",
+        fontMode = sp.getString("font_mode", "BUILTIN") ?: "BUILTIN",
         fontPath = sp.getString("font_path", "") ?: "",
         fontName = sp.getString("font_name", "") ?: "",
         fontAsked = sp.getBoolean("font_asked", false),
+        fontBuiltinPrompted = sp.getBoolean("font_builtin_prompted", false),
 
         backupBeforeSave = sp.getBoolean("backup_before_save", false),
         keepFileTime = sp.getBoolean("keep_file_time", true),
@@ -426,6 +432,7 @@ class PrefsStore private constructor(context: Context) {
             .putString("font_path", p.fontPath)
             .putString("font_name", p.fontName)
             .putBoolean("font_asked", p.fontAsked)
+            .putBoolean("font_builtin_prompted", p.fontBuiltinPrompted)
             .putBoolean("backup_before_save", p.backupBeforeSave)
             .putBoolean("keep_file_time", p.keepFileTime)
             .putBoolean("input_favorites", p.inputFavorites)
