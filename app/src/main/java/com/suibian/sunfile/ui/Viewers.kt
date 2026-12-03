@@ -920,7 +920,7 @@ fun ArchiveOverlay(
                             Spacer(Modifier.width(12.dp))
                             Text(
                                 node.name,
-                                color = SunColors.TextPrimary,
+                                color = SunColors.FileName,
                                 fontSize = 12.sp,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
@@ -935,7 +935,7 @@ fun ArchiveOverlay(
                                     )
                                     Spacer(Modifier.width(8.dp))
                                 }
-                                Text(Fmt.size(node.size.coerceAtLeast(0)), color = SunColors.TextTertiary, style = NumberStyle)
+                                Text(Fmt.size(node.size.coerceAtLeast(0)), color = SunColors.FileMeta, style = NumberStyle)
                             }
                         }
                     }

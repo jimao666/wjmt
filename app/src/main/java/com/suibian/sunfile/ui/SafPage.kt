@@ -256,14 +256,14 @@ fun SafPage(
                         Column(Modifier.weight(1f)) {
                             Text(
                                 node.name,
-                                color = SunColors.TextPrimary,
+                                color = SunColors.FileName,
                                 fontSize = 14.sp,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
                             Text(
                                 if (node.isDir) Fmt.time(node.modified) else Fmt.size(node.size),
-                                color = SunColors.TextTertiary,
+                                color = SunColors.FileMeta,
                                 fontSize = 10.5.sp
                             )
                         }

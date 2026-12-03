@@ -125,14 +125,14 @@ fun TrashPage(
                         Column(Modifier.weight(1f)) {
                             Text(
                                 item.name,
-                                color = SunColors.TextPrimary,
+                                color = SunColors.FileName,
                                 fontSize = 13.sp,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
                             Text(
                                 item.origPath,
-                                color = SunColors.TextTertiary,
+                                color = SunColors.FileMeta,
                                 fontSize = 9.5.sp,
                                 fontFamily = FontFamily.Monospace,
                                 maxLines = 1,
@@ -141,7 +141,7 @@ fun TrashPage(
                             Text(
                                 "${fmt.format(Date(item.deletedAt))} · 剩余 $daysLeft 天" +
                                     if (!item.isDir) " · ${Fmt.size(item.size)}" else "",
-                                color = SunColors.TextTertiary,
+                                color = SunColors.FileMeta,
                                 fontSize = 9.5.sp
                             )
                         }
