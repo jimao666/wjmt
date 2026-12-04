@@ -5,6 +5,20 @@
 由 **GitHub Actions 自动编译并使用固定密钥签名**，内置基于 **GitHub Release** 的应用内更新：
 多线路加速、进度条、更新弹窗、下载完成自动调起系统安装程序。
 
+## 2.7.2 · 一打开就闪退，这次真的修好了
+
+- **根因**：`lifecycle-runtime-compose:2.8.2` 在类初始化时按「类名 + 方法名」反射查找 Compose 提供的 `LocalLifecycleOwner`：
+
+  ```kotlin
+  ClassLoader.loadClass("androidx.compose.ui.platform.AndroidCompositionLocals_androidKt")
+             .getMethod("getLocalLifecycleOwner").invoke(null)
+  ```
+
+  2.7.0 打开 R8 后，这个**只被反射调用、源码里没有任何直接引用**的类被整体改名，查找抛 `ClassNotFoundException`，于是退回一个没人 `provide` 的空 `staticCompositionLocalOf`；首帧 `collectAsStateWithLifecycle` 读它即抛 `IllegalStateException: CompositionLocal LocalLifecycleOwner not present`，表现为点开图标立刻闪退。
+- **为什么库自带的混淆规则没兜住**：AAR 里的 consumer 规则把返回类型写成了数组 `androidx.compose.runtime.ProvidableCompositionLocal[]`，而真实签名是 `()Landroidx/compose/runtime/ProvidableCompositionLocal;`，`-if` 条件不成立，R8 什么也没保留（已用 `dexdump` 复核 2.7.0 的包）。
+- **修复**：应用侧按原类名、原成员名硬保留该反射入口；实测 release 包里 `AndroidCompositionLocals_androidKt` 与 `getLocalLifecycleOwner` 均以原名存在，反射可以命中。
+- **防回归**：新增 `:app:verifyReleaseKeeps`，每次 `assembleRelease` 后自动拆包检查这些反射入口，缺失就让构建失败，不再发出点不开的包。
+
 ## 2.7.0 · 双栏连成一片、终端可读根目录、体积减到三分之一
 
 - **双栏连成一片**：去掉中间间距、圆角与描边，左右两栏与上下导航栏严丝合缝，层次只留一道 1dp 分隔线与 2dp 聚焦条

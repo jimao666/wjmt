@@ -17,12 +17,24 @@ object Changelog {
 
     val entries: List<ChangeEntry> = listOf(
         ChangeEntry(
+            version = "2.7.2",
+            date = "2026-12-04",
+            title = "一打开就闪退，这次真的修好了",
+            items = listOf(
+                "闪退根因确认：lifecycle-runtime-compose 2.8 用「类名 + 方法名」反射去找 Compose 提供的 LocalLifecycleOwner，R8 把这个只被反射调用的类改了名，查找失败后退回一个没人提供的空 local，首帧读它即抛 IllegalStateException",
+                "2.7.1 补的那条保留规则方向是对的，但没有被验证过；这一版重新核对：反编译 R8 产物确认类名、getter 名都还在，反射能正常命中",
+                "库自带的 consumer 规则把返回类型写成了数组，和真实签名对不上，R8 并不会执行它，所以应用侧必须自己保留，不能依赖依赖库",
+                "构建加了一道自检：每次打 release 包都会检查 dex 里这些反射入口是否还在，缺失就直接让构建失败，避免再发出一个点不开的包"
+            )
+        ),
+        ChangeEntry(
             version = "2.7.1",
             date = "2026-12-04",
-            title = "修掉一打开就闪退",
+            title = "修掉一打开就闪退（未随版本发布）",
             items = listOf(
                 "2.7.0 开启 R8 后，Compose 与 Lifecycle 之间靠反射查找的那层桥被混淆掉：首帧取不到 LocalLifecycleOwner，直接抛 IllegalStateException，表现为点开图标立刻闪退",
-                "混淆规则补上这段反射入口的保留（按原类名、原成员），其余裁剪与体积收益不变"
+                "混淆规则补上这段反射入口的保留（按原类名、原成员），其余裁剪与体积收益不变",
+                "这条规则本身有效，但没有验证过、也没有发布出去；2.7.2 复核后补上了构建期自检"
             )
         ),
         ChangeEntry(

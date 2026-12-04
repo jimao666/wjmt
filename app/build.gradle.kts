@@ -1,10 +1,12 @@
+import java.util.zip.ZipFile
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
 }
 
-val appVersionName = (project.findProperty("appVersionName") as String?) ?: "2.7.1"
-val appVersionCode = (project.findProperty("appVersionCode") as String?)?.toInt() ?: 40
+val appVersionName = (project.findProperty("appVersionName") as String?) ?: "2.7.2"
+val appVersionCode = (project.findProperty("appVersionCode") as String?)?.toInt() ?: 41
 
 android {
     namespace = "com.suibian.sunfile"
@@ -93,6 +95,70 @@ android {
         checkReleaseBuilds = false
     }
 
+}
+
+/**
+ * release 包自检：确认那些「只被反射按名字调用」的类，混淆后仍然叫原名。
+ *
+ * 少一个，应用就会在首帧抛异常 —— 用户看到的就是「一打开就闪退」。
+ * 这类问题编译期、单元测试都发现不了，只有把 R8 产物拆开看才知道，
+ * 所以每次打 release 包都跑一遍，宁可构建失败也不要发出一个点不开的包。
+ */
+val verifyReleaseKeeps by tasks.registering {
+    group = "verification"
+    description = "检查 release 包里被反射调用的类是否保留了原类名/原方法名"
+
+    val apkFile = layout.buildDirectory.file("outputs/apk/release/app-release.apk")
+
+    /** 必须存在的类描述符（dex 里的写法，L 开头、; 结尾） */
+    val keepClasses = listOf(
+        // lifecycle-runtime-compose 2.8 反射查 LocalLifecycleOwner 的入口
+        "Landroidx/compose/ui/platform/AndroidCompositionLocals_androidKt;"
+    )
+    /** 必须存在的方法名字符串 */
+    val keepMembers = listOf("getLocalLifecycleOwner")
+
+    doLast {
+        val apk = apkFile.get().asFile
+        if (!apk.isFile) throw GradleException("找不到 ${apk.path}，请先执行 assembleRelease")
+
+        val dexNames: List<Pair<String, String>> = ZipFile(apk).use { zip ->
+            zip.entries().asSequence()
+                .filter { it.name.matches(Regex("classes\\d*\\.dex")) }
+                .sortedBy { it.name }
+                .map { entry ->
+                    val bytes = zip.getInputStream(entry).use { stream -> stream.readBytes() }
+                    entry.name to String(bytes, Charsets.ISO_8859_1)
+                }
+                .toList()
+        }
+        if (dexNames.isEmpty()) throw GradleException("${apk.name} 里没有 classes*.dex")
+
+        val missing = buildList {
+            keepClasses.forEach { descriptor ->
+                if (dexNames.none { (_, text) -> text.contains(descriptor) }) add(descriptor)
+            }
+            keepMembers.forEach { member ->
+                if (dexNames.none { (_, text) -> text.contains(member) }) add("$member()")
+            }
+        }
+        if (missing.isNotEmpty()) {
+            throw GradleException(
+                buildString {
+                    appendLine("release 包缺少被反射调用的符号：${missing.joinToString()}")
+                    appendLine("这些符号只被反射按名字使用，R8 会把它们改名/裁掉，应用首帧就会崩。")
+                    appendLine("请检查 app/proguard-rules.pro 里对应的 -keep 规则，不要删。")
+                    append("（APK：${apk.path}）")
+                }
+            )
+        }
+        logger.lifecycle("verifyReleaseKeeps：${keepClasses.size} 个类 + ${keepMembers.size} 个方法均在 release 包里保留")
+    }
+}
+
+// 打完 release 包立刻自检；失败会让整个构建失败
+tasks.matching { it.name == "packageRelease" }.configureEach {
+    finalizedBy(verifyReleaseKeeps)
 }
 
 dependencies {

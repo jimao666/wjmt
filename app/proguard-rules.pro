@@ -44,20 +44,33 @@
 -keep class com.suibian.sunfile.PickerActivity { <init>(...); }
 -keep class com.suibian.sunfile.service.** { *; }
 
-# ---------------- 第三方 ----------------
-
-# Compose × Lifecycle 2.8 的反射桥。
+# ---------------- Compose × Lifecycle 的反射桥（闪退高发区） ----------------
 #
-# lifecycle-runtime-compose 2.8 的 LocalLifecycleOwner 在类初始化时靠反射拿 Compose UI
-# （1.7 以前）提供的那个 CompositionLocal：
+# lifecycle-runtime-compose 2.8 在 <clinit> 里按「类名 + 方法名」去找 Compose UI
+# 提供的 LocalLifecycleOwner（Compose 1.7 之前它还在 compose-ui 里）：
+#
 #     ClassLoader.loadClass("androidx.compose.ui.platform.AndroidCompositionLocals_androidKt")
-#                .getMethod("getLocalLifecycleOwner")
-# 拿不到就退回自己新建一个没人 provide 的空 local。首帧只要调用
-# collectAsStateWithLifecycle / LifecycleEventEffect，就会抛
+#                .getMethod("getLocalLifecycleOwner").invoke(null)
+#
+# 找不到就退回一个没有任何人 provide 的 staticCompositionLocalOf；而首帧只要调用
+# collectAsStateWithLifecycle / LifecycleEventEffect 去读它，就会抛
+#
 #     IllegalStateException: CompositionLocal LocalLifecycleOwner not present
-# 表现就是「一打开应用立刻闪退」。
-# 这个 getter 只被反射调用，R8 会把它内联掉或改名，所以必须按原类名、原方法名保留。
+#
+# 用户看到的就是「点开图标立刻闪退」—— 2.7.0 的 release 包正是这个原因：
+# 该 getter 在源码里没有任何直接引用，只被反射按名字调用，R8 于是把整个类改名成了
+# androidx.compose.ui.platform.xxx，反射拿到 ClassNotFoundException。
+#
+# 库自带的 consumer 规则靠不住：它把返回类型写成了数组
+#     public static androidx.compose.runtime.ProvidableCompositionLocal[] getLocalLifecycleOwner();
+# 而真实签名是 ()Landroidx/compose/runtime/ProvidableCompositionLocal;，-if 条件对不上，
+# R8 什么也没保留（2.7.0 的包里确实没有这个类，已用 dexdump 复核）。
+#
+# 所以必须在应用侧按原类名、原成员名硬保留，不能依赖 AAR 里那条 -if 规则。
+# 改动这条规则前先跑 :app:verifyReleaseKeeps，它会直接检查 release 包里的 dex。
 -keep class androidx.compose.ui.platform.AndroidCompositionLocals_androidKt { *; }
+
+# ---------------- 第三方 ----------------
 
 # Shizuku：binder 代理与版本适配类都按类名加载
 -keep class rikka.shizuku.** { *; }
