@@ -36,6 +36,7 @@ import com.suibian.sunfile.data.Changelog
 import com.suibian.sunfile.ui.theme.Mt
 import com.suibian.sunfile.ui.theme.topBarBackground
 import com.suibian.sunfile.ui.theme.SunColors
+import com.suibian.sunfile.ui.theme.pageBackground
 
 /** 设置 → 历史更新：每个版本一屏可读的改动清单 */
 @Composable
@@ -43,7 +44,7 @@ fun ChangelogPage(onBack: () -> Unit) {
     Column(
         Modifier
             .fillMaxSize()
-            .background(SunColors.Bg)
+            .pageBackground()
             .navigationBarsPadding()
     ) {
         Row(

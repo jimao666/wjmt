@@ -143,7 +143,8 @@ internal fun OverlayShell(
     title: String,
     subtitle: String,
     onClose: () -> Unit,
-    background: Color = SunColors.Bg,
+    /** 默认透空：查看器与编辑器一样，让底下的壁纸透上来 */
+    background: Color = Color.Transparent,
     /** 返回 true 表示这一层自己处理掉了返回（例如压缩包先回上级目录） */
     onBack: (() -> Boolean)? = null,
     actions: @Composable RowScope.() -> Unit = {},
@@ -369,7 +370,8 @@ fun ImageViewerOverlay(file: File, playlist: List<File>, onClose: () -> Unit) {
                 Icon(
                     Icons.Outlined.Info,
                     "详情",
-                    tint = Color.White.copy(alpha = 0.9f),
+                    // 顶栏在亮色主题下是浅蓝，写死白色会让「详情」按钮消失
+                    tint = SunColors.OnTopBar.copy(alpha = 0.92f),
                     modifier = Modifier.size(20.dp)
                 )
             }

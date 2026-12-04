@@ -52,6 +52,7 @@ import com.suibian.sunfile.ui.components.MaterialFileIcon
 import com.suibian.sunfile.ui.theme.Mt
 import com.suibian.sunfile.ui.theme.topBarBackground
 import com.suibian.sunfile.ui.theme.SunColors
+import com.suibian.sunfile.ui.theme.pageBackground
 import com.suibian.sunfile.ui.theme.SunShapes
 import com.suibian.sunfile.util.Fmt
 import kotlinx.coroutines.Dispatchers
@@ -133,7 +134,7 @@ fun SafPage(
         }
     }
 
-    Column(Modifier.fillMaxSize().background(SunColors.Bg).statusBarsPadding().navigationBarsPadding()) {
+    Column(Modifier.fillMaxSize().pageBackground().statusBarsPadding().navigationBarsPadding()) {
         Row(
             Modifier.fillMaxWidth().topBarBackground().statusBarsPadding().height(Mt.BarHeight).padding(horizontal = 4.dp),
             verticalAlignment = Alignment.CenterVertically

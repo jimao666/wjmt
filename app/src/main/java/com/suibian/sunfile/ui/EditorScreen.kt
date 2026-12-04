@@ -132,6 +132,7 @@ import com.suibian.sunfile.ui.editor.Syntax
 import com.suibian.sunfile.ui.theme.Motion
 import com.suibian.sunfile.ui.theme.NumberStyle
 import com.suibian.sunfile.ui.theme.SunColors
+import com.suibian.sunfile.ui.theme.pageBackground
 import com.suibian.sunfile.ui.theme.SunShapes
 import com.suibian.sunfile.util.Fmt
 import com.suibian.sunfile.vm.EditorViewModel
@@ -364,13 +365,18 @@ fun EditorOverlay(
             completion = null
             return
         }
-        // 补全只是锦上添花：任何解析异常都不该把编辑器带崩
-        val next = runCatching {
+        // 补全只是锦上添花：任何解析异常都不该把编辑器带崩。
+        // 失败时清一次索引缓存再重试 —— 缓存里若留下半成品，之后每次都会是空。
+        fun once() = runCatching {
             CompletionEngine.suggest(
                 state.lang, tv.text, tv.selection.start, 6,
                 baseDir = (state.file ?: file).parentFile
             )
-        }.getOrNull()
+        }
+        val next = once().getOrNull() ?: run {
+            CompletionEngine.resetCache()
+            once().getOrNull()
+        }
         if (next?.typed != completion?.typed || next?.replaceEnd != completion?.replaceEnd) {
             completionIndex = 0
         }
@@ -513,7 +519,7 @@ fun EditorOverlay(
         Column(
             Modifier
                 .fillMaxSize()
-                .background(SunColors.Bg)
+                .pageBackground()
                 .navigationBarsPadding()
                 .imePadding()
         ) {
@@ -753,7 +759,7 @@ fun EditorOverlay(
                     // 自动换行与否都要拦：BasicTextField 只要获得焦点就会把
                     // 「光标所在矩形」交给父级滚动容器，换行模式下同样会跳回首行
                     .bringIntoViewResponder(KeepViewportResponder)
-                    .background(SunColors.Bg)
+                    .pageBackground()
                     // 双指捏合：先按图层缩放预览，松手才提交字号，避免每帧整段重排
                     .pointerInput(lineHpx) {
                         awaitEachGesture {
@@ -881,6 +887,30 @@ fun EditorOverlay(
                                 .onFocusChanged { if (!it.isFocused) completion = null }
                                 .onPreviewKeyEvent { onKeyEvent(it) }
                                 .padding(horizontal = 10.dp, vertical = topPad)
+                        )
+                    }
+                }
+
+                // 手动补全入口：自动触发在某些输入法下会被组词状态挡住，
+                // 留一个常驻的小按钮，按下即按当前光标位置重新求候选。
+                if (completion == null && prefs.editorCompletion && !heavy &&
+                    value.selection.collapsed
+                ) {
+                    Box(
+                        Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(end = 8.dp, bottom = 6.dp)
+                            .size(28.dp)
+                            .clip(CircleShape)
+                            .background(SunColors.AccentSoft)
+                            .clickable { refreshSuggestions(value) },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            "⌁",
+                            color = SunColors.Accent,
+                            fontSize = 14.sp,
+                            fontFamily = FontFamily.Monospace
                         )
                     }
                 }
@@ -1396,12 +1426,9 @@ private fun HistorySheet(
     onDismiss: () -> Unit
 ) {
     var preview by remember { mutableStateOf<Pair<Revision, String>?>(null) }
-    androidx.compose.material3.ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        containerColor = SunColors.Surface4,
-        shape = SunShapes.Sheet
-    ) {
-        Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(bottom = 12.dp)) {
+    // 与其他弹窗一致：居中卡片，而不是从底部推上来
+    com.suibian.sunfile.ui.components.SunDialog(onDismiss = onDismiss) {
+        Column(Modifier.fillMaxWidth().padding(bottom = 12.dp)) {
             Row(
                 Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically

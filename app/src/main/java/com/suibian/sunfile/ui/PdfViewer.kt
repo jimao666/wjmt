@@ -48,6 +48,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import com.suibian.sunfile.ui.theme.Mt
 import com.suibian.sunfile.ui.theme.topBarBackground
 import com.suibian.sunfile.ui.theme.SunColors
+import com.suibian.sunfile.ui.theme.pageBackground
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -88,7 +89,7 @@ fun PdfViewerOverlay(file: File, onClose: () -> Unit) {
         }
     }
 
-    Column(Modifier.fillMaxSize().background(SunColors.Bg).navigationBarsPadding()) {
+    Column(Modifier.fillMaxSize().pageBackground().navigationBarsPadding()) {
         androidx.compose.foundation.layout.Row(
             Modifier
                 .fillMaxWidth()

@@ -9,8 +9,10 @@ import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
@@ -496,14 +498,24 @@ fun SunDocumentTheme(
     // 先绑定模板，再渲染子树：任何一处读 SunShapes / Mt 都是新值
     SkinHolder.spec = skin
     val base = Palettes.of(paletteId, dark)
+    /*
+     * 有壁纸时把所有面降到「一层薄雾」。
+     *
+     * 上一版只把 Bg 降透，Surface 还留在 0.84/0.88 —— 卡片照样是块实心板，
+     * 壁纸只在行间隙里露一条边，看起来像「贴了一张图在背后但被盖住了」。
+     * 这里把四个面一起压到 0.44–0.62，卡片之间靠描边与层次区分，
+     * 不靠不透明度，壁纸纹理才能真正透上来。
+     */
     val palette = if (!wallpaper) base else base.copy(
         wallpaper = true,
-        Bg = base.Bg.copy(alpha = if (dark) 0.58f else 0.68f),
-        Surface1 = base.Surface1.copy(alpha = if (dark) 0.84f else 0.88f),
-        Surface2 = base.Surface2.copy(alpha = if (dark) 0.78f else 0.84f),
-        Surface3 = base.Surface3.copy(alpha = if (dark) 0.66f else 0.70f),
-        TopBarGradientStart = base.TopBarGradientStart.copy(alpha = 0.78f),
-        TopBarGradientEnd = base.TopBarGradientEnd.copy(alpha = 0.86f)
+        Bg = base.Bg.copy(alpha = if (dark) 0.42f else 0.55f),
+        Surface1 = base.Surface1.copy(alpha = if (dark) 0.56f else 0.62f),
+        Surface2 = base.Surface2.copy(alpha = if (dark) 0.48f else 0.55f),
+        Surface3 = base.Surface3.copy(alpha = if (dark) 0.42f else 0.48f),
+        Surface4 = base.Surface4.copy(alpha = if (dark) 0.66f else 0.76f),
+        TopBarGradientStart = base.TopBarGradientStart.copy(alpha = 0.66f),
+        TopBarGradientEnd = base.TopBarGradientEnd.copy(alpha = 0.78f),
+        Hairline = base.Hairline.copy(alpha = if (dark) 0.28f else 0.55f)
     )
     val scheme = if (dark) {
         darkColorScheme(
@@ -555,8 +567,15 @@ fun SunDocumentTheme(
                 extraLarge = skin.sheet
             ),
             content = {
-                // 换模板/换字体时整棵子树重建，保证新形状与新字体落到每一行上
-                key(skin.id, font, paletteId) { content() }
+                /*
+                 * 只在「形状模板 / 字体」变化时重建子树：这两者是普通变量
+                 * （SkinHolder.spec），不重建就不会刷新。
+                 *
+                 * paletteId 绝不能进 key —— 颜色是通过 CompositionLocal 下发的，
+                 * 换族时读到的地方会自己重组；一旦进 key，整个 MainScreen 会连同
+                 * remember 里的 pageStack 一起被丢掉，用户看到的就是「切配色跳回首页」。
+                 */
+                key(skin.id, font) { content() }
             }
         )
     }
@@ -575,3 +594,84 @@ fun Modifier.topBarBackground(): Modifier = this.background(
         )
     )
 )
+
+// ======================= 页面底色与毛玻璃 =======================
+
+/**
+ * 页面根底色。
+ *
+ * 壁纸在显示时**不铺任何底色**：以前这里是一层 94% 不透明的 Bg，壁纸只剩
+ * 6% 透光，用户看到的就是「配了壁纸却一片纯色」。现在壁纸页让底色彻底透空，
+ * 可读性交给上面那层毛玻璃卡片。
+ */
+@Composable
+fun Modifier.pageBackground(): Modifier {
+    val p = LocalSunPalette.current
+    return if (p.wallpaper) this else this.background(p.Bg)
+}
+
+/**
+ * 毛玻璃卡片。
+ *
+ * Compose 没有真正的「背景模糊」，这里用三层叠加做出磨砂玻璃的观感：
+ * 一层低不透明度的面 + 顶部一道极淡的高光渐变 + 一圈 1dp 的亮边。
+ * 关键是 [alpha] 压得很低（默认 0.30），壁纸纹理仍然透得出来 ——
+ * 用户要的是「隐约隔了一层」，不是「贴了张不透明的板」。
+ *
+ * @param strength 0f–1f，越大越不透明。壁纸开启时建议 0.22–0.36。
+ */
+@Composable
+fun Modifier.glassCard(
+    radius: androidx.compose.ui.unit.Dp = 14.dp,
+    strength: Float = 0.30f,
+    border: Boolean = true,
+    base: Color? = null
+): Modifier {
+    val p = LocalSunPalette.current
+    val solid = base ?: p.Surface4
+    val shape = androidx.compose.foundation.shape.RoundedCornerShape(radius)
+    val tint = if (p.wallpaper) {
+        // 有壁纸：只留一层薄雾，让纹理穿过来
+        solid.copy(alpha = (if (p.dark) 0.34f else 0.46f) * strength.coerceIn(0f, 1.6f))
+    } else {
+        solid
+    }
+    var m = this
+        .clip(shape)
+        .background(tint)
+    if (p.wallpaper) {
+        // 顶部高光：模拟玻璃对上方光源的反射，越靠上越亮
+        m = m.background(
+            Brush.verticalGradient(
+                0f to Color.White.copy(alpha = if (p.dark) 0.05f else 0.26f),
+                0.55f to Color.Transparent
+            )
+        )
+        if (border) {
+            m = m.border(
+                width = 0.8.dp,
+                brush = Brush.verticalGradient(
+                    0f to Color.White.copy(alpha = if (p.dark) 0.14f else 0.55f),
+                    1f to Color.White.copy(alpha = if (p.dark) 0.04f else 0.16f)
+                ),
+                shape = shape
+            )
+        }
+    }
+    return m
+}
+
+/** 毛玻璃面板：给整页内容铺一层，比卡片更淡 */
+@Composable
+fun Modifier.glassPanel(): Modifier {
+    val p = LocalSunPalette.current
+    if (!p.wallpaper) return this
+    return this
+        .background(p.Surface1.copy(alpha = if (p.dark) 0.52f else 0.62f))
+        .background(
+            Brush.verticalGradient(
+                0f to Color.White.copy(alpha = if (p.dark) 0.04f else 0.18f),
+                0.4f to Color.Transparent
+            )
+        )
+}

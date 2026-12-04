@@ -35,6 +35,7 @@ import androidx.compose.ui.window.DialogProperties
 import com.suibian.sunfile.data.NetworkMount
 import com.suibian.sunfile.ui.components.sunDialogFrame
 import com.suibian.sunfile.ui.theme.SunColors
+import com.suibian.sunfile.ui.theme.glassCard
 import com.suibian.sunfile.ui.theme.SunShapes
 
 /**
@@ -117,8 +118,7 @@ fun NetworkToolsDialog(
                             Modifier
                                 .fillMaxWidth()
                                 .padding(bottom = 6.dp)
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(SunColors.Surface3)
+                                .glassCard(radius = 14.dp, strength = 0.9f, base = SunColors.Surface3)
                                 .clickable { onOpenNetwork(net) }
                                 .padding(horizontal = 12.dp, vertical = 11.dp),
                             verticalAlignment = Alignment.CenterVertically
@@ -180,8 +180,7 @@ private fun NetworkToolCard(
     Column(
         modifier
             .height(116.dp)
-            .clip(RoundedCornerShape(18.dp))
-            .background(SunColors.Surface3)
+            .glassCard(radius = 18.dp, strength = 0.9f, base = SunColors.Surface3)
             .clickable { onClick() }
             .padding(horizontal = 12.dp, vertical = 12.dp)
     ) {

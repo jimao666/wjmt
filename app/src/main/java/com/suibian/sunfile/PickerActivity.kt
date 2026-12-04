@@ -50,6 +50,7 @@ import androidx.compose.ui.unit.sp
 import androidx.core.content.FileProvider
 import com.suibian.sunfile.ui.theme.Mt
 import com.suibian.sunfile.ui.theme.SunColors
+import com.suibian.sunfile.ui.theme.pageBackground
 import com.suibian.sunfile.ui.theme.SunDocumentTheme
 import com.suibian.sunfile.ui.theme.SunShapes
 import com.suibian.sunfile.ui.theme.ThemeMode
@@ -132,7 +133,7 @@ private fun PickerScreen(
             .sortedWith(compareBy<File> { !it.isDirectory }.thenBy { it.name.lowercase() })
     }
 
-    Column(Modifier.fillMaxSize().background(SunColors.Bg)) {
+    Column(Modifier.fillMaxSize().pageBackground()) {
         Row(
             Modifier
                 .fillMaxWidth()

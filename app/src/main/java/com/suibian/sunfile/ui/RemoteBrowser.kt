@@ -74,6 +74,7 @@ import com.suibian.sunfile.data.remote.parentOf
 import com.suibian.sunfile.ui.theme.Mt
 import com.suibian.sunfile.ui.theme.topBarBackground
 import com.suibian.sunfile.ui.theme.SunColors
+import com.suibian.sunfile.ui.theme.pageBackground
 import com.suibian.sunfile.ui.theme.SunShapes
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -94,7 +95,9 @@ import java.util.Locale
 fun RemoteBrowserPage(
     mount: NetworkMount,
     onBack: () -> Unit,
-    onOpenLocalPath: (String) -> Unit = {}
+    onOpenLocalPath: (String) -> Unit = {},
+    /** 远程文件下载到缓存后交给它：应用内的图片/文本/HTML 查看器直接预览 */
+    onPreview: ((File) -> Unit)? = null
 ) {
     val context = LocalContext.current
     val prefs = PrefsStore.get(context).prefs.collectAsStateWithLifecycle().value
@@ -177,7 +180,12 @@ fun RemoteBrowserPage(
             busy.value = null
             progress.value = -1f
             r.onSuccess { file ->
-                if (!openExternally(context, file)) toast(context, "没有能打开该文件的应用")
+                // 先走应用内预览：远程管理不只是「拉下来」，还要能直接看
+                if (onPreview != null) {
+                    onPreview.invoke(file)
+                } else if (!openExternally(context, file)) {
+                    toast(context, "没有能打开该文件的应用")
+                }
             }.onFailure { report(it) }
         }
     }
@@ -254,7 +262,7 @@ fun RemoteBrowserPage(
     Column(
         Modifier
             .fillMaxSize()
-            .background(SunColors.Bg)
+            .pageBackground()
             .statusBarsPadding()
     ) {
         Row(
@@ -456,6 +464,11 @@ fun RemoteBrowserPage(
             draft = renameDraft,
             onDraft = { renameDraft = it },
             onStartRename = { renaming = true },
+            onPreview = {
+                showAction = false
+                target = null
+                openRemote(e)
+            },
             onRename = { newName ->
                 showAction = false
                 val f = fs
@@ -711,6 +724,7 @@ private fun RemoteActionSheet(
     onDraft: (String) -> Unit,
     onStartRename: () -> Unit,
     onRename: (String) -> Unit,
+    onPreview: () -> Unit,
     onDownload: () -> Unit,
     onDelete: () -> Unit,
     onDismiss: () -> Unit
@@ -750,6 +764,9 @@ private fun RemoteActionSheet(
                             .padding(horizontal = 8.dp, vertical = 5.dp)
                     )
                 } else {
+                    if (!entry.isDir) {
+                        ActionLine("预览 / 打开", SunColors.Accent, onPreview)
+                    }
                     ActionLine("重命名", SunColors.TextPrimary, onStartRename)
                     if (!entry.isDir) ActionLine("下载到 Download", SunColors.TextPrimary, onDownload)
                     ActionLine("删除", SunColors.Danger, onDelete)

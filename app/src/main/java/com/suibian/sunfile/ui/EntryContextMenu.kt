@@ -59,7 +59,9 @@ fun EntryActionMenu(
     entry: FileEntry,
     anchor: Offset,
     actions: List<EntryAction>,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    /** 多选时把选中的全部文件传进来：顶部改成可上下滑动的堆叠卡 */
+    stack: List<FileEntry> = emptyList()
 ) {
     val density = LocalDensity.current
     val config = LocalConfiguration.current
@@ -67,7 +69,8 @@ fun EntryActionMenu(
     val widthPx = with(density) { widthDp.toPx() }
     val screenW = with(density) { config.screenWidthDp.dp.toPx() }
     val screenH = with(density) { config.screenHeightDp.dp.toPx() }
-    val estimated = with(density) { (58 + actions.size * 46 + 10).dp.toPx() }
+    val stackHeight = if (stack.size > 1) 74 else 0
+    val estimated = with(density) { (58 + stackHeight + actions.size * 46 + 10).dp.toPx() }
 
     val x = anchor.x.roundToInt().coerceIn(with(density) { 6.dp.toPx() }.toInt(),
         (screenW - widthPx - with(density) { 6.dp.toPx() }).toInt().coerceAtLeast(0))
@@ -92,26 +95,30 @@ fun EntryActionMenu(
                 .background(SunColors.Surface4)
                 .padding(vertical = 6.dp)
         ) {
-            Row(
-                Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 7.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                FileTypeBadge(entry.file, entry.isDir, 30.dp)
-                Spacer(Modifier.width(11.dp))
-                Column(Modifier.weight(1f)) {
-                    Text(
-                        entry.name,
-                        color = SunColors.TextPrimary,
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.Medium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Text(
-                        if (entry.isDir) "文件夹" else Fmt.size(entry.size),
-                        color = SunColors.TextTertiary,
-                        fontSize = 10.sp
-                    )
+            if (stack.size > 1) {
+                StackedHeader(stack)
+            } else {
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    FileTypeBadge(entry.file, entry.isDir, 30.dp)
+                    Spacer(Modifier.width(11.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            entry.name,
+                            color = SunColors.TextPrimary,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            if (entry.isDir) "文件夹" else Fmt.size(entry.size),
+                            color = SunColors.TextTertiary,
+                            fontSize = 10.sp
+                        )
+                    }
                 }
             }
             HorizontalDivider(color = SunColors.Hairline, thickness = 0.6.dp)
@@ -147,6 +154,76 @@ fun EntryActionMenu(
                     }
                 }
             }
+        }
+    }
+}
+
+/**
+ * 多选时的堆叠文件头。
+ *
+ * 一次选中十几个文件后，「这是哪个文件的菜单」变得没有意义 —— 菜单作用于全部。
+ * 所以这里不做成列表，而是三张叠起来的卡：当前这张清晰，上下各露出一条边，
+ * 手指上下滑就换一张，右下角标出「3 / 12」。滑动的只是展示，操作对象始终是全部。
+ */
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+@Composable
+private fun StackedHeader(files: List<FileEntry>) {
+    val state = androidx.compose.foundation.pager.rememberPagerState { files.size }
+    Column(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp)) {
+        androidx.compose.foundation.pager.VerticalPager(
+            state = state,
+            pageSize = androidx.compose.foundation.pager.PageSize.Fixed(52.dp),
+            modifier = Modifier.fillMaxWidth().height(58.dp),
+            pageSpacing = 4.dp
+        ) { page ->
+            val f = files[page]
+            val selected = page == state.currentPage
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .height(50.dp)
+                    .clip(SunShapes.Small)
+                    .background(
+                        if (selected) SunColors.AccentSoft
+                        else SunColors.Surface2.copy(alpha = 0.55f)
+                    )
+                    .padding(horizontal = 9.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                FileTypeBadge(f.file, f.isDir, 26.dp)
+                Spacer(Modifier.width(9.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        f.name,
+                        color = if (selected) SunColors.Accent else SunColors.TextPrimary,
+                        fontSize = 12.5.sp,
+                        fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        if (f.isDir) "文件夹" else Fmt.size(f.size),
+                        color = SunColors.TextTertiary,
+                        fontSize = 9.5.sp,
+                        maxLines = 1
+                    )
+                }
+            }
+        }
+        Spacer(Modifier.height(3.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                "已选 ${files.size} 项 · 上下滑动查看",
+                color = SunColors.TextTertiary,
+                fontSize = 9.5.sp,
+                modifier = Modifier.weight(1f)
+            )
+            Text(
+                "${state.currentPage + 1} / ${files.size}",
+                color = SunColors.Accent,
+                fontSize = 9.5.sp,
+                fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace
+            )
         }
     }
 }

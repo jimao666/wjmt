@@ -63,6 +63,7 @@ import com.suibian.sunfile.data.FileKinds
 import com.suibian.sunfile.data.SheetTable
 import com.suibian.sunfile.ui.theme.Motion
 import com.suibian.sunfile.ui.theme.SunColors
+import com.suibian.sunfile.ui.theme.pageBackground
 import com.suibian.sunfile.ui.theme.SunShapes
 import com.suibian.sunfile.util.Fmt
 import kotlinx.coroutines.Dispatchers
@@ -105,7 +106,7 @@ fun DocumentViewerOverlay(file: File, onClose: () -> Unit, onOpenExternal: (File
     Column(
         Modifier
             .fillMaxSize()
-            .background(SunColors.Bg)
+            .pageBackground()
             .navigationBarsPadding()
     ) {
         Row(

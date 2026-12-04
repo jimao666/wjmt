@@ -37,12 +37,14 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.suibian.sunfile.ui.theme.Mt
 import com.suibian.sunfile.ui.theme.topBarBackground
 import com.suibian.sunfile.ui.theme.SunColors
+import com.suibian.sunfile.ui.theme.pageBackground
 import com.suibian.sunfile.ui.theme.SunShapes
 
 /**
@@ -60,7 +62,7 @@ fun ToolScaffold(
     Column(
         Modifier
             .fillMaxSize()
-            .background(SunColors.Bg)
+            .pageBackground()
             .navigationBarsPadding()
     ) {
         Row(
@@ -133,6 +135,8 @@ fun SunField(
     mono: Boolean = false,
     singleLine: Boolean = true,
     actionLabel: String = "完成",
+    /** 密码框：显示为圆点，键盘也不进输入法的联想词库 */
+    password: Boolean = false,
     onAction: (() -> Unit)? = null
 ) {
     Box(
@@ -155,7 +159,12 @@ fun SunField(
                 fontFamily = if (mono) FontFamily.Monospace else FontFamily.Default
             ),
             cursorBrush = SolidColor(SunColors.Accent),
-            keyboardOptions = KeyboardOptions(imeAction = if (singleLine) ImeAction.Done else ImeAction.Default),
+            visualTransformation = if (password) androidx.compose.ui.text.input.PasswordVisualTransformation()
+            else androidx.compose.ui.text.input.VisualTransformation.None,
+            keyboardOptions = KeyboardOptions(
+                imeAction = if (singleLine) ImeAction.Done else ImeAction.Default,
+                keyboardType = if (password) KeyboardType.Password else KeyboardType.Text
+            ),
             keyboardActions = KeyboardActions(onDone = { onAction?.invoke() }),
             modifier = Modifier.fillMaxWidth()
         )

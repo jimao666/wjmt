@@ -380,7 +380,18 @@ class FileManagerViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** 滑动多选：从 anchor 到当前行整段选中 */
-    fun selectRange(anchor: Int, to: Int, index: Int = _active.value) {
+    /**
+     * 拖动刷选。
+     *
+     * [deselect] 为 true 时是「反向刷」：从已经选中的行开始拖，划过的地方取消选择。
+     * 选了一堆又发现多选了，不必一个个点 —— 这是桌面文件管理器里人人都有的手势。
+     */
+    fun selectRange(
+        anchor: Int,
+        to: Int,
+        index: Int = _active.value,
+        deselect: Boolean = false
+    ) {
         val pane = _panes.value[index]
         if (pane.entries.isEmpty()) return
         val a = anchor.coerceIn(0, pane.entries.lastIndex)
@@ -388,7 +399,10 @@ class FileManagerViewModel(app: Application) : AndroidViewModel(app) {
         val lo = minOf(a, b)
         val hi = maxOf(a, b)
         mutate(index) { p ->
-            p.copy(selected = p.selected + p.entries.subList(lo, hi + 1).map { it.path })
+            val range = p.entries.subList(lo, hi + 1).map { it.path }
+            p.copy(
+                selected = if (deselect) p.selected - range.toSet() else p.selected + range
+            )
         }
     }
 
@@ -789,6 +803,63 @@ class FileManagerViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** 按选定格式创建压缩包：zip / 7z / tar / tar.gz，可设级别与密码 */
+    /**
+     * 后量子加密打包。
+     *
+     * 先把选中项打成一个**无密码**的 zip（复用成熟的压缩实现），
+     * 再用 FrodoKEM + AES-256-GCM 把整包封装成 `.sunpq`，临时 zip 立刻删掉。
+     * 这样压缩率不受加密层影响，解密后的内容和普通压缩包完全一致。
+     */
+    fun sealPq(
+        paths: List<String>,
+        name: String,
+        password: String,
+        onDone: () -> Unit = {}
+    ) {
+        if (paths.isEmpty() || password.isBlank() || _busy.value != null) return
+        val destDir = activePaneState.currentDir
+        val base = name.trim().ifEmpty { "archive" }
+        val fileName = if (base.endsWith(".sunpq", true)) base else "$base.sunpq"
+        viewModelScope.launch {
+            _busy.value = OpState("正在加密…", "", 0, 0)
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val tmp = File(getApplication<Application>().cacheDir, "pq-${System.currentTimeMillis()}.zip")
+                    try {
+                        com.suibian.sunfile.data.Archives.create(
+                            paths.map { File(it) }, tmp,
+                            com.suibian.sunfile.data.Archives.Format.ZIP, 6, null
+                        ) { n, done, total ->
+                            _busy.value = OpState("正在打包…", n, done.toLong(), total.toLong())
+                        }
+                        val dest = FileRepo.uniqueTarget(destDir, fileName)
+                        _busy.value = OpState("正在进行后量子封装…", "", 0, 0)
+                        dest.outputStream().use { out ->
+                            tmp.inputStream().use { input ->
+                                com.suibian.sunfile.data.crypto.PqSeal.seal(
+                                    input, out, password.toCharArray()
+                                )
+                            }
+                        }
+                        paths.size
+                    } finally {
+                        runCatching { tmp.delete() }
+                    }
+                }
+            }
+            _busy.value = null
+            mutate(_active.value) { it.copy(selected = emptySet()) }
+            refreshAll()
+            onDone()
+            _messages.tryEmit(
+                result.fold(
+                    { "已加密 $it 项为 $fileName（后量子 · AES-256-GCM）" },
+                    { "加密失败：${it.message ?: "未知错误"}" }
+                )
+            )
+        }
+    }
+
     fun compressAs(
         paths: List<String>,
         name: String,

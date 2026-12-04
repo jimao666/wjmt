@@ -45,8 +45,15 @@ data class NetworkMount(
     val name: String,
     val uri: String,
     val group: String = DEFAULT_GROUP,
-    val kind: NetKind = NetKind.guess(uri)
+    val kind: NetKind = NetKind.guess(uri),
+    /** 备注：一句人类可读的说明，例如「公司文件服务器，只读」 */
+    val note: String = "",
+    /** 远端文件名编码。中文 FTP/WebDAV 常见 GBK，默认 UTF-8 */
+    val charset: String = "UTF-8"
 ) {
+    /** 去掉 fragment（charset 等元数据）后的真实地址 */
+    val address: String get() = uri.substringBefore('#')
+
     /** smb:// / ftp:// / http:// / webdav:// 里的协议名 */
     val scheme: String get() = uri.substringBefore("://", "").lowercase()
 }
@@ -99,7 +106,14 @@ object StorageBook {
         commit(cur.copy(locals = cur.locals.filterNot { it.path == path }))
     }
 
-    fun addNetwork(name: String, uri: String, group: String, kind: NetKind? = null): Boolean {
+    fun addNetwork(
+        name: String,
+        uri: String,
+        group: String,
+        kind: NetKind? = null,
+        note: String = "",
+        charset: String = "UTF-8"
+    ): Boolean {
         val u = uri.trim()
         if (u.isBlank()) return false
         val cur = _config.value
@@ -109,7 +123,7 @@ object StorageBook {
         val k = kind ?: NetKind.guess(u)
         commit(
             cur.copy(
-                networks = cur.networks + NetworkMount(label, u, g, k),
+                networks = cur.networks + NetworkMount(label, u, g, k, note, charset),
                 groups = (cur.groups + g).distinct()
             )
         )
@@ -195,6 +209,8 @@ object StorageBook {
                         .put("u", it.uri)
                         .put("g", it.group)
                         .put("k", it.kind.name)
+                        .put("not", it.note)
+                        .put("cs", it.charset)
                 )
             }
         })
@@ -222,7 +238,9 @@ object StorageBook {
                         u,
                         o.optString("g", DEFAULT_GROUP),
                         runCatching { NetKind.valueOf(o.optString("k", "")) }.getOrNull()
-                            ?: NetKind.guess(u)
+                            ?: NetKind.guess(u),
+                        note = o.optString("not", ""),
+                        charset = o.optString("cs", "UTF-8")
                     )
                 }
             } ?: emptyList()

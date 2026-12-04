@@ -74,6 +74,7 @@ import com.suibian.sunfile.update.UpdateState
 import com.suibian.sunfile.ui.theme.NumberStyle
 import com.suibian.sunfile.ui.theme.topBarBackground
 import com.suibian.sunfile.ui.theme.SunColors
+import com.suibian.sunfile.ui.theme.pageBackground
 import com.suibian.sunfile.ui.theme.SunShapes
 import com.suibian.sunfile.ui.theme.ThemeMode
 import com.suibian.sunfile.util.Fmt
@@ -105,7 +106,7 @@ fun SettingsPage(
     Column(
         Modifier
             .fillMaxSize()
-            .background(SunColors.Bg)
+            .pageBackground()
             .navigationBarsPadding()
     ) {
         Row(
@@ -1202,7 +1203,7 @@ private fun NotesBlock(notes: String) {
         Modifier
             .fillMaxWidth()
             .clip(SunShapes.Small)
-            .background(SunColors.Bg)
+            .pageBackground()
             .padding(horizontal = 10.dp, vertical = 8.dp)
     ) {
         if (lines.isEmpty()) {

@@ -78,6 +78,7 @@ import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Link
@@ -130,6 +131,8 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
@@ -176,6 +179,7 @@ import com.suibian.sunfile.ui.theme.Motion
 import com.suibian.sunfile.ui.theme.Mt
 import com.suibian.sunfile.ui.theme.NumberStyle
 import com.suibian.sunfile.ui.theme.SunColors
+import com.suibian.sunfile.ui.theme.pageBackground
 import com.suibian.sunfile.ui.theme.SunShapes
 import com.suibian.sunfile.ui.theme.SunSkin
 import com.suibian.sunfile.ui.theme.topBarBackground
@@ -215,6 +219,12 @@ sealed interface Page {
     data object ColorPick : Page
     data object Music : Page
     data object Thanks : Page
+
+    /** 编辑器：真正的页面，不是盖在文件列表上的浮层 */
+    data object EditorPage : Page
+
+    /** 查看器：同样按页面走，进入/退出都参与返回栈 */
+    data object ViewerPage : Page
 }
 
 /** 内置全屏查看器 */
@@ -299,6 +309,11 @@ fun MainScreen(
     fun goBack() {
         pageStack = if (pageStack.size > 1) pageStack.dropLast(1) else pageStack
     }
+
+    /** 回到文件列表（清空整条返回栈，用于「关闭当前文档」这类一次性收口） */
+    fun backToFiles() {
+        pageStack = listOf(Page.Files)
+    }
     var overflowOpen by remember { mutableStateOf(false) }
     var sheet by remember { mutableStateOf<SheetKind?>(null) }
     var dialog by remember { mutableStateOf<DialogKind?>(null) }
@@ -323,6 +338,8 @@ fun MainScreen(
     var toolPicker by remember { mutableStateOf(false) }
     var networkToolsOpen by remember { mutableStateOf(false) }
     var signingImport by remember { mutableStateOf<File?>(null) }
+    // 后量子加密的目标（多选时是整批）
+    var pqSealTarget by remember { mutableStateOf<List<String>?>(null) }
     var externalPick by remember { mutableStateOf<File?>(null) }
 
     // 本地存储不再手输路径，直接跳系统目录选择器，拿 SAF 授权
@@ -402,7 +419,10 @@ fun MainScreen(
     }
 
     BackHandler(enabled = drawerState.isOpen) { scope.launch { drawerState.close() } }
-    BackHandler(enabled = drawerState.isClosed && page != Page.Files) { goBack() }
+    BackHandler(
+        enabled = drawerState.isClosed && page != Page.Files &&
+            page != Page.EditorPage && page != Page.ViewerPage
+    ) { goBack() }
     BackHandler(enabled = drawerState.isClosed && page == Page.Files && pane.selectionMode) {
         vm.clearSelection()
     }
@@ -430,8 +450,14 @@ fun MainScreen(
     fun closeViewer() {
         val back = archiveReturn
         archiveReturn = null
-        viewer = if (back != null) Viewer.Archive(back.file, back.prefix) else null
+        viewer = null
+        if (page == Page.ViewerPage) goBack()
+        // 从压缩包条目进来的：退出当前查看器后回到压缩包
+        if (back != null) viewer = Viewer.Archive(back.file, back.prefix)
     }
+
+    // 查看器兜底：个别查看器内部没有返回处理，这里保证一定能退出来
+    BackHandler(enabled = drawerState.isClosed && page == Page.ViewerPage) { closeViewer() }
 
     fun openWith(file: File, mode: OpenMode, origin: Offset = Offset.Zero) {
         val ext = FileKinds.extensionOf(file)
@@ -529,6 +555,20 @@ fun MainScreen(
     fun openFromList(file: File, origin: Offset) {
         archiveReturn = null
         openFile(file, origin)
+    }
+
+    /*
+     * 打开文件即「进入页面」。
+     *
+     * 以前编辑器与查看器是盖在文件列表上的全屏浮层：没有页面过渡、返回不走栈，
+     * 更要紧的是它们铺的是实底色 —— 底下那层壁纸完全看不见。
+     * 现在改成两个真正的 Page，赋完值由这两个 effect 推进返回栈。
+     */
+    LaunchedEffect(viewer, page) {
+        if (viewer != null && page != Page.ViewerPage) go(Page.ViewerPage)
+    }
+    LaunchedEffect(editorTarget, page) {
+        if (editorTarget != null && page != Page.EditorPage) go(Page.EditorPage)
     }
 
     // 从其他应用「打开 / 分享」进来的文件：等目录初始化完再打开
@@ -716,7 +756,7 @@ fun MainScreen(
                             }
                         },
                         onQuickSelect = { index, pos -> vm.selectAt(pos, index) },
-                        onDragSelect = { index, a, b -> vm.selectRange(a, b, index) },
+                        onDragSelect = { index, a, b, off -> vm.selectRange(a, b, index, off) },
                         onFilter = { dialog = DialogKind.Filter(pane.filter) },
                         onClearFilter = { vm.clearFilter() },
                         onGoto = { dialog = DialogKind.Goto(pane.path) },
@@ -742,6 +782,194 @@ fun MainScreen(
                             }
                         }
                     )
+
+                    Page.EditorPage -> {
+                        val f = editorTarget
+                        if (f == null) {
+                            // 页面栈里还留着编辑器，但目标文件被清掉了：安静退回
+                            LaunchedEffect(Unit) { goBack() }
+                        } else {
+        // 编辑器
+        editorTarget?.let { file ->
+            EditorOverlay(
+                file = file,
+                origin = editorOrigin,
+                initialLine = editorLine,
+                vm = editorVm,
+                prefs = prefs,
+                onEditorPrefs = { size, wrap, lines, comp -> vm.setEditorPrefs(size, wrap, lines, comp) },
+                onOpenHex = { f ->
+                    editorVm.reset()
+                    editorTarget = null
+                    if (page == Page.EditorPage) goBack()
+                    viewer = Viewer.Hex(f)
+                },
+                // 历史版本 → 对比分析器（以当前文件为主窗口）
+                onCompareRevision = { revision, current ->
+                    editorVm.reset()
+                    editorTarget = null
+                    if (page == Page.EditorPage) goBack()
+                    viewer = Viewer.Compare(revision, current)
+                },
+                onClose = {
+                    val pending = zipEdit
+                    zipEdit = null
+                    editorTarget = null
+                    editorLine = 0
+                    if (pending != null) {
+                        scope.launch {
+                            val now = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                runCatching { hashOf(pending.temp) }.getOrDefault("")
+                            }
+                            if (now != pending.hash) {
+                                val bytes = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                    runCatching { pending.temp.readBytes() }.getOrNull()
+                                }
+                                if (bytes != null) {
+                                    vm.zipPutEntry(pending.zip, pending.entry, bytes) { archiveVersion++ }
+                                }
+                            }
+                        }
+                    }
+                    vm.refreshAll()
+                    val back = archiveReturn
+                    archiveReturn = null
+                    // 先离开编辑器页面，再决定要不要回到压缩包
+                    if (page == Page.EditorPage) goBack()
+                    if (back != null) viewer = Viewer.Archive(back.file, back.prefix)
+                }
+            )
+        }
+
+                        }
+                    }
+
+                    Page.ViewerPage -> {
+                        // 查看器整体包一层：所有查看器都能透出底下的壁纸
+                        Box(Modifier.fillMaxSize().pageBackground()) {
+                            if (viewer == null) {
+                                LaunchedEffect(Unit) { goBack() }
+                            } else {
+        // 查看器
+        when (val v = viewer) {
+            is Viewer.Hex -> HexEditorOverlay(v.file) { closeViewer() }
+            is Viewer.Compare -> CompareOverlay(v.left, v.right) { closeViewer() }
+            is Viewer.Reverse -> ReverseOverlay(
+                file = v.file,
+                startTab = v.tab,
+                onEditResources = { source -> viewer = Viewer.Arsc(source) },
+                onClose = { closeViewer() }
+            )
+            is Viewer.Arsc -> ArscOverlay(v.source) { closeViewer() }
+            is Viewer.NinePatch -> NinePatchOverlay(v.file) { closeViewer() }
+            is Viewer.AxmlEdit -> AxmlEditorOverlay(v.file, v.entry) { closeViewer() }
+            is Viewer.Smali -> SmaliOverlay(
+                apk = v.file,
+                prefs = prefs,
+                onEditorPrefs = { size, wrap, lines, comp -> vm.setEditorPrefs(size, wrap, lines, comp) },
+                onClose = { closeViewer() }
+            )
+            is Viewer.Web -> WebPreviewOverlay(
+                file = v.file,
+                onClose = { closeViewer() },
+                onEdit = {
+                    viewer = null
+                    editorOrigin = Offset.Zero
+                    editorTarget = v.file
+                }
+            )
+            is Viewer.Xml -> XmlScreen(
+                file = v.file,
+                onClose = { closeViewer() },
+                onEditText = { f ->
+                    viewer = null
+                    editorOrigin = Offset.Zero
+                    editorTarget = f
+                },
+                // 二进制 XML 交给清单编辑器，不能当文本打开
+                onEditBinary = { f -> viewer = Viewer.AxmlEdit(f) }
+            )
+            is Viewer.FontFile -> FontScreen(v.file) { closeViewer() }
+            is Viewer.Apks -> ApksScreen(
+                file = v.file,
+                onClose = { closeViewer() },
+                onOpenZip = { f -> viewer = Viewer.Archive(f) }
+            )
+            is Viewer.ClassFile -> ClassScreen(v.file) { closeViewer() }
+            is Viewer.Script -> ScriptScreen(v.file) { closeViewer() }
+            is Viewer.PluginFile -> PluginInfoScreen(v.file) { closeViewer() }
+            is Viewer.ComparePick -> ComparePickerScreen(
+                source = v.source,
+                onClose = { closeViewer() },
+                onPick = { other -> viewer = Viewer.Compare(v.source, other) }
+            )
+            is Viewer.Image -> ImageViewerOverlay(v.file, v.playlist) { closeViewer() }
+            is Viewer.Audio -> AudioSheetOverlay(v.file, v.playlist) { closeViewer() }
+            is Viewer.Video -> VideoViewerOverlay(v.file, v.playlist) { closeViewer() }
+            is Viewer.Pdf -> PdfViewerOverlay(v.file) { closeViewer() }
+            is Viewer.Doc -> DocumentViewerOverlay(
+                file = v.file,
+                onClose = { closeViewer() },
+                onOpenExternal = { f ->
+                    viewer = null
+                    if (!openExternally(context, f)) openWithTarget = f
+                }
+            )
+            is Viewer.Archive -> ArchiveOverlay(
+                file = v.file,
+                destDir = panes[active].currentDir,
+                opVersion = archiveVersion,
+                initialPrefix = v.prefix,
+                onPrefixChange = { archivePrefix = it },
+                onClose = { closeViewer() },
+                onExtractAll = { pw ->
+                    val dest = panes[active].currentDir
+                    archiveReturn = null
+                    viewer = null
+                    vm.extractArchive(v.file, dest, pw)
+                },
+                onOpenEntry = { temp, entryName ->
+                    archiveReturn = ArchiveReturn(v.file, archivePrefix)
+                    viewer = null
+                    // 与从文件列表打开走同一套判定：旧的「用其他应用打开」记忆对文档/压缩包一律作废，
+                    // 没有默认方式时弹「打开方式」，而不是一律当文本预览。
+                    val ext = FileKinds.extensionOf(temp)
+                    val remembered = prefs.openWith[ext]
+                    val stale = remembered == OpenMode.EXTERNAL &&
+                        (FileKinds.isDocumentReadable(temp) || FileKinds.isZipReadable(temp))
+                    val mode = (if (stale) null else remembered) ?: FileKinds.defaultMode(temp)
+                    when (mode) {
+                        OpenMode.TEXT -> scope.launch {
+                            val before = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                runCatching { hashOf(temp) }.getOrDefault("")
+                            }
+                            zipEdit = ZipEdit(v.file, entryName, temp, before)
+                            editorOrigin = Offset.Zero
+                            editorTarget = temp
+                        }
+                        null -> openWithTarget = temp
+                        else -> openWith(temp, mode, Offset.Zero)
+                    }
+                },
+                onRenameRequest = { entry -> dialog = DialogKind.ZipRename(v.file, entry) },
+                onDeleteEntry = { entry ->
+                    vm.zipDeleteEntries(v.file, listOf(entry)) { archiveVersion++ }
+                },
+                onAddFiles = {
+                    val paths = panes[active].selected.toList()
+                    if (paths.isEmpty()) {
+                        Toast.makeText(context, "先在文件列表选中要添加的文件", Toast.LENGTH_SHORT).show()
+                    } else {
+                        vm.zipAddFiles(v.file, paths) { archiveVersion++ }
+                    }
+                }
+            )
+            null -> Unit
+        }
+
+                            }
+                        }
+                    }
 
                     Page.Search -> Unit
 
@@ -801,7 +1029,9 @@ fun MainScreen(
                             RemoteBrowserPage(
                                 mount = nm,
                                 onBack = { goBack() },
-                                onOpenLocalPath = { p -> vm.navigate(p); go(Page.Files) }
+                                onOpenLocalPath = { p -> vm.navigate(p); go(Page.Files) },
+                                // 下载到缓存后直接进内置查看器/编辑器，而不是甩给系统
+                                onPreview = { f -> openFromList(f, Offset.Zero) }
                             )
                         }
                     }
@@ -934,54 +1164,73 @@ fun MainScreen(
 
     contextMenu?.let { (entry, anchorPos) ->
         val target = entry.file
-        val paths = listOf(entry.path)
         val isApk = target.extension.equals("apk", true)
-        val selectedFiles = remember(entry.path, pane.selectionMode, pane.selected.size) {
+        /*
+         * 多选 -> 批量。
+         *
+         * 以前长按任何一个文件，菜单永远只作用于「手指下面那一个」，用户选了一屏
+         * 文件再长按，删的压的还是只有一个。这里统一成：选择模式且已选多项时，
+         * 菜单对象是**全部所选**；单项功能（打开、重命名、属性…）自动收起。
+         */
+        val selectedEntries = remember(entry.path, pane.selectionMode, pane.selected.size, panes) {
             if (pane.selectionMode && pane.selected.isNotEmpty()) {
-                panes[active].entries.filter { pane.selected.contains(it.path) }.map { it.file }
+                panes[active].entries.filter { pane.selected.contains(it.path) }
+                    .ifEmpty { listOf(entry) }
             } else {
-                listOf(target)
+                listOf(entry)
             }
         }
+        val multi = selectedEntries.size > 1
+        val paths = selectedEntries.map { it.path }
+        val selectedFiles = selectedEntries.map { it.file }
         val pluginActions = remember(entry.path, selectedFiles) {
             runCatching { com.suibian.sunfile.data.PluginHub.actionsFor(context, selectedFiles) }.getOrDefault(emptyList())
         }
         EntryActionMenu(
             entry = entry,
             anchor = anchorPos,
+            stack = if (selectedEntries.size > 1) selectedEntries else emptyList(),
             onDismiss = { contextMenu = null },
             actions = buildList {
-                add(
-                    EntryAction(
-                        icon = if (entry.isDir) Icons.Outlined.FolderOpen else Icons.Outlined.OpenInNew,
-                        label = if (entry.isDir) "进入文件夹" else "打开"
-                    ) {
-                        if (entry.isDir) vm.open(active, entry.path) else openFromList(target, anchorPos)
+                if (!multi) {
+                    add(
+                        EntryAction(
+                            icon = if (entry.isDir) Icons.Outlined.FolderOpen else Icons.Outlined.OpenInNew,
+                            label = if (entry.isDir) "进入文件夹" else "打开"
+                        ) {
+                            if (entry.isDir) vm.open(active, entry.path) else openFromList(target, anchorPos)
+                        }
+                    )
+                    if (!entry.isDir) {
+                        add(EntryAction(Icons.Outlined.OpenInNew, "打开方式…") { openWithTarget = target })
                     }
-                )
-                if (!entry.isDir) {
-                    add(EntryAction(Icons.Outlined.OpenInNew, "打开方式…") { openWithTarget = target })
                 }
                 add(EntryAction(Icons.Outlined.ContentCopy, "复制到另一栏") { vm.copyToOtherPane(paths) })
                 add(EntryAction(Icons.Outlined.ContentCut, "移动到另一栏") { vm.moveToOtherPane(paths) })
-                add(EntryAction(Icons.Outlined.ContentCopy, "复制") {
-                    vm.selectOnly(entry)
+                add(EntryAction(Icons.Outlined.ContentCopy, if (multi) "复制这 ${paths.size} 项" else "复制") {
+                    // 选择模式下的选中集合本身就是剪切板来源，别再 selectOnly 把它冲掉
+                    if (!multi) vm.selectOnly(entry)
                     vm.setClipboard(false)
                 })
-                add(EntryAction(Icons.Outlined.ContentCut, "剪切") {
-                    vm.selectOnly(entry)
+                add(EntryAction(Icons.Outlined.ContentCut, if (multi) "剪切这 ${paths.size} 项" else "剪切") {
+                    if (!multi) vm.selectOnly(entry)
                     vm.setClipboard(true)
                 })
-                add(EntryAction(Icons.Outlined.DriveFileRenameOutline, "重命名") {
-                    dialog = DialogKind.Rename(target)
-                })
-                add(EntryAction(Icons.Outlined.Archive, "压缩为 ZIP") {
+                if (!multi) {
+                    add(EntryAction(Icons.Outlined.DriveFileRenameOutline, "重命名") {
+                        dialog = DialogKind.Rename(target)
+                    })
+                }
+                add(EntryAction(Icons.Outlined.Archive, if (multi) "压缩为 ZIP（${paths.size} 项）" else "压缩为 ZIP") {
                     dialog = DialogKind.Compress(paths)
                 })
-                if (!entry.isDir && FileKinds.isZipReadable(target)) {
+                add(EntryAction(Icons.Outlined.Lock, "后量子加密…") {
+                    pqSealTarget = paths
+                })
+                if (!multi && !entry.isDir && FileKinds.isZipReadable(target)) {
                     add(EntryAction(Icons.Outlined.Unarchive, "解压到当前目录") { vm.extractHere(target) })
                 }
-                if (isApk) {
+                if (!multi && isApk) {
                     add(EntryAction(Icons.Outlined.Android, "安装") {
                         sheet = null
                         if (prefs.confirmInstall) {
@@ -1001,30 +1250,39 @@ fun MainScreen(
                         viewer = Viewer.Reverse(target, 2)
                     })
                 }
-                if (!entry.isDir) {
+                if (!multi && !entry.isDir) {
                     add(EntryAction(Icons.Outlined.Description, "用文本打开") {
                         openWith(target, OpenMode.TEXT)
                     })
-                    add(EntryAction(Icons.Outlined.Share, "分享") {
-                        if (!shareFile(context, target)) {
-                            Toast.makeText(context, "分享失败", Toast.LENGTH_SHORT).show()
+                }
+                add(EntryAction(Icons.Outlined.Share, if (multi) "分享这 ${paths.size} 项" else "分享") {
+                    val ok = if (selectedFiles.size > 1) shareFiles(context, selectedFiles)
+                    else shareFile(context, selectedFiles.first())
+                    if (!ok) Toast.makeText(context, "分享失败", Toast.LENGTH_SHORT).show()
+                })
+                if (!multi) {
+                    add(EntryAction(Icons.Outlined.Info, "属性") {
+                        dialog = DialogKind.Properties(target)
+                    })
+                    add(EntryAction(Icons.Outlined.SelectAll, "多选") { vm.selectOnly(entry) })
+                    add(
+                        EntryAction(
+                            Icons.Outlined.BookmarkBorder,
+                            if (prefs.bookmarks.contains(if (entry.isDir) entry.path else (target.parent ?: entry.path)))
+                                "取消收藏" else "收藏当前目录"
+                        ) {
+                            vm.toggleBookmark(if (entry.isDir) entry.path else (target.parent ?: entry.path))
                         }
+                    )
+                }
+                add(EntryAction(Icons.Outlined.ContentCopy, if (multi) "复制 ${paths.size} 条路径" else "复制路径") {
+                    copyPath(paths.joinToString("\n"))
+                })
+                if (multi) {
+                    add(EntryAction(Icons.Outlined.DriveFileRenameOutline, "批量重命名") {
+                        dialog = DialogKind.BatchRename(paths)
                     })
                 }
-                add(EntryAction(Icons.Outlined.Info, "属性") {
-                    dialog = DialogKind.Properties(target)
-                })
-                add(EntryAction(Icons.Outlined.SelectAll, "多选") { vm.selectOnly(entry) })
-                add(EntryAction(Icons.Outlined.ContentCopy, "复制路径") { copyPath(entry.path) })
-                add(
-                    EntryAction(
-                        Icons.Outlined.BookmarkBorder,
-                        if (prefs.bookmarks.contains(if (entry.isDir) entry.path else (target.parent ?: entry.path)))
-                            "取消收藏" else "收藏当前目录"
-                    ) {
-                        vm.toggleBookmark(if (entry.isDir) entry.path else (target.parent ?: entry.path))
-                    }
-                )
                 pluginActions.forEach { act ->
                     add(
                         EntryAction(
@@ -1374,6 +1632,18 @@ fun MainScreen(
         null -> Unit
     }
 
+    pqSealTarget?.let { targets ->
+        PqSealDialog(
+            count = targets.size,
+            onDismiss = { pqSealTarget = null },
+            onConfirm = { pw ->
+                pqSealTarget = null
+                val stem = targets.singleOrNull()?.let { File(it).name.substringBeforeLast('.') } ?: "archive"
+                vm.sealPq(targets, stem, pw)
+            }
+        )
+    }
+
     // 插件执行结果
     pluginOutput?.let { text ->
         androidx.compose.material3.AlertDialog(
@@ -1465,8 +1735,8 @@ fun MainScreen(
                 Toast.makeText(context, if (ok) "已添加本地存储" else "路径已存在", Toast.LENGTH_SHORT).show()
                 storeDialog = null
             },
-            onAddNetwork = { name, uri, group ->
-                val ok = StorageBook.addNetwork(name, uri, group)
+            onAddNetwork = { name, uri, group, note, charset ->
+                val ok = StorageBook.addNetwork(name, uri, group, null, note, charset)
                 Toast.makeText(context, if (ok) "已添加网络存储" else "链接已存在", Toast.LENGTH_SHORT).show()
                 storeDialog = null
             },
@@ -1643,171 +1913,6 @@ fun MainScreen(
         }
     }
 
-    // 编辑器
-    editorTarget?.let { file ->
-        EditorOverlay(
-            file = file,
-            origin = editorOrigin,
-            initialLine = editorLine,
-            vm = editorVm,
-            prefs = prefs,
-            onEditorPrefs = { size, wrap, lines, comp -> vm.setEditorPrefs(size, wrap, lines, comp) },
-            onOpenHex = { f ->
-                editorVm.reset()
-                editorTarget = null
-                viewer = Viewer.Hex(f)
-            },
-            // 历史版本 → 对比分析器（以当前文件为主窗口）
-            onCompareRevision = { revision, current ->
-                editorVm.reset()
-                editorTarget = null
-                viewer = Viewer.Compare(revision, current)
-            },
-            onClose = {
-                val pending = zipEdit
-                zipEdit = null
-                editorTarget = null
-                editorLine = 0
-                if (pending != null) {
-                    scope.launch {
-                        val now = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                            runCatching { hashOf(pending.temp) }.getOrDefault("")
-                        }
-                        if (now != pending.hash) {
-                            val bytes = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                                runCatching { pending.temp.readBytes() }.getOrNull()
-                            }
-                            if (bytes != null) {
-                                vm.zipPutEntry(pending.zip, pending.entry, bytes) { archiveVersion++ }
-                            }
-                        }
-                    }
-                }
-                vm.refreshAll()
-                val back = archiveReturn
-                archiveReturn = null
-                if (back != null) viewer = Viewer.Archive(back.file, back.prefix)
-            }
-        )
-    }
-
-    // 查看器
-    when (val v = viewer) {
-        is Viewer.Hex -> HexEditorOverlay(v.file) { closeViewer() }
-        is Viewer.Compare -> CompareOverlay(v.left, v.right) { closeViewer() }
-        is Viewer.Reverse -> ReverseOverlay(
-            file = v.file,
-            startTab = v.tab,
-            onEditResources = { source -> viewer = Viewer.Arsc(source) },
-            onClose = { closeViewer() }
-        )
-        is Viewer.Arsc -> ArscOverlay(v.source) { closeViewer() }
-        is Viewer.NinePatch -> NinePatchOverlay(v.file) { closeViewer() }
-        is Viewer.AxmlEdit -> AxmlEditorOverlay(v.file, v.entry) { closeViewer() }
-        is Viewer.Smali -> SmaliOverlay(
-            apk = v.file,
-            prefs = prefs,
-            onEditorPrefs = { size, wrap, lines, comp -> vm.setEditorPrefs(size, wrap, lines, comp) },
-            onClose = { closeViewer() }
-        )
-        is Viewer.Web -> WebPreviewOverlay(
-            file = v.file,
-            onClose = { closeViewer() },
-            onEdit = {
-                viewer = null
-                editorOrigin = Offset.Zero
-                editorTarget = v.file
-            }
-        )
-        is Viewer.Xml -> XmlScreen(
-            file = v.file,
-            onClose = { closeViewer() },
-            onEditText = { f ->
-                viewer = null
-                editorOrigin = Offset.Zero
-                editorTarget = f
-            },
-            // 二进制 XML 交给清单编辑器，不能当文本打开
-            onEditBinary = { f -> viewer = Viewer.AxmlEdit(f) }
-        )
-        is Viewer.FontFile -> FontScreen(v.file) { closeViewer() }
-        is Viewer.Apks -> ApksScreen(
-            file = v.file,
-            onClose = { closeViewer() },
-            onOpenZip = { f -> viewer = Viewer.Archive(f) }
-        )
-        is Viewer.ClassFile -> ClassScreen(v.file) { closeViewer() }
-        is Viewer.Script -> ScriptScreen(v.file) { closeViewer() }
-        is Viewer.PluginFile -> PluginInfoScreen(v.file) { closeViewer() }
-        is Viewer.ComparePick -> ComparePickerScreen(
-            source = v.source,
-            onClose = { closeViewer() },
-            onPick = { other -> viewer = Viewer.Compare(v.source, other) }
-        )
-        is Viewer.Image -> ImageViewerOverlay(v.file, v.playlist) { closeViewer() }
-        is Viewer.Audio -> AudioSheetOverlay(v.file, v.playlist) { closeViewer() }
-        is Viewer.Video -> VideoViewerOverlay(v.file, v.playlist) { closeViewer() }
-        is Viewer.Pdf -> PdfViewerOverlay(v.file) { closeViewer() }
-        is Viewer.Doc -> DocumentViewerOverlay(
-            file = v.file,
-            onClose = { closeViewer() },
-            onOpenExternal = { f ->
-                viewer = null
-                if (!openExternally(context, f)) openWithTarget = f
-            }
-        )
-        is Viewer.Archive -> ArchiveOverlay(
-            file = v.file,
-            destDir = panes[active].currentDir,
-            opVersion = archiveVersion,
-            initialPrefix = v.prefix,
-            onPrefixChange = { archivePrefix = it },
-            onClose = { closeViewer() },
-            onExtractAll = { pw ->
-                val dest = panes[active].currentDir
-                archiveReturn = null
-                viewer = null
-                vm.extractArchive(v.file, dest, pw)
-            },
-            onOpenEntry = { temp, entryName ->
-                archiveReturn = ArchiveReturn(v.file, archivePrefix)
-                viewer = null
-                // 与从文件列表打开走同一套判定：旧的「用其他应用打开」记忆对文档/压缩包一律作废，
-                // 没有默认方式时弹「打开方式」，而不是一律当文本预览。
-                val ext = FileKinds.extensionOf(temp)
-                val remembered = prefs.openWith[ext]
-                val stale = remembered == OpenMode.EXTERNAL &&
-                    (FileKinds.isDocumentReadable(temp) || FileKinds.isZipReadable(temp))
-                val mode = (if (stale) null else remembered) ?: FileKinds.defaultMode(temp)
-                when (mode) {
-                    OpenMode.TEXT -> scope.launch {
-                        val before = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                            runCatching { hashOf(temp) }.getOrDefault("")
-                        }
-                        zipEdit = ZipEdit(v.file, entryName, temp, before)
-                        editorOrigin = Offset.Zero
-                        editorTarget = temp
-                    }
-                    null -> openWithTarget = temp
-                    else -> openWith(temp, mode, Offset.Zero)
-                }
-            },
-            onRenameRequest = { entry -> dialog = DialogKind.ZipRename(v.file, entry) },
-            onDeleteEntry = { entry ->
-                vm.zipDeleteEntries(v.file, listOf(entry)) { archiveVersion++ }
-            },
-            onAddFiles = {
-                val paths = panes[active].selected.toList()
-                if (paths.isEmpty()) {
-                    Toast.makeText(context, "先在文件列表选中要添加的文件", Toast.LENGTH_SHORT).show()
-                } else {
-                    vm.zipAddFiles(v.file, paths) { archiveVersion++ }
-                }
-            }
-        )
-        null -> Unit
-    }
-
     // 主题切换的圆形扩散：挂在最上层，能盖住抽屉与查看器
     com.suibian.sunfile.ui.theme.ThemeRevealHost()
 }
@@ -1873,7 +1978,7 @@ private fun FilesPage(
     onLongPress: (Int, FileEntry, Offset) -> Unit,
     onToggleSelect: (Int, FileEntry) -> Unit,
     onQuickSelect: (Int, Int) -> Unit,
-    onDragSelect: (Int, Int, Int) -> Unit,
+    onDragSelect: (Int, Int, Int, Boolean) -> Unit,
     onUp: (Int) -> Unit,
     onRefresh: (Int) -> Unit,
     onToggleBookmark: (String) -> Unit,
@@ -1997,31 +2102,21 @@ private fun FilesPage(
             Row(
                 Modifier
                     .fillMaxSize()
-                    // 面板半透明：底下的二次元底图（光斑与星点）透一点上来，
-                    // 但透明度压得很低，正文与元信息的对比度几乎不受影响
-                    .background(
-                        SunColors.Surface1.copy(
-                            alpha = when {
-                                SunColors.wallpaper && SunColors.dark -> 0.62f
-                                SunColors.wallpaper -> 0.74f
-                                SunColors.dark -> 0.90f
-                                else -> 0.95f
-                            }
-                        )
-                    )
+                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 PaneView(
                     index = 0,
                     pane = panes[0],
                     active = active == 0,
                     scrollMemory = scrollMemory,
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier.weight(1f).fillMaxHeight(),
                     onActivate = { onActivate(0) },
                     onOpen = { entry, origin -> onOpenEntry(0, entry, origin) },
                     onLongPress = { entry, origin -> onLongPress(0, entry, origin) },
                     onToggle = { onToggleSelect(0, it) },
                     onQuickSelect = { pos -> onQuickSelect(0, pos) },
-                    onDragSelect = { a, b -> onDragSelect(0, a, b) },
+                    onDragSelect = { a, b, off -> onDragSelect(0, a, b, off) },
                     onUp = { onUp(0) },
                     onRefresh = { onRefresh(0) }
                 )
@@ -2036,7 +2131,7 @@ private fun FilesPage(
                     onLongPress = { entry, origin -> onLongPress(1, entry, origin) },
                     onToggle = { onToggleSelect(1, it) },
                     onQuickSelect = { pos -> onQuickSelect(1, pos) },
-                    onDragSelect = { a, b -> onDragSelect(1, a, b) },
+                    onDragSelect = { a, b, off -> onDragSelect(1, a, b, off) },
                     onUp = { onUp(1) },
                     onRefresh = { onRefresh(1) }
                 )
@@ -2386,51 +2481,78 @@ private fun PaneView(
     onLongPress: (FileEntry, Offset) -> Unit,
     onToggle: (FileEntry) -> Unit,
     onQuickSelect: (Int) -> Unit,
-    onDragSelect: (Int, Int) -> Unit,
+    onDragSelect: (Int, Int, Boolean) -> Unit,
     onUp: () -> Unit,
     onRefresh: () -> Unit
 ) {
-    // 聚焦的一栏用卡片白铺实，另一栏退回页面底色。
-    // 列表必须是实心的：壁纸从行与行之间透出来，正文对比度会直接塌掉。
-    val dark = SunColors.dark
-    val bg by animateColorAsState(
-        targetValue = when {
-            active -> SunColors.Surface1
-            dark -> Color.Transparent
-            else -> SunColors.Bg
-        },
-        animationSpec = tween(Motion.Slow, easing = Motion.EaseOut),
-        label = "paneBg"
+    /*
+     * 两栏用同一块底色，焦点不靠「谁有深色背景」来表达。
+     *
+     * 以前聚焦栏铺 Surface1、非聚焦栏透出页面底色，在深色主题下就是一边亮一边黑，
+     * 像两个不同层级的窗口。现在改成：两栏都铺同一层弱玻璃，聚焦栏只在
+     * 顶部加一条强调色指示条 + 一圈细描边，眼睛一眼能找到焦点，两栏又保持对等。
+     */
+    val colors = SunColors
+    val dark = colors.dark
+    val glass = remember(colors) {
+        colors.Surface1.copy(
+            alpha = when {
+                colors.wallpaper && dark -> 0.38f
+                colors.wallpaper -> 0.52f
+                dark -> 0.55f
+                else -> 0.72f
+            }
+        )
+    }
+    val withWallpaper = colors.wallpaper
+    val strokeColor = if (active) colors.Accent.copy(alpha = 0.35f)
+    else colors.Hairline.copy(alpha = 0.5f)
+    val hairline = colors.Hairline
+    val topSheen = remember(colors) {
+        Brush.verticalGradient(
+            0f to Color.White.copy(alpha = if (dark) 0.05f else 0.16f),
+            0.5f to Color.Transparent
+        )
+    }
+    // 焦点指示条的长度与透明度独立动画：切换时是「条子滑过去」而不是整栏换色
+    val focusBar by animateFloatAsState(
+        targetValue = if (active) 1f else 0f,
+        animationSpec = tween(Motion.Base, easing = Motion.EaseOut),
+        label = "paneFocus"
     )
     val contentAlpha by animateFloatAsState(
-        targetValue = if (active) 1f else 0.86f,
+        targetValue = if (active) 1f else 0.82f,
         animationSpec = tween(Motion.Slow, easing = Motion.EaseOut),
         label = "paneAlpha"
     )
+    val accent = colors.Accent
 
     Column(
         modifier
             .fillMaxHeight()
-            .background(bg)
-            // 边缘高光：深色下靠一层极淡的白光给聚焦栏做出厚度；
-            // 浅色下不画阴影 —— 白卡片上的黑色渐变会显脏，靠色差已经够分开
+            .clip(SunShapes.Large)
+            .background(glass)
+            .then(if (withWallpaper) Modifier.background(topSheen) else Modifier)
             .drawBehind {
-                if (!active || !dark) return@drawBehind
-                val edge = 3.dp.toPx()
-                drawRect(
-                    Brush.horizontalGradient(
-                        listOf(Color(0x16FFFFFF), Color.Transparent), 0f, edge
+                // 顶部焦点条：固定 2dp 高，按动画值从中间往两边展开
+                if (focusBar > 0.01f) {
+                    val w = size.width * 0.34f * focusBar
+                    val cx = size.width / 2f
+                    drawRoundRect(
+                        color = accent.copy(alpha = 0.85f * focusBar),
+                        topLeft = Offset(cx - w / 2f, 0f),
+                        size = Size(w, 2.dp.toPx()),
+                        cornerRadius = CornerRadius(1.dp.toPx())
                     )
-                )
-                drawRect(
-                    Brush.horizontalGradient(
-                        listOf(Color.Transparent, Color(0x16FFFFFF)), size.width - edge, size.width
-                    )
-                )
-                drawRect(
-                    Brush.verticalGradient(
-                        listOf(Color(0x12FFFFFF), Color.Transparent), 0f, 2.dp.toPx()
-                    )
+                }
+                // 描边：聚焦栏用强调色，另一栏用发丝线，仅此区别
+                val stroke = 1.dp.toPx()
+                drawRoundRect(
+                    color = strokeColor,
+                    topLeft = Offset(stroke / 2f, stroke / 2f),
+                    size = Size(size.width - stroke, size.height - stroke),
+                    cornerRadius = CornerRadius(12.dp.toPx()),
+                    style = androidx.compose.ui.graphics.drawscope.Stroke(stroke)
                 )
             }
             // 手指进入或按下即聚焦该栏，不消费事件，子项点击照常
@@ -2460,7 +2582,7 @@ private fun PaneView(
                 onLongPress = { entry, origin -> onActivate(); onLongPress(entry, origin) },
                 onToggle = { entry -> onActivate(); onToggle(entry) },
                 onQuickSelect = { pos -> onActivate(); onQuickSelect(pos) },
-                onDragSelect = { a, b -> onActivate(); onDragSelect(a, b) },
+                onDragSelect = { a, b, off -> onActivate(); onDragSelect(a, b, off) },
                 onRetry = { onActivate(); onRefresh() },
                 onUp = { onActivate(); onUp() }
             )
@@ -2509,7 +2631,7 @@ private fun PaneList(
     onLongPress: (FileEntry, Offset) -> Unit,
     onToggle: (FileEntry) -> Unit,
     onQuickSelect: (Int) -> Unit,
-    onDragSelect: (Int, Int) -> Unit,
+    onDragSelect: (Int, Int, Boolean) -> Unit,
     onRetry: () -> Unit,
     onUp: () -> Unit
 ) {
@@ -2682,6 +2804,8 @@ private fun PaneList(
                             var dy = 0f
                             var active = false
                             var anchor = -1
+                            // 从已选中的行起手 => 这次拖动是「取消选择」
+                            var deselect = false
                             while (true) {
                                 val e = awaitPointerEvent(PointerEventPass.Initial)
                                 val c = e.changes.firstOrNull() ?: break
@@ -2696,13 +2820,15 @@ private fun PaneList(
                                     if (pos >= 0) {
                                         active = true
                                         anchor = pos
-                                        onQuickSelect(pos)
+                                        deselect = pane.entries.getOrNull(pos)
+                                            ?.let { pane.selected.contains(it.path) } == true
+                                        if (!deselect) onQuickSelect(pos)
                                     }
                                 }
                                 if (active) {
                                     c.consume()
                                     val cur = indexAt(c.position.y)
-                                    if (cur >= 0 && anchor >= 0) onDragSelect(anchor, cur)
+                                    if (cur >= 0 && anchor >= 0) onDragSelect(anchor, cur, deselect)
                                 }
                             }
                         }

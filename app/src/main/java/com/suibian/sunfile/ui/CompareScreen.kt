@@ -44,6 +44,7 @@ import com.suibian.sunfile.data.Compare
 import com.suibian.sunfile.data.CompareResult
 import com.suibian.sunfile.data.Diff
 import com.suibian.sunfile.ui.theme.SunColors
+import com.suibian.sunfile.ui.theme.pageBackground
 import com.suibian.sunfile.ui.theme.SunShapes
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -234,7 +235,7 @@ private fun AnalyzerBody(diff: CompareResult.TextDiff, left: File, right: File) 
         WindowHeader(name = left.name, tag = "对比文件", accent = SunColors.TextSecondary)
         LazyColumn(
             state = topState,
-            modifier = Modifier.weight(1f).fillMaxWidth().background(SunColors.Bg)
+            modifier = Modifier.weight(1f).fillMaxWidth().pageBackground()
         ) {
             itemsIndexed(rows) { _, row ->
                 val gone = row.op == Diff.Op.ADD     // 该行只存在于下方
@@ -269,7 +270,7 @@ private fun AnalyzerBody(diff: CompareResult.TextDiff, left: File, right: File) 
         WindowHeader(name = right.name, tag = "主文件", accent = SunColors.FileName)
         LazyColumn(
             state = bottomState,
-            modifier = Modifier.weight(1f).fillMaxWidth().background(SunColors.Bg)
+            modifier = Modifier.weight(1f).fillMaxWidth().pageBackground()
         ) {
             itemsIndexed(rows) { _, row ->
                 val gone = row.op == Diff.Op.DEL     // 该行只存在于上方

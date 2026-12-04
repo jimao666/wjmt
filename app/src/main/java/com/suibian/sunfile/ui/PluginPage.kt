@@ -62,6 +62,7 @@ import androidx.compose.ui.unit.sp
 import com.suibian.sunfile.data.PluginHub
 import com.suibian.sunfile.ui.theme.Mt
 import com.suibian.sunfile.ui.theme.SunColors
+import com.suibian.sunfile.ui.theme.pageBackground
 import com.suibian.sunfile.ui.theme.SunShapes
 import com.suibian.sunfile.ui.theme.topBarBackground
 import kotlinx.coroutines.Dispatchers
@@ -125,7 +126,7 @@ fun PluginPage(onBack: () -> Unit, onMtPlugins: () -> Unit = {}) {
     Column(
         Modifier
             .fillMaxSize()
-            .background(SunColors.Bg)
+            .pageBackground()
             .navigationBarsPadding()
     ) {
         Row(

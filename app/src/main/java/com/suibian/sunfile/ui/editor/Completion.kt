@@ -641,6 +641,13 @@ object CompletionEngine {
      * 以「长度 + 首尾片段」做键，O(1) 判断文档是否变化；
      * 重建至少间隔 400ms，连续输入时沿用上一份索引，避免每键都全量扫描。
      */
+    /** 索引缓存被污染（例如上次解析中断）时清掉，下一次调用重新建 */
+    fun resetCache() {
+        cache = null
+        cacheKey = -1L
+        cacheAt = 0L
+    }
+
     private fun indexOf(document: String, lang: Lang): DocIndex {
         val head = if (document.length > 48) document.substring(0, 48) else document
         val tail = if (document.length > 48) document.substring(document.length - 48) else document

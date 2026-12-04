@@ -81,10 +81,10 @@ class TerminalSession(
             env["TERM"] = "xterm-256color"
             env["COLORTERM"] = "truecolor"
             env["LANG"] = "en_US.UTF-8"
-            env["SHELL"] = shellPath
+            env["SHELL"] = interactiveShell
             env["ENV"] = "$home/.profile"
+            // 只清预加载，别动 LD_LIBRARY_PATH：某些 ROM 的 toybox 依赖它找库
             env.remove("LD_PRELOAD")
-            env.remove("LD_LIBRARY_PATH")
 
             val p = pb.start()
             startedAt = System.currentTimeMillis()
@@ -107,6 +107,19 @@ class TerminalSession(
         }
     }
 
+    /**
+     * 真正的交互 shell。
+     *
+     * `/system/bin/sh` 是 mksh 的软链，但以 `sh` 名字启动会进 sh 兼容模式，
+     * **不读 $ENV** —— 上一版把提示符写进 .profile，结果一行都没生效，
+     * 屏幕上只剩 mksh 默认的 `$`，用户看到的就是「终端没反应」。
+     * 直接以 mksh 名字启动才会加载 ENV。
+     */
+    private val interactiveShell: String by lazy {
+        val candidates = listOf("/system/bin/mksh", "/system/bin/sh")
+        candidates.firstOrNull { File(it).exists() && File(it).canExecute() } ?: shellPath
+    }
+
     private fun buildCommand(usePty: Boolean): List<String> {
         val script = File("/system/bin/script")
         val hasScript = script.exists() && script.canExecute()
@@ -114,10 +127,10 @@ class TerminalSession(
         // 个别机型 toybox 的 script 参数不兼容，进程会立刻退出；
         // pump 里检测到「刚起就退」会自动降级成纯管道模式再起一次。
         return if (usePty && hasScript) {
-            val inner = "stty rows ${buffer.rows} cols ${buffer.cols} 2>/dev/null; exec $shellPath -i"
+            val inner = "stty rows ${buffer.rows} cols ${buffer.cols} 2>/dev/null; exec $interactiveShell -i"
             listOf("/system/bin/script", "-q", "-c", inner, "/dev/null")
         } else {
-            listOf(shellPath, "-i")
+            listOf(interactiveShell, "-i")
         }
     }
 
@@ -170,7 +183,30 @@ class TerminalSession(
         )
         // 只补最基础的几个别名，不写帮助文案：终端里 `ls`/`cd` 本身就是帮助
         put(File(bin, "l"), "#!/system/bin/sh\nls -C \"$@\"\n")
-        put(File(bin, "pwd"), "#!/system/bin/sh\ncommand pwd \"$@\"\n")
+        put(File(bin, "pwd"), "#!/system/bin/sh\ncommand pwd\n")
+
+        /*
+         * 公共存储的快捷入口。
+         *
+         * 应用以自身 uid 运行，只要拿到「所有文件访问」权限，/sdcard 就是可读写的，
+         * 根本不需要 Shizuku。但用户不该记这些长路径 —— 在 home 下放几条软链，
+         * `cd sdcard` / `cd Download` 就能进去，`ls storage` 能看到所有卷。
+         */
+        fun link(name: String, target: String) {
+            runCatching {
+                val link = File(root, name)
+                if (link.exists() || link.isDirectory) return@runCatching
+                java.nio.file.Files.createSymbolicLink(
+                    link.toPath(), File(target).toPath()
+                )
+            }
+        }
+        link("sdcard", "/storage/emulated/0")
+        link("storage", "/storage")
+        link("Download", "/storage/emulated/0/Download")
+        link("Documents", "/storage/emulated/0/Documents")
+        link("Pictures", "/storage/emulated/0/Pictures")
+        link("system", "/system")
     }
 
     // ---------------- 读写 ----------------

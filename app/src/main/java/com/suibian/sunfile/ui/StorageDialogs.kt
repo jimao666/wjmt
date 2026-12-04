@@ -49,7 +49,7 @@ fun StorageDialogHost(
     groups: List<String>,
     onDismiss: () -> Unit,
     onAddLocal: (String, String) -> Unit,
-    onAddNetwork: (String, String, String) -> Unit,
+    onAddNetwork: (String, String, String, String, String) -> Unit,
     onAddGroup: (String) -> Unit,
     onRenameGroup: (String, String) -> Unit,
     onDeleteGroup: (String) -> Unit
@@ -78,24 +78,62 @@ fun StorageDialogHost(
         StorageDialog.AddNetwork -> {
             var name by remember { mutableStateOf("") }
             var kind by remember { mutableStateOf(com.suibian.sunfile.data.NetKind.SMB) }
-            var uri by remember { mutableStateOf("smb://") }
+            var host by remember { mutableStateOf("") }
+            var port by remember { mutableStateOf("") }
+            var user by remember { mutableStateOf("") }
+            var pass by remember { mutableStateOf("") }
+            var initial by remember { mutableStateOf("") }
+            var note by remember { mutableStateOf("") }
+            var charset by remember { mutableStateOf("UTF-8") }
             var group by remember { mutableStateOf(groups.firstOrNull() ?: DEFAULT_GROUP) }
             val scope = androidx.compose.runtime.rememberCoroutineScope()
             var testing by remember { mutableStateOf(false) }
             var testMsg by remember { mutableStateOf("") }
-            // 只填了 192.168.1.2/share 也能用：按当前协议补全前缀
-            fun normalized(): String {
-                val t = uri.trim()
-                return if (t.contains("://")) t else "${kind.scheme}://$t"
+
+            /*
+             * 按协议给默认端口：用户不填端口时不必自己记 21 / 22 / 445 / 5005。
+             * SMB 走 445，SFTP 22，FTP 21，WebDAV 常见 5005（群晖）也可能 80/443，
+             * 所以端口留空就交给驱动自己决定。
+             */
+            fun defaultPort(k: com.suibian.sunfile.data.NetKind): String = when (k) {
+                com.suibian.sunfile.data.NetKind.SFTP -> "22"
+                com.suibian.sunfile.data.NetKind.FTP,
+                com.suibian.sunfile.data.NetKind.FTPS -> "21"
+                com.suibian.sunfile.data.NetKind.SMB -> "445"
+                else -> ""
             }
+
+            fun encodePart(v: String): String =
+                android.net.Uri.encode(v).replace("+", "%2B")
+
+            /** 把分字段拼回驱动认识的 URI；空字段自动省略 */
+            fun buildUri(): String {
+                val h = host.trim()
+                if (h.isEmpty()) return ""
+                val auth = when {
+                    user.isBlank() -> ""
+                    pass.isBlank() -> "${encodePart(user.trim())}@"
+                    else -> "${encodePart(user.trim())}:${encodePart(pass)}@"
+                }
+                val p = port.trim().let { if (it.isBlank()) defaultPort(kind) else it }
+                val portPart = if (p.isBlank()) "" else ":$p"
+                val path = initial.trim().trimStart('/')
+                val pathPart = if (path.isBlank()) "" else "/$path"
+                val frag = if (charset != "UTF-8") "#charset=$charset" else ""
+                return "${kind.scheme}://$auth$h$portPart$pathPart$frag"
+            }
+
+            val built = buildUri()
             Shell(
                 title = "添加网络存储",
                 confirm = "添加",
                 onDismiss = onDismiss,
-                onConfirm = { if (uri.isNotBlank()) onAddNetwork(name, normalized(), group) },
-                enabled = uri.isNotBlank() && !testing
+                onConfirm = {
+                    if (built.isNotBlank()) onAddNetwork(name, built, group, note, charset)
+                },
+                enabled = built.isNotBlank() && !testing
             ) {
-                // 协议决定链接前缀：选完直接把输入框的 scheme 换掉，省得用户记格式
+                // 协议决定端口默认值与认证方式
                 Row(
                     Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -111,38 +149,127 @@ fun StorageDialogHost(
                                 .background(if (on) SunColors.Accent else SunColors.Surface3)
                                 .clickable {
                                     kind = k
-                                    val rest = uri.substringAfter("://", "")
-                                    uri = "${k.scheme}://$rest"
+                                    // 端口还停在上一协议的默认值时，跟着换掉
+                                    if (port.isBlank() || port == defaultPort(kind)) port = ""
                                 }
                                 .padding(horizontal = 10.dp, vertical = 5.dp)
                         )
                     }
                 }
+
+                Spacer(Modifier.height(12.dp))
+                FieldLabel("主机地址")
+                SunField(host, { host = it }, when (kind) {
+                    com.suibian.sunfile.data.NetKind.OBJECT -> "minio.local 或 s3.ap-east-1.amazonaws.com"
+                    else -> "192.168.1.2 或 nas.local"
+                }, mono = true)
+
                 Spacer(Modifier.height(10.dp))
-                Text("链接", color = SunColors.TextTertiary, fontSize = 10.sp)
-                Spacer(Modifier.height(6.dp))
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Column(Modifier.weight(1f)) {
+                        FieldLabel("端口")
+                        SunField(
+                            port,
+                            { port = it.filter { c -> c.isDigit() } },
+                            defaultPort(kind).ifBlank { "可选" },
+                            mono = true
+                        )
+                    }
+                    Column(Modifier.weight(1f)) {
+                        FieldLabel(if (kind == com.suibian.sunfile.data.NetKind.OBJECT) "Access Key" else "用户名")
+                        SunField(user, { user = it }, if (kind == com.suibian.sunfile.data.NetKind.OBJECT) "AK" else "可选")
+                    }
+                }
+
+                Spacer(Modifier.height(10.dp))
+                FieldLabel(if (kind == com.suibian.sunfile.data.NetKind.OBJECT) "Secret Key" else "密码")
+                SunField(pass, { pass = it }, "可选", password = true)
+
+                Spacer(Modifier.height(10.dp))
+                FieldLabel("初始路径")
                 SunField(
-                    uri,
-                    { uri = it; kind = com.suibian.sunfile.data.NetKind.guess(it) },
+                    initial,
+                    { initial = it },
                     when (kind) {
-                        com.suibian.sunfile.data.NetKind.SMB -> "smb://user:pass@192.168.1.2/share"
-                        com.suibian.sunfile.data.NetKind.SFTP -> "sftp://user:pass@192.168.1.2:22/home"
-                        com.suibian.sunfile.data.NetKind.WEBDAV -> "webdav://user:pass@192.168.1.2:5005/dav"
-                        com.suibian.sunfile.data.NetKind.OBJECT -> "s3://AK:SK@minio.local:9000/bucket?region=us-east-1"
-                        com.suibian.sunfile.data.NetKind.FTPS -> "ftps://user:pass@192.168.1.2:21"
-                        else -> "ftp://user:pass@192.168.1.2:21"
+                        com.suibian.sunfile.data.NetKind.SMB -> "共享名，如 public"
+                        com.suibian.sunfile.data.NetKind.WEBDAV -> "如 dav 或 remote.php/dav/files/me"
+                        com.suibian.sunfile.data.NetKind.OBJECT -> "Bucket 名"
+                        else -> "登录后进入的目录，可留空"
                     },
                     mono = true
                 )
-                Spacer(Modifier.height(8.dp))
+
+                Spacer(Modifier.height(10.dp))
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Column(Modifier.weight(1f)) {
+                        FieldLabel("显示名称")
+                        SunField(name, { name = it }, "家里的 NAS")
+                    }
+                    Column(Modifier.weight(0.8f)) {
+                        FieldLabel("文件名编码")
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            listOf("UTF-8", "GBK").forEach { cs ->
+                                val on = charset == cs
+                                Text(
+                                    cs,
+                                    color = if (on) androidx.compose.ui.graphics.Color.White else SunColors.TextSecondary,
+                                    fontSize = 10.sp,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .background(if (on) SunColors.Accent else SunColors.Surface3)
+                                        .clickable { charset = cs }
+                                        .padding(horizontal = 8.dp, vertical = 5.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+
+                Spacer(Modifier.height(10.dp))
+                FieldLabel("备注")
+                SunField(note, { note = it }, "如「公司文件服务器 · 只读」")
+
+                Spacer(Modifier.height(10.dp))
+                FieldLabel("分组")
+                Row(
+                    Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    groups.forEach { g ->
+                        val on = g == group
+                        Text(
+                            g,
+                            color = if (on) androidx.compose.ui.graphics.Color.White else SunColors.TextSecondary,
+                            fontSize = 10.5.sp,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(if (on) SunColors.Accent else SunColors.Surface3)
+                                .clickable { group = g }
+                                .padding(horizontal = 9.dp, vertical = 5.dp)
+                        )
+                    }
+                }
+
+                Spacer(Modifier.height(12.dp))
+                // 拼出来的地址给用户看一眼，避免「填了但连不上」时无从判断
+                Text(
+                    built.ifBlank { "填写主机地址后自动生成链接" },
+                    color = if (built.isBlank()) SunColors.TextTertiary else SunColors.FileMeta,
+                    fontSize = 9.5.sp,
+                    fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
+                    maxLines = 3,
+                    lineHeight = 14.sp
+                )
+
+                Spacer(Modifier.height(6.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
                         if (testing) "连接中…" else "测试连接",
-                        color = if (uri.isNotBlank() && !testing) SunColors.Accent else SunColors.TextTertiary,
+                        color = if (built.isNotBlank() && !testing) SunColors.Accent else SunColors.TextTertiary,
                         fontSize = 10.5.sp,
                         modifier = Modifier
                             .clip(RoundedCornerShape(6.dp))
-                            .clickable(enabled = uri.isNotBlank() && !testing) {
+                            .clickable(enabled = built.isNotBlank() && !testing) {
                                 testing = true
                                 testMsg = ""
                                 scope.launch {
@@ -150,7 +277,7 @@ fun StorageDialogHost(
                                         runCatching {
                                             com.suibian.sunfile.data.remote.RemoteFsFactory.open(
                                                 com.suibian.sunfile.data.NetworkMount(
-                                                    name.ifBlank { "test" }, normalized(), group, kind
+                                                    name.ifBlank { "test" }, built, group, kind
                                                 )
                                             ).use { fs -> fs.list(fs.rootPath).size }
                                         }.getOrElse { e -> e.message ?: "连接失败" }
@@ -169,31 +296,6 @@ fun StorageDialogHost(
                             fontSize = 10.sp,
                             maxLines = 2,
                             modifier = Modifier.weight(1f)
-                        )
-                    }
-                }
-                Spacer(Modifier.height(10.dp))
-                Text("名称（可留空）", color = SunColors.TextTertiary, fontSize = 10.sp)
-                Spacer(Modifier.height(6.dp))
-                SunField(name, { name = it }, "家里的 NAS")
-                Spacer(Modifier.height(10.dp))
-                Text("分组", color = SunColors.TextTertiary, fontSize = 10.sp)
-                Spacer(Modifier.height(6.dp))
-                Row(
-                    Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    groups.forEach { g ->
-                        val on = g == group
-                        Text(
-                            g,
-                            color = if (on) androidx.compose.ui.graphics.Color.White else SunColors.TextSecondary,
-                            fontSize = 10.5.sp,
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(6.dp))
-                                .background(if (on) SunColors.Accent else SunColors.Surface3)
-                                .clickable { group = g }
-                                .padding(horizontal = 9.dp, vertical = 5.dp)
                         )
                     }
                 }
@@ -295,6 +397,12 @@ fun StorageDialogHost(
 
 /** 统一外观的对话框外壳 */
 @Composable
+private fun FieldLabel(text: String) {
+    Text(text, color = SunColors.TextTertiary, fontSize = 10.sp)
+    Spacer(Modifier.height(5.dp))
+}
+
+@Composable
 private fun Shell(
     title: String,
     confirm: String,
@@ -303,30 +411,21 @@ private fun Shell(
     enabled: Boolean,
     content: @Composable ColumnScope.() -> Unit
 ) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        containerColor = SunColors.Surface4,
-        shape = SunShapes.Dialog,
-        title = {
-            Text(title, color = SunColors.TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.Medium)
-        },
-        text = {
-            Column(Modifier.fillMaxWidth().heightIn(max = 420.dp).verticalScroll(rememberScrollState())) {
-                content()
-            }
-        },
-        confirmButton = {
-            Text(
-                confirm,
-                color = if (enabled) SunColors.Accent else SunColors.TextTertiary,
-                fontSize = 13.sp,
-                modifier = Modifier
-                    .clip(RoundedCornerShape(8.dp))
-                    .clickable(enabled = enabled) { onConfirm() }
-                    .padding(horizontal = 10.dp, vertical = 6.dp)
-            )
-        },
-        dismissButton = {
+    // 与其他弹窗同一把尺子：居中、92% 宽 / 440dp 上限 / 22dp 圆角
+    com.suibian.sunfile.ui.components.SunDialog(onDismiss = onDismiss) {
+        com.suibian.sunfile.ui.components.SunDialogHeader(title = title, onClose = onDismiss)
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .heightIn(max = 400.dp)
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp)
+        ) { content() }
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+            horizontalArrangement = Arrangement.End,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
             Text(
                 "取消",
                 color = SunColors.TextSecondary,
@@ -334,8 +433,18 @@ private fun Shell(
                 modifier = Modifier
                     .clip(RoundedCornerShape(8.dp))
                     .clickable { onDismiss() }
-                    .padding(horizontal = 10.dp, vertical = 6.dp)
+                    .padding(horizontal = 12.dp, vertical = 8.dp)
+            )
+            Text(
+                confirm,
+                color = if (enabled) SunColors.Accent else SunColors.TextTertiary,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Medium,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .clickable(enabled = enabled) { onConfirm() }
+                    .padding(horizontal = 12.dp, vertical = 8.dp)
             )
         }
-    )
+    }
 }

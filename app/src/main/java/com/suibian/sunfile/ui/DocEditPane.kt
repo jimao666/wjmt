@@ -62,6 +62,7 @@ import com.suibian.sunfile.data.SheetTable
 import com.suibian.sunfile.ui.theme.Mt
 import com.suibian.sunfile.ui.theme.topBarBackground
 import com.suibian.sunfile.ui.theme.SunColors
+import com.suibian.sunfile.ui.theme.pageBackground
 import com.suibian.sunfile.ui.theme.SunShapes
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -150,7 +151,7 @@ fun DocEditPane(file: File, onClose: () -> Unit, onSaved: () -> Unit) {
     Column(
         Modifier
             .fillMaxSize()
-            .background(SunColors.Bg)
+            .pageBackground()
             .statusBarsPadding()
             .navigationBarsPadding()
     ) {

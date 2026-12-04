@@ -62,6 +62,7 @@ import androidx.compose.ui.unit.sp
 import com.suibian.sunfile.data.MtPlugins
 import com.suibian.sunfile.data.mtapi.PrefItem
 import com.suibian.sunfile.ui.theme.SunColors
+import com.suibian.sunfile.ui.theme.pageBackground
 import com.suibian.sunfile.ui.theme.SunShapes
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -115,7 +116,7 @@ fun MtPluginPage(onBack: () -> Unit) {
     Column(
         Modifier
             .fillMaxSize()
-            .background(SunColors.Bg)
+            .pageBackground()
     ) {
         Row(
             Modifier

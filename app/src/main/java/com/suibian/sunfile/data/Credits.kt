@@ -59,11 +59,18 @@ object Credits {
         Credit(false, "apache/commons-net", "commons-net", "FTP / FTPS 客户端实现。", "组件"),
         Credit(false, "JesusFreke/smali", "smali / baksmali", "Smali 反汇编与汇编，由 dexlib2 与 baksmali 提供。", "组件"),
         Credit(false, "PKief/material-icon-theme", "Material Icon Theme", "文件图标库，按扩展名与目录名匹配全部 SVG 图标。", "组件"),
+        Credit(false, "LazyVim/LazyVim", "LazyVim", "编辑器的「多来源补全 + 优先级」与 Treesitter 式高亮，按它的组织方式实现。", "组件"),
+        Credit(false, "termux/termux-app", "Termux", "内置终端的交互方式、提示符与目录上报（OSC 7）参考了它。", "组件"),
+        Credit(false, "aosp-mirror/platform_system_core", "toybox", "终端依赖的 sh / ls / cp 等基础命令来自 Android 自带的 toybox。", "组件"),
 
         Credit(false, "androidx/androidx", "AndroidX", "Jetpack Compose 与 AndroidX 提供了整个界面框架与生命周期能力。", "基础"),
         Credit(false, "JetBrains/kotlin", "Kotlin", "开发语言、协程运行时与编译器。", "基础"),
         Credit(true, "RikkaW", "RikkaW", "Shizuku 的作者，免 Root 授权方案的设计者。", "基础"),
-        Credit(false, "google/bundletool", "bundletool", "APK 的 v1/v2/v3 签名校验与重签名（apksig）能力。", "基础")
+        Credit(false, "google/bundletool", "bundletool", "APK 的 v1/v2/v3 签名校验与重签名（apksig）能力。", "基础"),
+        Credit(false, "Kotlin/kotlinx.coroutines", "kotlinx.coroutines", "全应用的异步与并发基础：文件遍历、网络、加解密都跑在它上面。", "基础"),
+        Credit(false, "apache/commons-net", "commons-net", "FTP / FTPS 客户端；同时提供网络传输的编码与流处理工具。", "基础"),
+        Credit(false, "qos-ch/slf4j", "SLF4J", "smbj 等库的日志门面，打包时用 no-op 实现避免多余输出。", "基础"),
+        Credit(false, "FrodoKEM/FrodoKEM", "FrodoKEM", "后量子加密采用的 LWE 格密码方案与公开参数。", "基础")
     )
 
     private val memo = ConcurrentHashMap<String, CreditInfo>()

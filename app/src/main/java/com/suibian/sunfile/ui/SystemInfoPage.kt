@@ -44,6 +44,7 @@ import androidx.compose.ui.unit.sp
 import com.suibian.sunfile.data.Shell
 import com.suibian.sunfile.ui.theme.Mt
 import com.suibian.sunfile.ui.theme.SunColors
+import com.suibian.sunfile.ui.theme.pageBackground
 import com.suibian.sunfile.ui.theme.topBarBackground
 import com.suibian.sunfile.util.Fmt
 import kotlinx.coroutines.Dispatchers
@@ -69,7 +70,7 @@ fun SystemInfoPage(onBack: () -> Unit) {
     Column(
         Modifier
             .fillMaxSize()
-            .background(SunColors.Bg)
+            .pageBackground()
             .navigationBarsPadding()
     ) {
         Row(

@@ -17,6 +17,7 @@ import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -105,8 +106,11 @@ import com.suibian.sunfile.data.FileKinds
 import com.suibian.sunfile.data.OpenMode
 import com.suibian.sunfile.data.SortMode
 import com.suibian.sunfile.ui.theme.Motion
+import com.suibian.sunfile.ui.components.SunDialog
+import com.suibian.sunfile.ui.components.DialogSpec
 import com.suibian.sunfile.ui.components.sunDialogFrame
 import com.suibian.sunfile.ui.theme.SunColors
+import com.suibian.sunfile.ui.theme.glassCard
 import com.suibian.sunfile.ui.theme.SunShapes
 import com.suibian.sunfile.ui.theme.NumberStyle
 import com.suibian.sunfile.util.Fmt
@@ -139,27 +143,20 @@ sealed interface DialogKind {
     data object About : DialogKind
 }
 
-/** 底部面板通用外壳：先停半屏，可继续上滑 */
-@OptIn(ExperimentalMaterial3Api::class)
+/** 弹窗外壳：所有原底部面板统一改为居中卡片 */
 @Composable
 private fun Sheet(
     onDismiss: () -> Unit,
-    content: @Composable () -> Unit
+    content: @Composable ColumnScope.() -> Unit
 ) {
-    val state = rememberModalBottomSheetState(skipPartiallyExpanded = false)
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = state,
-        containerColor = SunColors.Surface4,
-        scrimColor = Color(0x99000000),
-        shape = SunShapes.Sheet,
-        dragHandle = {
-            Box(Modifier.fillMaxWidth().padding(vertical = 10.dp), contentAlignment = Alignment.Center) {
-                Box(Modifier.width(36.dp).height(3.dp).clip(CircleShape).background(SunColors.Hairline))
-            }
-        }
-    ) {
-        Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(bottom = 10.dp)) {
+    // 统一居中：与其他弹窗同一把尺子（92% 宽 / 440dp / 22dp 圆角）
+    SunDialog(onDismiss = onDismiss) {
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .heightIn(max = DialogSpec.MaxHeight)
+                .padding(bottom = 10.dp)
+        ) {
             content()
         }
     }
@@ -197,8 +194,7 @@ private fun OptionCard(
     Column(
         modifier
             .height(92.dp)
-            .clip(SunShapes.Medium)
-            .background(SunColors.Surface3)
+            .glassCard(radius = 14.dp, strength = 0.85f, base = SunColors.Surface3)
             .clickable { onClick() }
             .padding(16.dp),
         verticalArrangement = Arrangement.Center
@@ -1459,10 +1455,22 @@ fun AboutDialog(version: String, onDismiss: () -> Unit, onCheckUpdate: () -> Uni
                 )
                 Spacer(Modifier.height(8.dp))
                 Text(
+                    "开发者  suibian-sun",
+                    color = SunColors.TextPrimary,
+                    fontSize = 11.5.sp
+                )
+                Spacer(Modifier.height(3.dp))
+                Text(
                     "github.com/suibian-sun/SunDocument",
                     color = SunColors.TextTertiary,
                     fontSize = 10.sp,
                     fontFamily = FontFamily.Monospace
+                )
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    "依赖与灵感来源见「特别鸣谢」，共 ${com.suibian.sunfile.data.Credits.ALL.size} 项。",
+                    color = SunColors.TextTertiary,
+                    fontSize = 9.5.sp
                 )
             }
         },
