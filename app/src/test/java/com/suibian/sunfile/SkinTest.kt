@@ -3,6 +3,7 @@ package com.suibian.sunfile
 import com.suibian.sunfile.ui.theme.AnimeDark
 import com.suibian.sunfile.ui.theme.AnimeLight
 import com.suibian.sunfile.ui.theme.DividerMode
+import com.suibian.sunfile.ui.theme.Palettes
 import com.suibian.sunfile.ui.theme.Skins
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
@@ -19,6 +20,9 @@ import org.junit.Test
 class SkinTest {
 
     private val blue = Skins.Blue
+
+    private fun androidx.compose.ui.graphics.Color.luminance(): Float =
+        0.2126f * red + 0.7152f * green + 0.0722f * blue
 
     @Test
     fun onlyOneTemplateAndLegacyIdsFallBack() {
@@ -72,6 +76,30 @@ class SkinTest {
         val dark = AnimeDark
         assertNotEquals(dark.Danger, dark.AccentPink)
         assertNotEquals(dark.Accent, dark.Danger)
+    }
+
+    @Test
+    fun bothPaletteFamiliesAreUsable() {
+        assertEquals("必须有两套配色族", 2, Palettes.all.size)
+        assertEquals("mineral", Palettes.DEFAULT)
+        // 未知 id 回退到默认族，老版本存下来的空值也能开起来
+        assertEquals(Palettes.Mineral, Palettes.byId(null))
+        assertEquals(Palettes.Mineral, Palettes.byId("不存在"))
+        assertEquals("avatar", Palettes.byId("avatar").id)
+
+        Palettes.all.forEach { fam ->
+            assertEquals("五色卡", 5, fam.swatches.size)
+            assertTrue("亮色底色要比正文亮", fam.light.Bg.luminance() > fam.light.TextPrimary.luminance())
+            assertTrue("暗色底色要比正文暗", fam.dark.Bg.luminance() < fam.dark.TextPrimary.luminance())
+            // 选中底必须浅到能压住正文，又深不过主蓝
+            assertTrue(fam.light.Selected.red > 0.83f)
+            assertTrue(fam.light.Selected.green > 0.86f)
+            assertTrue(fam.light.Selected.blue > 0.9f)
+            // 文件名与元信息都在蓝相上，且不相同
+            assertTrue(fam.light.FileName.blue > fam.light.FileName.red)
+            assertTrue(fam.dark.FileName.blue > fam.dark.FileName.red)
+            assertNotEquals(fam.light.FileName, fam.light.FileMeta)
+        }
     }
 
     @Test

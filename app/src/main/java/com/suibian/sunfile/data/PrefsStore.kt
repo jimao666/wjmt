@@ -33,7 +33,9 @@ data class AppPrefs(
     val autoStartService: Boolean = true,
 
     // ---------- 外观 ----------
-    /** 主题色覆盖，0 表示跟随内置色板 */
+    /** 配色族：mineral（石青）/ avatar（纳美） */
+    val paletteId: String = "mineral",
+    /** 旧版的单色覆盖，2.5.0 起由配色族接管，仅作兼容保留 */
     val accentColor: Long = 0L,
     /** 界面模板：2.2.0 起固定为 blue（设置项已移除，字段仅作兼容） */
     val skinId: String = "blue",
@@ -44,7 +46,7 @@ data class AppPrefs(
     /** 壁纸高斯模糊半径（dp） */
     val backdropBlur: Int = 18,
     /** 壁纸遮罩强度（百分比）：白天全透明、黑夜按这个值压暗 */
-    val backdropDim: Int = 55,
+    val backdropDim: Int = 42,
     /** 换图计数：图片 API 靠它绕开缓存 */
     val backdropBust: Long = 0L,
     /** -1 紧凑 / 0 标准 / 1 宽松 */
@@ -172,7 +174,8 @@ class PrefsStore private constructor(context: Context) {
         startPathRight = sp.getString("start_right", "") ?: "",
         autoStartService = sp.getBoolean("auto_start_service", true),
 
-        accentColor = sp.getLong("accent_color", 0L),
+        paletteId = sp.getString("palette_id", "mineral") ?: "mineral",
+        accentColor = 0L,
         // 模板设置已移除：无论旧版本存了什么，一律回到蓝系
         skinId = "blue",
         backdropEnabled = sp.getBoolean("backdrop_enabled", true),
@@ -416,7 +419,8 @@ class PrefsStore private constructor(context: Context) {
             .putString("start_left", p.startPathLeft)
             .putString("start_right", p.startPathRight)
             .putBoolean("auto_start_service", p.autoStartService)
-            .putLong("accent_color", p.accentColor)
+            .putString("palette_id", p.paletteId)
+            .putLong("accent_color", 0L)
             .putString("skin_id", "blue")
             .putBoolean("backdrop_enabled", p.backdropEnabled)
             .putString("backdrop_source", p.backdropSource)

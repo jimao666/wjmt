@@ -247,6 +247,8 @@ fun MainScreen(
     hasAccess: Boolean,
     onRequestAccess: () -> Unit,
     initialOpen: File? = null,
+    /** 壁纸在显示时根节点不再铺实底，交给下面的壁纸层透上来 */
+    wallpaper: Boolean = false,
     vm: FileManagerViewModel = viewModel(),
     updateVm: UpdateViewModel = viewModel(),
     editorVm: EditorViewModel = viewModel()
@@ -575,11 +577,9 @@ fun MainScreen(
                         }
                         // 用「将要变成的那套主题」的底色做扩散圆：铺满的一刻再换主题，
                         // 中间不会出现旧配色一闪而过的接缝。
-                        val cover = (if (darkNow) {
-                            com.suibian.sunfile.ui.theme.LightPalette
-                        } else {
-                            com.suibian.sunfile.ui.theme.DarkPalette
-                        }).Bg.copy(alpha = 1f)
+                        // 扩散圆用「即将变成的那套配色」的底色，换族之后也不会闪别的颜色
+                        val cover = com.suibian.sunfile.ui.theme.Palettes
+                            .of(prefs.paletteId, !darkNow).Bg.copy(alpha = 1f)
                         com.suibian.sunfile.ui.theme.ThemeReveal.play(center, cover) {
                             vm.prefsStore.setThemeMode(target)
                         }
@@ -621,7 +621,11 @@ fun MainScreen(
             }
         }
     ) {
-        Box(Modifier.fillMaxSize().background(SunColors.Bg)) {
+        Box(
+            Modifier
+                .fillMaxSize()
+                .background(if (wallpaper) Color.Transparent else SunColors.Bg)
+        ) {
             AnimatedContent(
                 targetState = page,
                 transitionSpec = {
@@ -1995,7 +1999,16 @@ private fun FilesPage(
                     .fillMaxSize()
                     // 面板半透明：底下的二次元底图（光斑与星点）透一点上来，
                     // 但透明度压得很低，正文与元信息的对比度几乎不受影响
-                    .background(SunColors.Surface1.copy(alpha = if (SunColors.dark) 0.90f else 0.95f))
+                    .background(
+                        SunColors.Surface1.copy(
+                            alpha = when {
+                                SunColors.wallpaper && SunColors.dark -> 0.62f
+                                SunColors.wallpaper -> 0.74f
+                                SunColors.dark -> 0.90f
+                                else -> 0.95f
+                            }
+                        )
+                    )
             ) {
                 PaneView(
                     index = 0,

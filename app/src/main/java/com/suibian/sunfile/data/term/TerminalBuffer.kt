@@ -137,8 +137,8 @@ class TerminalBuffer(cols0: Int = 80, rows0: Int = 24) {
     // ---- UTF-8 增量解码：上一次没凑齐的多字节尾巴 ----
     private var carry = EMPTY
 
-    val cursorRowView: Int get() = cursorRow
-    val cursorColView: Int get() = cursorCol
+    val cursorRowView: Int get() = cursorRow.coerceIn(0, (rows - 1).coerceAtLeast(0))
+    val cursorColView: Int get() = cursorCol.coerceIn(0, (cols - 1).coerceAtLeast(0))
 
     // ===================== 对外 =====================
 
@@ -147,7 +147,9 @@ class TerminalBuffer(cols0: Int = 80, rows0: Int = 24) {
         synchronized(lock) {
             val fresh = if (len == bytes.size) bytes else bytes.copyOf(len)
             val data = if (carry.isEmpty()) fresh else carry + fresh
-            val consumed = parse(data)
+            // 解析器里的任何意外都不允许冒泡到读取线程：
+            // 后台线程抛未捕获异常会直接杀掉进程（用户看到的就是「闪退」）
+            val consumed = runCatching { parse(data) }.getOrElse { data.size }
             carry = if (consumed < data.size) data.copyOfRange(consumed, data.size) else EMPTY
             revision++
         }
@@ -181,8 +183,11 @@ class TerminalBuffer(cols0: Int = 80, rows0: Int = 24) {
     /** 可见区域的行（已按 viewOffset 偏移），长度为 rows */
     fun visibleLines(): List<TermLine> {
         synchronized(lock) {
-            val end = scrollback.size + rows - viewOffset
-            val start = end - rows
+            // viewOffset 可能比回滚行数还大（清屏 / 3J / 裁剪之后），先夹紧，
+            // 否则 start 变负数会走到 elementAt(-1) 直接崩
+            val off = viewOffset.coerceIn(0, scrollback.size)
+            val end = scrollback.size + rows - off
+            val start = (end - rows).coerceAtLeast(0)
             val out = ArrayList<TermLine>(rows)
             for (i in start until end) {
                 val l = lineAt(i)
@@ -292,7 +297,10 @@ class TerminalBuffer(cols0: Int = 80, rows0: Int = 24) {
                     ((data[i + 2].toInt() and 0x3F) shl 6) or (data[i + 3].toInt() and 0x3F)
             }
             i += need
-            handleCodePoint(cp)
+            // 非法 UTF-8 会解出 > 0x10FFFF 或代理区码点，
+            // Character.toChars / appendCodePoint 会直接抛异常
+            val safe = if (cp in 0..0x10FFFF && cp !in 0xD800..0xDFFF) cp else 0xFFFD
+            handleCodePoint(safe)
         }
         return i
     }
@@ -372,6 +380,8 @@ class TerminalBuffer(cols0: Int = 80, rows0: Int = 24) {
             if (!autoWrap) return
             carriageReturn(); index()
         }
+        if (cursorRow !in grid.indices) return
+        if (cursorCol !in 0 until cols) cursorCol = 0
         val line = grid[cursorRow]
         // 覆盖宽字符的前半/后半时先清干净，避免留下半个字
         if (line.text[cursorCol] == "") {
@@ -531,7 +541,7 @@ class TerminalBuffer(cols0: Int = 80, rows0: Int = 24) {
                 grid[cursorRow].clear(0, cursorCol + 1)
             }
             2 -> grid.forEach { it.clear() }
-            3 -> scrollback.clear()
+            3 -> { scrollback.clear(); viewOffset = 0 }
         }
     }
 
@@ -561,8 +571,9 @@ class TerminalBuffer(cols0: Int = 80, rows0: Int = 24) {
     }
 
     private fun insertChars(n: Int) {
+        if (n <= 0) return
         val line = grid[cursorRow]
-        val count = n.coerceAtMost(cols - cursorCol)
+        val count = n.coerceIn(0, cols - cursorCol)
         for (i in cols - 1 downTo cursorCol + count) {
             line.text[i] = line.text[i - count]
             line.fg[i] = line.fg[i - count]
@@ -573,8 +584,9 @@ class TerminalBuffer(cols0: Int = 80, rows0: Int = 24) {
     }
 
     private fun deleteChars(n: Int) {
+        if (n <= 0) return
         val line = grid[cursorRow]
-        val count = n.coerceAtMost(cols - cursorCol)
+        val count = n.coerceIn(0, cols - cursorCol)
         for (i in cursorCol until cols - count) {
             line.text[i] = line.text[i + count]
             line.fg[i] = line.fg[i + count]

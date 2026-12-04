@@ -64,6 +64,7 @@ import com.suibian.sunfile.BuildConfig
 import com.suibian.sunfile.data.AppPrefs
 import com.suibian.sunfile.data.Shell
 import com.suibian.sunfile.data.ShellEngine
+import com.suibian.sunfile.ui.theme.Palettes
 import com.suibian.sunfile.data.ShizukuBridge
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -169,11 +170,12 @@ fun SettingsPage(
             // ---------------- 外观 ----------------
             Category("外观")
             ThemeSegmented(prefs.themeMode) { mode -> apply { it.copy(themeMode = mode) } }
-            AccentRow(prefs.accentColor) { color -> apply { it.copy(accentColor = color) } }
+            PaletteRow(prefs.paletteId) { id -> apply { it.copy(paletteId = id) } }
             BackdropSection(
                 source = prefs.backdropSource,
                 enabled = prefs.backdropEnabled,
                 blur = prefs.backdropBlur,
+                dim = prefs.backdropDim,
                 onChange = { f -> apply(f) }
             )
             ValueRow(
@@ -643,6 +645,7 @@ private fun BackdropSection(
     source: String,
     enabled: Boolean,
     blur: Int,
+    dim: Int,
     onChange: ((AppPrefs) -> AppPrefs) -> Unit
 ) {
     val context = LocalContext.current
@@ -678,6 +681,12 @@ private fun BackdropSection(
             val steps = listOf(0, 8, 12, 18, 24, 32)
             val next = steps[(steps.indexOf(blur).coerceAtLeast(0) + 1) % steps.size]
             onChange { it.copy(backdropBlur = next) }
+        }
+        // 蒙版只压暗壁纸，不参与页面底色；调小能看清照片细节
+        ValueRow("壁纸蒙版", if (dim <= 0) "无" else "$dim%") {
+            val steps = listOf(0, 25, 42, 60)
+            val next = steps[(steps.indexOf(dim).coerceAtLeast(0) + 1) % steps.size]
+            onChange { it.copy(backdropDim = next) }
         }
         if (source.startsWith("http", true)) {
             ActionRow("换一张", "图片 API 每次请求返回不同图") {
@@ -891,46 +900,62 @@ private fun backdropLabel(source: String): String = when {
 }
 
 /** 主题色：几个克制的预设，避免用户调出对比度灾难 */
+/**
+ * 配色族选择：一张五色卡就是全部信息量。
+ *
+ * 不提供「自定义强调色」——单点换色会把语义色留在旧色相上，
+ * 选中态、文件名、语法高亮之间立刻打架。这里只给两个已经调好的族。
+ */
 @Composable
-private fun AccentRow(current: Long, onPick: (Long) -> Unit) {
-    val colors = listOf(
-        0L to "默认",
-        0xFF4A90F7 to "蓝",
-        0xFF3FB950 to "绿",
-        0xFFD9A93F to "琥珀",
-        0xFFE5534B to "红",
-        0xFFC792EA to "紫",
-        0xFF3FC1C9 to "青"
-    )
-    Row(
+private fun PaletteRow(current: String, onPick: (String) -> Unit) {
+    Column(
         Modifier
             .fillMaxWidth()
-            .padding(horizontal = 20.dp, vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically
+            .padding(horizontal = 20.dp, vertical = 8.dp)
     ) {
-        Text("主题颜色", color = SunColors.TextPrimary, fontSize = 14.sp, modifier = Modifier.weight(1f))
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            colors.forEach { (value, _) ->
-                val on = current == value
-                Box(
-                    Modifier
-                        .size(18.dp)
-                        .clip(CircleShape)
-                        .background(
-                            if (value == 0L) SunColors.Accent else Color(value),
-                            CircleShape
-                        )
-                        .clickable { onPick(value) },
-                    contentAlignment = Alignment.Center
-                ) {
-                    if (on) {
+        Text("配色", color = SunColors.TextPrimary, fontSize = 14.sp)
+        Spacer(Modifier.height(8.dp))
+        Palettes.all.forEach { fam ->
+            val on = fam.id == current
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 3.dp)
+                    .clip(SunShapes.Medium)
+                    .background(if (on) SunColors.AccentSoft else Color.Transparent)
+                    .clickable { onPick(fam.id) }
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        fam.name,
+                        color = if (on) SunColors.Accent else SunColors.TextPrimary,
+                        fontSize = 13.5.sp,
+                        fontWeight = if (on) FontWeight.Medium else FontWeight.Normal
+                    )
+                    Text(fam.note, color = SunColors.TextTertiary, fontSize = 10.sp)
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                    fam.swatches.forEach { c ->
                         Box(
                             Modifier
-                                .size(7.dp)
+                                .size(14.dp)
                                 .clip(CircleShape)
-                                .background(Color.White, CircleShape)
+                                .background(c, CircleShape)
                         )
                     }
+                }
+                Spacer(Modifier.width(8.dp))
+                if (on) {
+                    Icon(
+                        Icons.Outlined.Check,
+                        "已选",
+                        tint = SunColors.Accent,
+                        modifier = Modifier.size(16.dp)
+                    )
+                } else {
+                    Spacer(Modifier.size(16.dp))
                 }
             }
         }

@@ -60,9 +60,9 @@ fun AppBackdrop(
     }
 
     Box(modifier.fillMaxSize()) {
-        AnimeBackdropArt(dark = dark)
-
         val bmp = state.bitmap
+        // 有真图就不再画程序化底图：省一层全屏 Canvas，滚动时更顺
+        if (bmp == null) AnimeBackdropArt(dark = dark)
         if (bmp != null) {
             Image(
                 bitmap = bmp.asImageBitmap(),
@@ -85,9 +85,11 @@ fun AppBackdrop(
         // 蒙版：唯一随日夜变化的层。白天透明，黑夜暗黑，中间走 380ms 渐变
         val veil by animateColorAsState(
             targetValue = if (dark) {
-                Color(0xFF050A14).copy(alpha = (nightAlpha / 100f).coerceIn(0f, 0.92f))
+                // 上限压到 0.48：再深就把壁纸彻底吃掉了，夜里也只需要压住对比度
+                Color(0xFF04101C).copy(alpha = (nightAlpha / 100f).coerceIn(0f, 0.48f))
             } else {
-                Color.Transparent
+                // 白天给一层极淡的冷雾，纯白壁纸上的深色字才不刺眼
+                Color(0xFFDFEBFA).copy(alpha = 0.12f)
             },
             animationSpec = tween(Motion.Slow, easing = Motion.EaseInOut),
             label = "backdropVeil"
@@ -107,59 +109,47 @@ fun AppBackdrop(
 fun AnimeBackdropArt(dark: Boolean, modifier: Modifier = Modifier) {
     // 星点是随机的，但必须每次重组都一致，否则会「闪」
     val stars = remember(dark) { makeStars(if (dark) 46 else 22) }
+    // 底图跟着配色族走：换「石青 / 纳美」时连没有壁纸的空状态也一起换气质
+    val accent = SunColors.Accent
+    val neon = SunColors.Neon
+    val base = SunColors.Bg
+    val ink = SunColors.TextPrimary
 
     Canvas(modifier.fillMaxSize()) {
         if (dark) {
             drawRect(
                 Brush.linearGradient(
-                    listOf(Color(0xFF0B1226), Color(0xFF101B33), Color(0xFF080D1A)),
+                    listOf(
+                        blend(base, ink, 0.05f),
+                        blend(base, accent, 0.14f),
+                        base
+                    ),
                     start = Offset(0f, 0f),
                     end = Offset(size.width, size.height)
                 )
             )
-            glow(
-                Offset(size.width * 0.86f, size.height * 0.10f),
-                size.minDimension * 0.62f,
-                Color(0xFF3D6BFF),
-                0.34f
-            )
-            glow(
-                Offset(size.width * 0.08f, size.height * 0.78f),
-                size.minDimension * 0.55f,
-                Color(0xFF7A4DFF),
-                0.24f
-            )
-            glow(
-                Offset(size.width * 0.55f, size.height * 0.95f),
-                size.minDimension * 0.40f,
-                Color(0xFF00C2FF),
-                0.14f
-            )
+            glow(Offset(size.width * 0.86f, size.height * 0.10f), size.minDimension * 0.62f, accent, 0.30f)
+            glow(Offset(size.width * 0.08f, size.height * 0.78f), size.minDimension * 0.55f, neon, 0.18f)
+            glow(Offset(size.width * 0.55f, size.height * 0.96f), size.minDimension * 0.40f, neon, 0.10f)
         } else {
             drawRect(
                 Brush.linearGradient(
-                    listOf(Color(0xFFF2F7FF), Color(0xFFEAF1FF), Color(0xFFF7F4FF)),
+                    listOf(
+                        Color.White,
+                        blend(Color.White, accent, 0.06f),
+                        blend(Color.White, neon, 0.10f)
+                    ),
                     start = Offset(0f, 0f),
                     end = Offset(size.width, size.height)
                 )
             )
-            glow(
-                Offset(size.width * 0.88f, size.height * 0.08f),
-                size.minDimension * 0.66f,
-                Color(0xFF9EC5FF),
-                0.55f
-            )
-            glow(
-                Offset(size.width * 0.06f, size.height * 0.82f),
-                size.minDimension * 0.58f,
-                Color(0xFFD3C0FF),
-                0.42f
-            )
+            glow(Offset(size.width * 0.88f, size.height * 0.08f), size.minDimension * 0.66f, accent, 0.22f)
+            glow(Offset(size.width * 0.06f, size.height * 0.82f), size.minDimension * 0.58f, neon, 0.16f)
         }
 
         // 斜网格：极淡的一层，让整块底有「网点纸」的质感
         val step = if (dark) 34.dp.toPx() else 40.dp.toPx()
-        val line = if (dark) Color(0x14A9C8FF) else Color(0x0F3A6BD6)
+        val line = if (dark) accent.copy(alpha = 0.10f) else accent.copy(alpha = 0.07f)
         var x = -size.height
         while (x < size.width) {
             drawLine(line, Offset(x, 0f), Offset(x + size.height, size.height), 0.8.dp.toPx())
@@ -169,22 +159,24 @@ fun AnimeBackdropArt(dark: Boolean, modifier: Modifier = Modifier) {
         stars.forEach { star ->
             val r = star.size * density
             drawCircle(
-                color = if (dark) Color(0xFFBFD8FF).copy(alpha = star.alpha)
-                else Color(0xFF6E9BE8).copy(alpha = star.alpha * 0.55f),
+                color = if (dark) neon.copy(alpha = star.alpha * 0.85f)
+                else accent.copy(alpha = star.alpha * 0.45f),
                 radius = r,
                 center = Offset(star.x * size.width, star.y * size.height)
             )
             // 少数几颗带十字星芒，二次元的「闪」
             if (star.cross) {
                 val len = r * 3.2f
+                val cross = if (dark) Color.White.copy(alpha = star.alpha * 0.6f)
+                else accent.copy(alpha = star.alpha * 0.35f)
                 drawLine(
-                    color = Color(0xFFE6F1FF).copy(alpha = star.alpha * 0.7f),
+                    color = cross,
                     start = Offset(star.x * size.width - len, star.y * size.height),
                     end = Offset(star.x * size.width + len, star.y * size.height),
                     strokeWidth = 0.7.dp.toPx()
                 )
                 drawLine(
-                    color = Color(0xFFE6F1FF).copy(alpha = star.alpha * 0.7f),
+                    color = cross,
                     start = Offset(star.x * size.width, star.y * size.height - len),
                     end = Offset(star.x * size.width, star.y * size.height + len),
                     strokeWidth = 0.7.dp.toPx()
@@ -192,6 +184,17 @@ fun AnimeBackdropArt(dark: Boolean, modifier: Modifier = Modifier) {
             }
         }
     }
+}
+
+/** 把 b 以 t 的比例混进 a（Compose 没有内置的线性混合） */
+private fun blend(a: Color, b: Color, t: Float): Color {
+    val k = t.coerceIn(0f, 1f)
+    return Color(
+        red = a.red + (b.red - a.red) * k,
+        green = a.green + (b.green - a.green) * k,
+        blue = a.blue + (b.blue - a.blue) * k,
+        alpha = a.alpha + (b.alpha - a.alpha) * k
+    )
 }
 
 private fun DrawScope.glow(center: Offset, radius: Float, color: Color, alpha: Float) {

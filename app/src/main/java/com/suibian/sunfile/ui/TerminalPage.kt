@@ -71,6 +71,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextDecoration
@@ -85,9 +86,9 @@ import com.suibian.sunfile.data.term.ATTR_ITALIC
 import com.suibian.sunfile.data.term.ATTR_STRIKE
 import com.suibian.sunfile.data.term.ATTR_UNDERLINE
 import com.suibian.sunfile.data.term.COLOR_DEFAULT
+import com.suibian.sunfile.data.term.TermLine
 import com.suibian.sunfile.data.term.TerminalSession
 import com.suibian.sunfile.ui.theme.Mt
-import com.suibian.sunfile.ui.theme.topBarBackground
 import com.suibian.sunfile.ui.theme.SunColors
 import com.suibian.sunfile.ui.theme.SunShapes
 
@@ -102,6 +103,8 @@ private object TermSessions {
     val list: List<TerminalSession> get() = _list
     var active by mutableIntStateOf(0)
     private var seq = 1
+    /** 字号是全局偏好：关掉页面再进来、新建会话都沿用 */
+    var fontSize by mutableIntStateOf(13)
 
     fun add(context: Context, cols: Int = 80, rows: Int = 24): TerminalSession {
         val s = TerminalSession(seq++, context.applicationContext, cols, rows)
@@ -145,12 +148,18 @@ fun TerminalPage(
     // 自定义 su 命令与引擎只影响「提示语」，终端本身永远走本地 sh
     val engine = Shell.engine
 
+    // 终端永远是深底，顶栏也跟着深色走：浅色顶栏压在黑画布上会显得「串页」
+    val chromeFg = Color(0xFFE9EFF8)
+    val chromeMuted = Color(0xFF93A0B4)
+    val chromeAccent = if (SunColors.dark) SunColors.Accent else SunColors.Neon
+
     val sessions: SnapshotStateList<TerminalSession> = TermSessions.list as SnapshotStateList<TerminalSession>
     val activeIndex = TermSessions.active
     val session = sessions.getOrNull(activeIndex)
 
     var tick by remember { mutableIntStateOf(0) }
-    var fontSize by remember { mutableIntStateOf(12) }
+    var fontSize by remember { mutableIntStateOf(TermSessions.fontSize) }
+    LaunchedEffect(fontSize) { TermSessions.fontSize = fontSize }
     var showMenu by remember { mutableStateOf(false) }
     var showSessions by remember { mutableStateOf(false) }
     var ctrlArmed by remember { mutableStateOf(false) }
@@ -195,10 +204,12 @@ fun TerminalPage(
     }
 
     // 输出不是每字节都触发重组：40ms 一次，滚动与重绘都够顺
-    LaunchedEffect(activeIndex) {
+    // 跟的是会话对象本身：关掉一个再新建时下标的指向会变，绑下标会读到旧会话
+    LaunchedEffect(session) {
         while (true) {
             kotlinx.coroutines.delay(40)
-            session?.let { tick = it.buffer.revision }
+            val s = session ?: continue
+            tick = s.buffer.revision
         }
     }
 
@@ -232,7 +243,7 @@ fun TerminalPage(
         Row(
             Modifier
                 .fillMaxWidth()
-                .topBarBackground()
+                .background(TermTabBg)
                 .statusBarsPadding()
                 .height(Mt.BarHeight)
                 .padding(horizontal = 4.dp),
@@ -242,20 +253,20 @@ fun TerminalPage(
                 Icon(
                     Icons.AutoMirrored.Filled.ArrowBack,
                     "返回",
-                    tint = SunColors.OnTopBar,
+                    tint = chromeFg,
                     modifier = Modifier.size(21.dp)
                 )
             }
             Column(Modifier.weight(1f)) {
                 Text(
                     "终端",
-                    color = SunColors.OnTopBar,
+                    color = chromeFg,
                     fontSize = 15.5.sp,
                     fontWeight = FontWeight.Medium
                 )
                 Text(
                     if (sessions.size > 1) "会话 ${activeIndex + 1}/${sessions.size} · ${engine.label}" else engine.label,
-                    color = SunColors.OnTopBarMuted,
+                    color = chromeMuted,
                     fontSize = 9.sp,
                     fontFamily = FontFamily.Monospace,
                     maxLines = 1
@@ -263,7 +274,7 @@ fun TerminalPage(
             }
             Text(
                 "${fontSize}sp",
-                color = SunColors.OnTopBarMuted,
+                color = chromeMuted,
                 fontSize = 9.5.sp,
                 fontFamily = FontFamily.Monospace,
                 modifier = Modifier
@@ -272,11 +283,11 @@ fun TerminalPage(
                     .padding(horizontal = 7.dp, vertical = 5.dp)
             )
             IconButton(onClick = { TermSessions.add(context) }, modifier = Modifier.size(40.dp)) {
-                Icon(Icons.Outlined.Add, "新建会话", tint = SunColors.OnTopBar, modifier = Modifier.size(20.dp))
+                Icon(Icons.Outlined.Add, "新建会话", tint = chromeFg, modifier = Modifier.size(20.dp))
             }
             Box {
                 IconButton(onClick = { showMenu = true }, modifier = Modifier.size(40.dp)) {
-                    Icon(Icons.Outlined.MoreVert, "更多", tint = SunColors.OnTopBar, modifier = Modifier.size(20.dp))
+                    Icon(Icons.Outlined.MoreVert, "更多", tint = chromeFg, modifier = Modifier.size(20.dp))
                 }
                 DropdownMenu(expanded = showMenu, onDismissRequest = { showMenu = false }) {
                         MenuAction("复制屏幕") {
@@ -319,6 +330,9 @@ fun TerminalPage(
                         MenuAction("关闭当前会话") {
                             showMenu = false
                             TermSessions.close(activeIndex)
+                            // 关掉最后一个会话就补一个新的：否则画布停在「正在启动…」不动
+                            if (TermSessions.list.isEmpty()) TermSessions.add(context)
+                            tick++
                         }
                     if (sessions.size > 1) {
                         MenuAction("切换会话") {
@@ -354,7 +368,7 @@ fun TerminalPage(
                 ) {
                     Text(
                         if (on) "●" else "○",
-                        color = if (on) TermPrompt else Color(0xFF5A5A60),
+                        color = if (on) chromeAccent else Color(0xFF5A5A60),
                         fontSize = 8.sp,
                         fontFamily = FontFamily.Monospace
                     )
@@ -433,6 +447,31 @@ fun TerminalPage(
                             }
                         }
                 )
+                // 只在「真的退出过」时提示，启动中的一瞬间不打扰
+                if (!session.running && (session.exitCode != null || session.lastError != null)) {
+                    Row(
+                        Modifier
+                            .align(Alignment.BottomCenter)
+                            .padding(bottom = 10.dp)
+                            .clip(SunShapes.Pill)
+                            .background(Color(0xE61A1A1F))
+                            .clickable {
+                                session.start()
+                                tick++
+                            }
+                            .padding(horizontal = 12.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            session.lastError?.let { "已退出：$it · 点此重连" }
+                                ?: "会话已退出 · 点此重连",
+                            color = Color(0xFFFFB4A8),
+                            fontSize = 10.5.sp,
+                            fontFamily = FontFamily.Monospace,
+                            maxLines = 1
+                        )
+                    }
+                }
             }
         }
 
@@ -480,7 +519,7 @@ fun TerminalPage(
         ) {
             Text(
                 "❯",
-                color = TermPrompt,
+                color = chromeAccent,
                 fontSize = 12.sp,
                 fontFamily = FontFamily.Monospace
             )
@@ -653,6 +692,14 @@ fun TerminalPage(
 
 // ---------------- 画布 ----------------
 
+/**
+ * 终端画面：按「行」排版，不按「格」硬贴。
+ *
+ * 旧实现把每个字符画在 `col * cellW` 的格子里，中英混排必然错位 ——
+ * 一个全角字占两格，但字形宽度不等于 2×「M」的宽度，于是同一行越画越歪，
+ * 看起来就是乱码。这里改成：整行先排版成一段文本，再从排版结果反查每个
+ * 下标的真实 x 坐标，背景块、光标都贴着实测位置画。
+ */
 @Composable
 private fun TerminalCanvas(
     session: TerminalSession,
@@ -671,58 +718,32 @@ private fun TerminalCanvas(
         }
     }
     val buffer = session.buffer
-    val cols = buffer.cols
-    val rows = buffer.rows
 
     Canvas(modifier) {
         // 在绘制阶段读取 tick，输出变化时 Compose 会重画这一层
         val redrawKey = tick
         if (redrawKey < 0) return@Canvas
+        val rows = buffer.rows
+        val cols = buffer.cols
         val lines = buffer.visibleLines()
         val cursorRow = buffer.cursorViewRow()
-        val cursorCol = buffer.cursorCol
+        val cursorCol = buffer.cursorColView
         val cursorOn = buffer.cursorVisible && blink && cursorRow >= 0
 
-        for (r in 0 until minOf(rows, lines.size)) {
-            val line = lines[r]
-            val lineCols = minOf(cols, line.cols)
-            var c = 0
-            while (c < lineCols) {
-                val fg0 = line.fg[c]
-                val bg0 = line.bg[c]
-                val at0 = line.attr[c].toInt()
-                var end = c
-                val sb = StringBuilder()
-                while (end < lineCols && line.fg[end] == fg0 && line.bg[end] == bg0 && line.attr[end].toInt() == at0) {
-                    val s = line.text[end]
-                    if (s != "") sb.append(s ?: " ")
-                    end++
-                }
-                drawCellRun(
+        // 绘制阶段抛异常会直接闪退；宁可少画一帧，也不能把页面带走
+        runCatching {
+            for (r in 0 until minOf(rows, lines.size)) {
+                drawTermLine(
                     measurer = measurer,
-                    text = sb.toString(),
-                    x = c * cellW,
+                    line = lines[r],
+                    cols = cols,
                     y = r * cellH,
-                    w = (end - c) * cellW,
                     h = cellH,
-                    fg = fg0,
-                    bg = bg0,
-                    attr = at0,
                     style = textStyle,
-                    inverseCursor = cursorOn && r == cursorRow && c <= cursorCol && cursorCol < end
+                    cellW = cellW,
+                    cursorCol = if (cursorOn && r == cursorRow) cursorCol else -1
                 )
-                c = end
             }
-        }
-
-        if (cursorOn && cursorCol in 0 until cols) {
-            val x = cursorCol * cellW
-            val y = cursorRow * cellH
-            drawRect(
-                color = TermFg.copy(alpha = 0.55f),
-                topLeft = Offset(x, y),
-                size = Size(cellW, cellH)
-            )
         }
 
         // 滚动条
@@ -737,50 +758,154 @@ private fun TerminalCanvas(
     }
 }
 
-private fun DrawScope.drawCellRun(
+/** 一行里的样式分段（文本下标区间） */
+private class TermRun(val start: Int, val end: Int, val fg: Int, val bg: Int, val attr: Int)
+
+private fun DrawScope.drawTermLine(
     measurer: TextMeasurer,
-    text: String,
-    x: Float,
+    line: TermLine,
+    cols: Int,
     y: Float,
-    w: Float,
     h: Float,
-    fg: Int,
-    bg: Int,
-    attr: Int,
     style: TextStyle,
-    inverseCursor: Boolean
+    cellW: Float,
+    cursorCol: Int
 ) {
-    val inv = (attr and ATTR_INVERSE) != 0
-    var fgColor = if (fg == COLOR_DEFAULT) TermFg else Color(fg)
-    var bgColor = if (bg == COLOR_DEFAULT) Color.Transparent else Color(bg)
-    if (inv) {
-        val t = fgColor
-        fgColor = if (bg == COLOR_DEFAULT) TermBg else bgColor
-        bgColor = if (fg == COLOR_DEFAULT) TermFg else t
+    val n = minOf(cols, line.cols, line.text.size, line.fg.size, line.bg.size, line.attr.size)
+    if (n <= 0) return
+
+    // 1) 组装整行文本，同时记录「第 i 格 → 文本下标」的映射
+    val cellIndex = IntArray(n) { -1 }
+    val cellLen = IntArray(n) { 0 }
+    val full = StringBuilder(n)
+    for (i in 0 until n) {
+        val cell = line.text[i]
+        val s = when {
+            cell == null -> " "
+            cell.isEmpty() -> null      // 宽字符的后半格：不占文本宽度
+            else -> cell
+        } ?: continue
+        cellIndex[i] = full.length
+        cellLen[i] = s.length
+        full.append(s)
     }
-    if (bgColor != Color.Transparent) {
-        drawRect(bgColor, Offset(x, y), Size(w, h))
-    }
-    if (text.isEmpty()) return
-    val st = style.copy(
-        color = fgColor,
-        fontWeight = if ((attr and ATTR_BOLD) != 0) FontWeight.Bold else FontWeight.Normal,
-        textDecoration = when {
-            (attr and ATTR_UNDERLINE) != 0 && (attr and ATTR_STRIKE) != 0 ->
-                TextDecoration.combine(listOf(TextDecoration.Underline, TextDecoration.LineThrough))
-            (attr and ATTR_UNDERLINE) != 0 -> TextDecoration.Underline
-            (attr and ATTR_STRIKE) != 0 -> TextDecoration.LineThrough
-            else -> null
+    if (full.isEmpty()) {
+        // 空行也要画光标，否则新提示符所在的行看起来像「没有焦点」
+        if (cursorCol == 0) {
+            drawRect(
+                color = TermFg.copy(alpha = 0.45f),
+                topLeft = Offset(0f, y),
+                size = Size(cellW, h)
+            )
         }
-    )
-    drawText(
-        textMeasurer = measurer,
-        text = text,
-        topLeft = Offset(x, y),
-        style = st,
-        softWrap = false,
-        maxLines = 1
-    )
+        return
+    }
+
+    // 2) 按 SGR 分段（同一段的格子共用一种颜色/样式）
+    val runs = ArrayList<TermRun>(10)
+    var i = 0
+    while (i < n) {
+        if (cellIndex[i] < 0) { i++; continue }
+        val fg0 = line.fg[i]
+        val bg0 = line.bg[i]
+        val at0 = line.attr[i].toInt()
+        val textStart = cellIndex[i]
+        var j = i
+        var textEnd = textStart + cellLen[i]
+        while (j + 1 < n) {
+            val k = j + 1
+            if (cellIndex[k] < 0) { j = k; continue }
+            if (line.fg[k] != fg0 || line.bg[k] != bg0 || line.attr[k].toInt() != at0) break
+            textEnd = cellIndex[k] + cellLen[k]
+            j = k
+        }
+        runs.add(TermRun(textStart, textEnd, fg0, bg0, at0))
+        i = j + 1
+    }
+
+    // 3) 拼 AnnotatedString：颜色、粗体、下划线都在这里定
+    val text = full.toString()
+    val annotated = androidx.compose.ui.text.buildAnnotatedString {
+        for (run in runs) {
+            withStyle(
+                androidx.compose.ui.text.SpanStyle(
+                    color = fgColorOf(run.fg, run.bg, run.attr),
+                    fontWeight = if ((run.attr and ATTR_BOLD) != 0) FontWeight.Bold else FontWeight.Normal,
+                    textDecoration = decorationOf(run.attr)
+                )
+            ) {
+                append(text.substring(run.start.coerceIn(0, text.length), run.end.coerceIn(0, text.length)))
+            }
+        }
+    }
+    val layout = runCatching {
+        measurer.measure(
+            text = annotated,
+            style = style,
+            softWrap = false,
+            maxLines = 1,
+            overflow = androidx.compose.ui.text.style.TextOverflow.Clip
+        )
+    }.getOrNull() ?: return
+
+    fun xAt(index: Int): Float = when {
+        index <= 0 -> 0f
+        index >= annotated.length -> layout.size.width.toFloat()
+        else -> runCatching {
+            layout.getHorizontalPosition(index, usePrimaryDirection = true)
+        }.getOrDefault(index * cellW)
+    }
+
+    // 4) 背景块先铺
+    for (run in runs) {
+        if (run.bg == COLOR_DEFAULT && (run.attr and ATTR_INVERSE) == 0) continue
+        val bg = bgColorOf(run.fg, run.bg, run.attr)
+        val left = xAt(run.start)
+        val right = if (run.end >= annotated.length) layout.size.width.toFloat() else xAt(run.end)
+        drawRect(bg, Offset(left, y), Size((right - left).coerceAtLeast(0.5f), h))
+    }
+
+    // 5) 光标：半透明方块压在文字下面
+    if (cursorCol in 0 until n) {
+        val idx = if (cellIndex[cursorCol] >= 0) cellIndex[cursorCol] else {
+            // 落在宽字符后半格时，退回到前半格
+            var back = cursorCol
+            while (back > 0 && cellIndex[back] < 0) back--
+            cellIndex[back]
+        }
+        if (idx >= 0) {
+            val left = xAt(idx)
+            val right = xAt(idx + 1).let { if (it <= left + 0.5f) left + cellW else it }
+            drawRect(
+                color = TermFg.copy(alpha = 0.45f),
+                topLeft = Offset(left, y),
+                size = Size((right - left).coerceAtLeast(cellW * 0.6f), h)
+            )
+        }
+    }
+
+    drawText(layout, topLeft = Offset(0f, y))
+}
+
+private fun fgColorOf(fg: Int, bg: Int, attr: Int): Color {
+    val base = if (fg == COLOR_DEFAULT) TermFg else Color(fg)
+    if ((attr and ATTR_INVERSE) == 0) return base
+    return if (bg == COLOR_DEFAULT) TermBg else Color(bg)
+}
+
+private fun bgColorOf(fg: Int, bg: Int, attr: Int): Color {
+    if ((attr and ATTR_INVERSE) != 0) {
+        return if (fg == COLOR_DEFAULT) TermFg else Color(fg)
+    }
+    return if (bg == COLOR_DEFAULT) Color.Transparent else Color(bg)
+}
+
+private fun decorationOf(attr: Int): TextDecoration? = when {
+    (attr and ATTR_UNDERLINE) != 0 && (attr and ATTR_STRIKE) != 0 ->
+        TextDecoration.combine(listOf(TextDecoration.Underline, TextDecoration.LineThrough))
+    (attr and ATTR_UNDERLINE) != 0 -> TextDecoration.Underline
+    (attr and ATTR_STRIKE) != 0 -> TextDecoration.LineThrough
+    else -> null
 }
 
 // ---------------- 小部件 ----------------

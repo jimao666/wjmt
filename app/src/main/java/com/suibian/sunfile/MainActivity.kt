@@ -142,11 +142,19 @@ class MainActivity : ComponentActivity() {
                     .isAppearanceLightNavigationBars = !dark
             }
 
+            // 壁纸真的在显示时才让页面底色透过去，否则保持实底色（省一次离屏合成）
+            val backdropOn by com.suibian.sunfile.data.Backdrop.state
+                .collectAsStateWithLifecycle()
+            val wallpaper = prefs.backdropEnabled &&
+                prefs.backdropSource.isNotBlank() &&
+                backdropOn.bitmap != null
+
             SunDocumentTheme(
                 mode = prefs.themeMode,
-                accent = prefs.accentColor,
+                paletteId = prefs.paletteId,
                 skinId = prefs.skinId,
-                font = fontState
+                font = fontState,
+                wallpaper = wallpaper
             ) {
                 // 壁纸在页面之下，页面自身半透明，所以这层必须包住整个应用而不是某一页
                 Box(Modifier.fillMaxSize()) {
@@ -177,6 +185,7 @@ class MainActivity : ComponentActivity() {
                     MainScreen(
                         hasAccess = hasAccess,
                         initialOpen = incomingFile.value,
+                        wallpaper = wallpaper,
                         onRequestAccess = {
                             if (Permissions.needsRuntimeStoragePermission()) {
                                 permissionLauncher.launch(Permissions.runtimeStoragePermissions())

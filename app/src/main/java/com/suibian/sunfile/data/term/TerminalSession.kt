@@ -48,9 +48,19 @@ class TerminalSession(
 
     private var ptyMode = true
 
+    @Volatile private var starting = false
+
+    /** 起进程要读文件、fork，放到后台线程，主线程只负责画「正在启动…」 */
     fun start() {
-        if (running) return
-        startWith(ptyMode)
+        if (running || starting) return
+        starting = true
+        Thread({
+            try {
+                startWith(ptyMode)
+            } finally {
+                starting = false
+            }
+        }, "term-$id-start").apply { isDaemon = true }.start()
     }
 
     fun startWith(usePty: Boolean) {
@@ -73,7 +83,6 @@ class TerminalSession(
             env["LANG"] = "en_US.UTF-8"
             env["SHELL"] = shellPath
             env["ENV"] = "$home/.profile"
-            env["PS1"] = "\\e[1;32m\\u@sun\\e[0m:\\e[1;34m\\w\\e[0m\\$ "
             env.remove("LD_PRELOAD")
             env.remove("LD_LIBRARY_PATH")
 
@@ -83,17 +92,9 @@ class TerminalSession(
             process = p
             writer = p.outputStream
             running = true
-            // 初始化：提示符 + 让 cd 上报 OSC 7，文件管理器才能拿到真实目录
-            runCatching {
-                writer?.write(
-                    (
-                        "export PS1='\u001b[1;32m\\u@sun\u001b[0m:\u001b[1;34m\\w\u001b[0m\\$ '\n" +
-                            "export TERM=xterm-256color\n" +
-                            "cd \"\$HOME\" 2>/dev/null\n"
-                        ).toByteArray()
-                )
-                writer?.flush()
-            }
+            // 不再往 stdin 里塞 export 语句：那会把命令行本身显示在屏幕上，
+            // 而且 mksh 不认 PS1 里的 \u / \w，提示符会原样显示成「\u@sun:\w$」。
+            // 提示符与 OSC 7 都写在 .profile 里，由 ENV 自动加载，屏幕上干干净净。
 
             reader = Thread({ pump(p.inputStream) }, "term-$id-read").apply {
                 isDaemon = true
@@ -136,20 +137,27 @@ class TerminalSession(
             }
         }
 
+        // 提示符用真正的 ESC 字节 + $PWD（mksh 每次输出前会展开参数），
+        // 既保住了颜色与当前目录，又不会出现 bash 专有的 \u / \w 乱码。
+        val esc = "\u001b"
         put(
             File(root, ".profile"),
             """
-            export PS1='\u@sun:\w\$ '
-            export PATH="$home/bin:/system/bin:/system/xbin:/vendor/bin:/product/bin"
-            export TERM=xterm-256color
-            export HOME="$home"
-            export TMPDIR="$home/tmp"
-            alias ll='ls -al'
-            alias la='ls -a'
-            alias l='ls -C'
-            cd() { builtin cd "$@" && printf '\\033]7;file://%s\\007' "${'$'}PWD"; }
-            cd "$home" 2>/dev/null
-            """.trimIndent() + "\n"
+            |export PATH="$home/bin:/system/bin:/system/xbin:/vendor/bin:/product/bin"
+            |export TERM=xterm-256color
+            |export CLICOLOR=1
+            |export HOME="$home"
+            |export TMPDIR="$home/tmp"
+            |export LANG=en_US.UTF-8
+            |PS1='${esc}[1;32m${'$'}{USER:-user}${esc}[0m:${esc}[1;34m${'$'}PWD${esc}[0m${'$'} '
+            |alias ll='ls -al'
+            |alias la='ls -a'
+            |alias l='ls -C'
+            |alias cls='printf "\033[2J\033[H"'
+            |cd() { builtin cd "${'$'}@" && printf '\033]7;file://%s\007' "${'$'}PWD"; }
+            |cd "${'$'}HOME" 2>/dev/null
+            |printf '\033]7;file://%s\007' "${'$'}PWD"
+            |""".trimMargin() + "\n"
         )
         put(File(bin, "ll"), "#!/system/bin/sh\nls -al \"$@\"\n")
         put(File(bin, "la"), "#!/system/bin/sh\nls -a \"$@\"\n")
@@ -236,12 +244,13 @@ class TerminalSession(
     fun cwd(): String {
         val osc = buffer.cwdPath
         if (osc.startsWith("/")) return osc
+        val ansi = Regex("\u001b\\[[0-9;?]*[A-Za-z]")
         val lines = buffer.screenText().lines()
         for (i in lines.indices.reversed()) {
-            val line = lines[i]
-            val at = line.lastIndexOf("@sun:")
-            if (at < 0) continue
-            val rest = line.substring(at + 5)
+            val line = lines[i].replace(ansi, "")
+            val colon = line.lastIndexOf(':')
+            if (colon < 0) continue
+            val rest = line.substring(colon + 1)
             val end = rest.indexOf('$')
             if (end <= 0) continue
             val raw = rest.substring(0, end).trim()

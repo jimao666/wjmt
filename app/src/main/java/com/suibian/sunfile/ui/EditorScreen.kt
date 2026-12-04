@@ -364,17 +364,20 @@ fun EditorOverlay(
             completion = null
             return
         }
-        val next = CompletionEngine.suggest(
-            state.lang, tv.text, tv.selection.start, 6,
-            baseDir = (state.file ?: file).parentFile
-        )
+        // 补全只是锦上添花：任何解析异常都不该把编辑器带崩
+        val next = runCatching {
+            CompletionEngine.suggest(
+                state.lang, tv.text, tv.selection.start, 6,
+                baseDir = (state.file ?: file).parentFile
+            )
+        }.getOrNull()
         if (next?.typed != completion?.typed || next?.replaceEnd != completion?.replaceEnd) {
             completionIndex = 0
         }
         completion = next
     }
 
-    fun applyCompletion(item: CompletionItem) {
+    fun applyCompletionImpl(item: CompletionItem) {
         val c = completion ?: return
         val start = c.replaceStart.coerceIn(0, value.text.length)
         val end = c.replaceEnd.coerceIn(start, value.text.length)
@@ -385,8 +388,10 @@ fun EditorOverlay(
             val stops = exp.stops.map { (start + it.first)..(start + it.last) }
             snippetStops = stops
             snippetIndex = 0
-            val sel = stops.firstOrNull()?.let { TextRange(it.first, it.last + 1) }
-                ?: TextRange(start + exp.firstCursor)
+            // 空占位符（$1 这种没有默认值的）是「零宽区间」，last 会比 first 小 1；
+            // 直接拿去构造 TextRange 会把反向区间塞进 TextField，输入法一取词就崩。
+            val sel = stops.firstOrNull()?.let { r -> selectionOf(r, newText.length) }
+                ?: TextRange((start + exp.firstCursor).coerceIn(0, newText.length))
             value = TextFieldValue(newText, sel)
             completion = null
             vm.updateText(newText)
@@ -399,6 +404,11 @@ fun EditorOverlay(
         vm.updateText(newText)
     }
 
+    /** 补全落字：布局/选区任何异常都吞掉，编辑器保持可编辑 */
+    fun applyCompletion(item: CompletionItem) {
+        runCatching { applyCompletionImpl(item) }
+    }
+
     /** Tab 在片段占位符之间跳；没有片段时返回 false 交给输入框 */
     fun jumpSnippet(): Boolean {
         if (snippetStops.isEmpty()) return false
@@ -409,7 +419,7 @@ fun EditorOverlay(
         }
         val r = snippetStops[snippetIndex]
         snippetIndex++
-        value = value.copy(selection = TextRange(r.first, (r.last + 1).coerceAtMost(value.text.length)))
+        value = value.copy(selection = selectionOf(r, value.text.length))
         return true
     }
 
@@ -435,12 +445,16 @@ fun EditorOverlay(
                 } else false
             }
             Key.DirectionDown -> {
-                completionIndex = (completionIndex + 1) % c.items.size
-                true
+                if (c.items.isEmpty()) false else {
+                    completionIndex = (completionIndex + 1) % c.items.size
+                    true
+                }
             }
             Key.DirectionUp -> {
-                completionIndex = (completionIndex - 1 + c.items.size) % c.items.size
-                true
+                if (c.items.isEmpty()) false else {
+                    completionIndex = (completionIndex - 1 + c.items.size) % c.items.size
+                    true
+                }
             }
             Key.Escape -> {
                 completion = null
@@ -1662,6 +1676,13 @@ private fun fuzzyHit(query: String, text: String): Int? {
     return if (i == query.length) score else null
 }
 
+
+/** 把片段区间翻成合法选区：零宽区间退化成插入点，且两端都夹进文本长度 */
+private fun selectionOf(r: IntRange, length: Int): TextRange {
+    val a = r.first.coerceIn(0, length)
+    val b = (if (r.last < r.first) r.first else r.last + 1).coerceIn(a, length)
+    return TextRange(a, b)
+}
 
 /**
  * 文本改动后平移片段占位符区间：只处理「单段替换」——

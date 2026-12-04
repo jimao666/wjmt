@@ -39,10 +39,15 @@ enum class ThemeMode(val label: String) {
 }
 
 /**
- * 一套完整色板 —— 全站只有「蓝」一个色相在说话。
+ * 一套完整色板 —— 全站只有一个色相在说话。
  *
  * 层级靠 1%–4% 的明度差建立，不靠描边；蓝只出现在文件名、选中态、
  * 进度与可点击的入口，其余一律用冷中性灰蓝，保证长时间扫读不疲劳。
+ *
+ * 2.5.0 起色板由「配色族」（[PaletteFamily]）给出，每一族都取自主流配色站
+ * 的五色卡：石青来自敦煌矿物颜料（#0D47A1 → #E3F2FD），纳美来自《阿凡达》
+ * 的生物荧光蓝（#0D2C54 → #C8F4F9）。族内再拆亮/暗两套，字段完全一致，
+ * 页面只认 [SunColors]，换族时不需要改任何一处绘制代码。
  */
 @Immutable
 data class SunPalette(
@@ -103,106 +108,248 @@ data class SunPalette(
     /** 文件元信息（时间、大小）：比文件名浅一档，形成主次 */
     val FileMeta: Color = TextSecondary,
     /** 悬浮工具栏的投影色 */
-    val BarShadow: Color = Color(0x33000000)
+    val BarShadow: Color = Color(0x33000000),
+    /** 壁纸是否正在显示：为真时各面板会主动让出透明度 */
+    val wallpaper: Boolean = false
 )
 
-/**
- * 深色：藏蓝底 + 一层薄光。
- * 面板间的明度差控制在 1%–3%，只有选中行与当前栏允许轻微发亮。
- */
-val DarkPalette = SunPalette(
+// ======================= 石青 · 敦煌矿物蓝（Mineral Blue） =======================
+// 取自敦煌壁画的石青颜料：主色 #0D47A1 压得住大面积留白，浅蓝 #BBDEFB /
+// #E3F2FD 只做纸面与选中，整族没有第二个色相。
+// 深色版把 #0D47A1 往深海压，同时把强调蓝提亮到 #4F97E8，深底上才不「发脏」。
+
+private val MineralDark = SunPalette(
     dark = true,
-    // 底色压得更深一点、蓝相更纯，白天的冷白纸面在夜里换成深海蓝
-    Bg = Color(0xF00A1020),
-    Surface1 = Color(0xFF101A30),
-    Surface2 = Color(0xFF0B1426),
-    Surface3 = Color(0xFF17243C),
-    Surface4 = Color(0xFF1E2D4A),
-    Hairline = Color(0x2A8FB8FF),
-    TextPrimary = Color(0xFFEEF4FF),
-    TextSecondary = Color(0xFFAEBFDB),
-    TextTertiary = Color(0xFF8095B4),
-    // 主蓝比上一版更饱和：深底上偏灰的蓝会「脏」，这里拉回纯蓝
-    Accent = Color(0xFF5B8CFF),
-    AccentSoft = Color(0x2E5B8CFF),
-    AccentLine = Color(0x6E7BA8FF),
-    Folder = Color(0xFF7ABAFF),
-    File = Color(0xFF93A7C4),
+    Bg = Color(0xF0081A2E),
+    Surface1 = Color(0xFF0D2440),
+    Surface2 = Color(0xFF0A1C31),
+    Surface3 = Color(0xFF14304F),
+    Surface4 = Color(0xFF1B3C61),
+    Hairline = Color(0x2A6FA8E0),
+    TextPrimary = Color(0xFFEAF2FF),
+    TextSecondary = Color(0xFFA9BFD8),
+    TextTertiary = Color(0xFF7C94B0),
+    Accent = Color(0xFF4F97E8),
+    AccentSoft = Color(0x2E4F97E8),
+    AccentLine = Color(0x6E8CBBEC),
+    Folder = Color(0xFF7FBDFF),
+    File = Color(0xFF93A7C0),
     Danger = Color(0xFFFF6B6B),
     Success = Color(0xFF34D399),
     Warning = Color(0xFFFFC24D),
-    Scrim = Color(0xCC04090F),
+    Scrim = Color(0xCC030D1A),
     CodeKeyword = Color(0xFF82B8FF),
     CodeString = Color(0xFF5FE3B0),
-    CodeComment = Color(0xFF66788F),
+    CodeComment = Color(0xFF6B7F98),
     CodeNumber = Color(0xFFFFC24D),
     CodeAnnotation = Color(0xFF4FD8FF),
     CodeTag = Color(0xFF9FB4FF),
-    TopBar = Color(0xFF060B16),
+    TopBar = Color(0xFF04101F),
     OnTopBar = Color(0xFFEDF4FF),
     OnTopBarMuted = Color(0xFF93A6C2),
-    PaneDivider = Color(0xFF060B16),
-    // 顶栏自上而下从藏蓝收到近黑，给「栏浮在内容之上」一点体积感
-    TopBarGradientStart = Color(0xFF172A52),
-    TopBarGradientEnd = Color(0xFF060B16),
-    Selected = Color(0x3D5B8CFF),
-    Hover = Color(0xFF17243C),
+    PaneDivider = Color(0xFF04101F),
+    TopBarGradientStart = Color(0xFF123456),
+    TopBarGradientEnd = Color(0xFF04101F),
+    Selected = Color(0x3D4F97E8),
+    Hover = Color(0xFF14304F),
     Star = Color(0xFFFFD166),
-    AccentPink = Color(0xFF7A6BFF),
-    Neon = Color(0xFF4FD6FF),
-    Glow = Color(0x3D5B8CFF),
+    AccentPink = Color(0xFF4F97E8),
+    Neon = Color(0xFF63B4F0),
+    Glow = Color(0x3D4F97E8),
     SuccessText = Color(0xFF34D399),
-    FileName = Color(0xFF97C6FF),
-    FileMeta = Color(0xFF88AEDD),
+    FileName = Color(0xFF9CCBFF),
+    FileMeta = Color(0xFF8FB2D8),
     BarShadow = Color(0x80000000)
 )
 
-/** 亮色：冷白纸面 + 蓝字，正文对比度按 AA 以上定。 */
-val LightPalette = SunPalette(
+private val MineralLight = SunPalette(
     dark = false,
-    Bg = Color(0xEFF4FAFF),
+    Bg = Color(0xF0F2F8FD),
     Surface1 = Color(0xFFFDFEFF),
-    Surface2 = Color(0xFFF4F8FF),
-    Surface3 = Color(0xFFE8F0FE),
+    Surface2 = Color(0xFFF6FAFE),
+    Surface3 = Color(0xFFE6F0FA),
     Surface4 = Color(0xFFFFFFFF),
-    Hairline = Color(0xFFDDE8F8),
-    TextPrimary = Color(0xFF16233C),
-    TextSecondary = Color(0xFF5D6E87),
-    TextTertiary = Color(0xFF8698B0),
-    Accent = Color(0xFF3B7BFF),
-    AccentSoft = Color(0xFFE4EEFF),
-    AccentLine = Color(0xFFBBD4FA),
-    Folder = Color(0xFF2F7BF6),
-    File = Color(0xFF7A8CA6),
-    Danger = Color(0xFFD93B3B),
-    Success = Color(0xFF128A54),
-    Warning = Color(0xFFAE6B00),
-    Scrim = Color(0x660B1220),
-    CodeKeyword = Color(0xFF1B5FD0),
-    CodeString = Color(0xFF0A7B52),
-    CodeComment = Color(0xFF8395AC),
-    CodeNumber = Color(0xFF9A5B00),
+    Hairline = Color(0xFFD5E5F4),
+    TextPrimary = Color(0xFF0E2038),
+    TextSecondary = Color(0xFF506880),
+    TextTertiary = Color(0xFF6A8098),
+    Accent = Color(0xFF1565C0),
+    AccentSoft = Color(0xFFE0ECFA),
+    AccentLine = Color(0xFFAECBEA),
+    Folder = Color(0xFF0D47A1),
+    File = Color(0xFF74879D),
+    Danger = Color(0xFFC62828),
+    Success = Color(0xFF167A4C),
+    Warning = Color(0xFF9A5B00),
+    Scrim = Color(0x66081220),
+    CodeKeyword = Color(0xFF0D47A1),
+    CodeString = Color(0xFF0E6B4F),
+    CodeComment = Color(0xFF8899AC),
+    CodeNumber = Color(0xFF995A00),
     CodeAnnotation = Color(0xFF0E7490),
-    CodeTag = Color(0xFF3F51B5),
-    TopBar = Color(0xFFF1F7FF),
-    OnTopBar = Color(0xFF14243C),
-    OnTopBarMuted = Color(0xFF5D6E87),
-    PaneDivider = Color(0xFFDCE6F4),
-    TopBarGradientStart = Color(0xFFFCFDFF),
-    TopBarGradientEnd = Color(0xFFEDF3FF),
-    Selected = Color(0xFFE7F0FF),
-    Hover = Color(0xFFF1F6FF),
-    Star = Color(0xFFC98A00),
-    AccentPink = Color(0xFF2F7BF6),
-    Neon = Color(0xFF2F8FD6),
+    CodeTag = Color(0xFF3A4FA0),
+    TopBar = Color(0xFFF5FAFF),
+    OnTopBar = Color(0xFF102338),
+    OnTopBarMuted = Color(0xFF506880),
+    PaneDivider = Color(0xFFDCE9F6),
+    TopBarGradientStart = Color(0xFFFFFFFF),
+    TopBarGradientEnd = Color(0xFFE9F2FC),
+    Selected = Color(0xFFDBEAF9),
+    Hover = Color(0xFFF0F6FD),
+    Star = Color(0xFFB07C00),
+    AccentPink = Color(0xFF1565C0),
+    Neon = Color(0xFF1976D2),
     Glow = Color(0x00000000),
-    SuccessText = Color(0xFF128A54),
-    FileName = Color(0xFF1D5FD8),
-    FileMeta = Color(0xFF4C7FC4),
-    BarShadow = Color(0x241B3A6B)
+    SuccessText = Color(0xFF167A4C),
+    FileName = Color(0xFF0D47A1),
+    FileMeta = Color(0xFF51749B),
+    BarShadow = Color(0x24102238)
 )
 
-/** 兼容旧命名：现在只有一套蓝系色板，亮/暗两个版本 */
+// ======================= 纳美 · 潘多拉荧光蓝（Avatar） =======================
+// 夜戏的纳美蓝：底色 #0D2C54，中间调 #1E5B8C，荧光的 #48A9C5 / #83D9DC
+// 只在进度、光标、语法关键字上点亮。白天版反过来，用 #C8F4F9 的薄雾纸面
+// 承托 #1E5B8C 的字，读起来像水下看文档，安静但不冷。
+
+private val AvatarDark = SunPalette(
+    dark = true,
+    Bg = Color(0xF00B2545),
+    Surface1 = Color(0xFF123A63),
+    Surface2 = Color(0xFF0E2E52),
+    Surface3 = Color(0xFF17456F),
+    Surface4 = Color(0xFF1E537F),
+    Hairline = Color(0x2A83D9DC),
+    TextPrimary = Color(0xFFE8FBFF),
+    TextSecondary = Color(0xFFA7D3DE),
+    TextTertiary = Color(0xFF7BA8B8),
+    Accent = Color(0xFF48A9C5),
+    AccentSoft = Color(0x3348A9C5),
+    AccentLine = Color(0x6E83D9DC),
+    Folder = Color(0xFF83D9DC),
+    File = Color(0xFF9BBCC9),
+    Danger = Color(0xFFFF7A6B),
+    Success = Color(0xFF4FE0C0),
+    Warning = Color(0xFFFFC94D),
+    Scrim = Color(0xCC06131F),
+    CodeKeyword = Color(0xFF83D9DC),
+    CodeString = Color(0xFF7FE8C8),
+    CodeComment = Color(0xFF5E7F92),
+    CodeNumber = Color(0xFFFFC94D),
+    CodeAnnotation = Color(0xFFA5ECF5),
+    CodeTag = Color(0xFF9BD6E8),
+    TopBar = Color(0xFF061B33),
+    OnTopBar = Color(0xFFE8FBFF),
+    OnTopBarMuted = Color(0xFF9CC4D2),
+    PaneDivider = Color(0xFF061B33),
+    TopBarGradientStart = Color(0xFF123C63),
+    TopBarGradientEnd = Color(0xFF061B33),
+    Selected = Color(0x3D48A9C5),
+    Hover = Color(0xFF17456F),
+    Star = Color(0xFFFFD166),
+    AccentPink = Color(0xFF1E5B8C),
+    Neon = Color(0xFF83D9DC),
+    Glow = Color(0x3348A9C5),
+    SuccessText = Color(0xFF4FE0C0),
+    FileName = Color(0xFFA7ECF7),
+    FileMeta = Color(0xFF8FC5D4),
+    BarShadow = Color(0x80000000)
+)
+
+private val AvatarLight = SunPalette(
+    dark = false,
+    Bg = Color(0xF0EDF9FC),
+    Surface1 = Color(0xFFFFFFFF),
+    Surface2 = Color(0xFFF3FBFD),
+    Surface3 = Color(0xFFDFF3F8),
+    Surface4 = Color(0xFFFFFFFF),
+    Hairline = Color(0xFFCBE6EE),
+    TextPrimary = Color(0xFF082238),
+    TextSecondary = Color(0xFF40637A),
+    TextTertiary = Color(0xFF62808F),
+    Accent = Color(0xFF1E5B8C),
+    AccentSoft = Color(0xFFDCF0F6),
+    AccentLine = Color(0xFFA9D5E2),
+    Folder = Color(0xFF17496E),
+    File = Color(0xFF6E8A9B),
+    Danger = Color(0xFFBF3A2E),
+    Success = Color(0xFF0F7A6B),
+    Warning = Color(0xFF97650A),
+    Scrim = Color(0x66061220),
+    CodeKeyword = Color(0xFF155A7A),
+    CodeString = Color(0xFF0E7A6B),
+    CodeComment = Color(0xFF86A0AE),
+    CodeNumber = Color(0xFF97650A),
+    CodeAnnotation = Color(0xFF0E7490),
+    CodeTag = Color(0xFF2C6E9B),
+    TopBar = Color(0xFFF4FCFE),
+    OnTopBar = Color(0xFF0A2A40),
+    OnTopBarMuted = Color(0xFF40637A),
+    PaneDivider = Color(0xFFD6EBF2),
+    TopBarGradientStart = Color(0xFFFFFFFF),
+    TopBarGradientEnd = Color(0xFFE4F5FA),
+    Selected = Color(0xFFDDEEF7),
+    Hover = Color(0xFFECF9FC),
+    Star = Color(0xFFB07C00),
+    AccentPink = Color(0xFF48A9C5),
+    Neon = Color(0xFF48A9C5),
+    Glow = Color(0x00000000),
+    SuccessText = Color(0xFF0F7A6B),
+    FileName = Color(0xFF14496F),
+    FileMeta = Color(0xFF3F7189),
+    BarShadow = Color(0x24081828)
+)
+
+/**
+ * 配色族：一张五色卡 + 亮/暗两套落地色板。
+ * 设置页只展示 [swatches]，主题只按 [light]/[dark] 取色。
+ */
+@Immutable
+data class PaletteFamily(
+    val id: String,
+    val name: String,
+    val note: String,
+    val swatches: List<Color>,
+    val light: SunPalette,
+    val dark: SunPalette
+)
+
+object Palettes {
+    const val DEFAULT = "mineral"
+
+    val Mineral = PaletteFamily(
+        id = "mineral",
+        name = "石青",
+        note = "敦煌矿物蓝 · 沉稳石青",
+        swatches = listOf(
+            Color(0xFF0D47A1), Color(0xFF1565C0), Color(0xFF1976D2),
+            Color(0xFFBBDEFB), Color(0xFFE3F2FD)
+        ),
+        light = MineralLight,
+        dark = MineralDark
+    )
+
+    val Avatar = PaletteFamily(
+        id = "avatar",
+        name = "纳美",
+        note = "潘多拉荧光蓝 · 深海浮光",
+        swatches = listOf(
+            Color(0xFF0D2C54), Color(0xFF1E5B8C), Color(0xFF48A9C5),
+            Color(0xFF83D9DC), Color(0xFFC8F4F9)
+        ),
+        light = AvatarLight,
+        dark = AvatarDark
+    )
+
+    val all: List<PaletteFamily> = listOf(Mineral, Avatar)
+
+    fun byId(id: String?): PaletteFamily = all.firstOrNull { it.id == id } ?: Mineral
+
+    fun of(id: String?, dark: Boolean): SunPalette = byId(id).let { if (dark) it.dark else it.light }
+}
+
+/** 兼容旧命名：默认族（石青）的亮/暗两套 */
+val LightPalette: SunPalette = MineralLight
+val DarkPalette: SunPalette = MineralDark
 val AnimeLight = LightPalette
 val AnimeDark = DarkPalette
 
@@ -331,27 +478,33 @@ val NumberStyle = TextStyle(
 @Composable
 fun SunDocumentTheme(
     mode: ThemeMode = ThemeMode.SYSTEM,
-    accent: Long = 0L,
+    paletteId: String = Palettes.DEFAULT,
     skinId: String = Skins.Blue.id,
     font: FontFamily? = null,
+    /**
+     * 壁纸是否真的在底下显示。
+     *
+     * 为 true 时把「页面底色」整体降成半透明：Bg 透出壁纸，Surface1/2 只做
+     * 一层磨砂，文字对比度仍按 AA 保留。之前壁纸被蒙板整块盖住，根因就是
+     * 页面根节点铺了一层 94% 不透明的 Bg，跟壁纸层无关。
+     */
+    wallpaper: Boolean = false,
     content: @Composable () -> Unit
 ) {
     val dark = mode.isDark(isSystemInDarkTheme())
     val skin = remember(skinId) { Skins.byId(skinId) }
     // 先绑定模板，再渲染子树：任何一处读 SunShapes / Mt 都是新值
     SkinHolder.spec = skin
-    val base = if (dark) DarkPalette else LightPalette
-    // 用户在设置里挑了主题色就替换强调色，其余语义色不动
-    val palette = if (accent != 0L) {
-        val c = Color(accent)
-        base.copy(
-            Accent = c,
-            AccentSoft = c.copy(alpha = if (dark) 0.20f else 0.12f),
-            AccentLine = c.copy(alpha = if (dark) 0.55f else 0.35f),
-            Selected = c.copy(alpha = if (dark) 0.18f else 0.14f),
-            FileName = if (dark) c.copy(alpha = 0.95f) else c
-        )
-    } else base
+    val base = Palettes.of(paletteId, dark)
+    val palette = if (!wallpaper) base else base.copy(
+        wallpaper = true,
+        Bg = base.Bg.copy(alpha = if (dark) 0.58f else 0.68f),
+        Surface1 = base.Surface1.copy(alpha = if (dark) 0.84f else 0.88f),
+        Surface2 = base.Surface2.copy(alpha = if (dark) 0.78f else 0.84f),
+        Surface3 = base.Surface3.copy(alpha = if (dark) 0.66f else 0.70f),
+        TopBarGradientStart = base.TopBarGradientStart.copy(alpha = 0.78f),
+        TopBarGradientEnd = base.TopBarGradientEnd.copy(alpha = 0.86f)
+    )
     val scheme = if (dark) {
         darkColorScheme(
             primary = palette.Accent,
@@ -403,7 +556,7 @@ fun SunDocumentTheme(
             ),
             content = {
                 // 换模板/换字体时整棵子树重建，保证新形状与新字体落到每一行上
-                key(skin.id, font) { content() }
+                key(skin.id, font, paletteId) { content() }
             }
         )
     }

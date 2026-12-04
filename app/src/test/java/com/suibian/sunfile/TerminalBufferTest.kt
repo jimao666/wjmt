@@ -138,6 +138,38 @@ class TerminalBufferTest {
     }
 
     @Test
+    fun invalidUtf8NeverThrows() {
+        // 0xF4 0xBF 0xBF 0xBF 会解出 0x13FFFF（> 0x10FFFF），
+        // Character.toChars / StringBuilder.appendCodePoint 都会直接抛异常，
+        // 而读取线程抛未捕获异常等于整个应用闪退。
+        val b = TerminalBuffer(20, 3)
+        b.feed(
+            byteArrayOf(
+                0x41,
+                0xF4.toByte(), 0xBF.toByte(), 0xBF.toByte(), 0xBF.toByte(),
+                0x42,
+                0xF5.toByte(), 0x80.toByte(),
+                0x43
+            )
+        )
+        val text = b.visibleLines()[0].textString()
+        assertTrue("合法字符必须还在", text.contains("A") && text.contains("B") && text.contains("C"))
+        assertTrue("非法字节应显示为替换符", text.contains("\uFFFD"))
+    }
+
+    @Test
+    fun eraseScrollbackWhileScrolledIsSafe() {
+        val b = TerminalBuffer(20, 2)
+        b.feed("1\r\n2\r\n3\r\n4\r\n5")
+        b.scrollBy(-4)
+        assertTrue(b.viewOffset > 0)
+        b.feed("\u001b[3J")
+        assertEquals(0, b.viewOffset)
+        // 清空回滚后若视口没夹紧，这里会 elementAt(-1) 直接崩
+        assertEquals(2, b.visibleLines().size)
+    }
+
+    @Test
     fun clearScreenAlsoClearsScrollback() {
         val b = TerminalBuffer(10, 2)
         b.feed("a\r\nb\r\nc\r\n")
