@@ -3,8 +3,8 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
-val appVersionName = (project.findProperty("appVersionName") as String?) ?: "2.6.0"
-val appVersionCode = (project.findProperty("appVersionCode") as String?)?.toInt() ?: 38
+val appVersionName = (project.findProperty("appVersionName") as String?) ?: "2.7.0"
+val appVersionCode = (project.findProperty("appVersionCode") as String?)?.toInt() ?: 39
 
 android {
     namespace = "com.suibian.sunfile"
@@ -38,8 +38,10 @@ android {
 
     buildTypes {
         release {
-            isMinifyEnabled = false
-            isShrinkResources = false
+            // 2.7.0 起正式开启 R8：此前 dex 未压缩体积 63MB，是 APK 体积与
+            // 安装后内存占用的最大来源。规则见 proguard-rules.pro。
+            isMinifyEnabled = true
+            isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
             signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")
         }
@@ -74,7 +76,16 @@ android {
     }
 
     packaging {
-        resources.excludes += setOf("/META-INF/{AL2.0,LGPL2.1}", "META-INF/DEPENDENCIES")
+        resources.excludes += setOf(
+            "/META-INF/{AL2.0,LGPL2.1}",
+            "META-INF/DEPENDENCIES",
+            "META-INF/LICENSE*",
+            "META-INF/NOTICE*",
+            "META-INF/*.kotlin_module",
+            // smbj 传递进来的 BouncyCastle 只用到轻量级 API（AES-CMAC / SHA-256），
+            // 它自带的后量子算法表与 X.509 错误文案都用不到，这些资源约 1.3MB
+            "org/bouncycastle/**"
+        )
     }
 
     lint {

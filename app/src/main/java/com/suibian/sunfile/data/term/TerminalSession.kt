@@ -1,6 +1,7 @@
 package com.suibian.sunfile.data.term
 
 import android.content.Context
+import com.suibian.sunfile.data.Shell
 import java.io.File
 import java.io.InputStream
 import java.io.OutputStream
@@ -42,6 +43,12 @@ class TerminalSession(
     private var reader: Thread? = null
     private var writer: OutputStream? = null
 
+    /** 特权行模式：没有 pty，改为「一行一条命令」交给 Shizuku / Root 执行 */
+    @Volatile private var privMode = false
+    private val lineBuf = StringBuilder()
+    @Volatile private var cwdPath: String = home
+    @Volatile private var escPending = false
+
     val home: String get() = File(appContext.filesDir, "home").absolutePath
 
     // ---------------- 启动 ----------------
@@ -69,6 +76,12 @@ class TerminalSession(
         exitCode = null
         lastError = null
         prepareHome()
+        // 有 Root / Shizuku 时直接以 shell 身份跑：终端里 ls /data、cat /data/... 都能读到，
+        // 文件列表里的根目录也能列全。没有提权就退回到应用自己的 uid。
+        if (Shell.privileged) {
+            startPrivileged()
+            return
+        }
         val cmd = buildCommand(usePty)
         try {
             val pb = ProcessBuilder(cmd)
@@ -115,6 +128,87 @@ class TerminalSession(
      * 屏幕上只剩 mksh 默认的 `$`，用户看到的就是「终端没反应」。
      * 直接以 mksh 名字启动才会加载 ENV。
      */
+    /**
+     * 特权模式启动。
+     *
+     * Shizuku 的 newProcess 只能给管道，拿不到 pty，全屏程序（vim、top）跑不了；
+     * 但「读受限目录」这件事只需要一个能执行命令的 shell。这里用行模式：
+     * 终端本地负责回显与提示符，每条命令交给 [Shell.sh] 以 shell / root 身份执行，
+     * 输出原样写回缓冲。用户看到的就是一个能读 /data 的终端。
+     */
+    private fun startPrivileged() {
+        privMode = true
+        cwdPath = home
+        lineBuf.clear()
+        running = true
+        closedByUser = false
+        startedAt = System.currentTimeMillis()
+        val who = when (Shell.engine) {
+            com.suibian.sunfile.data.ShellEngine.SU -> "root"
+            com.suibian.sunfile.data.ShellEngine.SHIZUKU -> "shell（Shizuku）"
+            else -> "shell"
+        }
+        buffer.feed("\u001b[90mSunDocument 终端 · $who 身份\u001b[0m\r\n")
+        buffer.feed("\u001b[90m可直接访问 /data、/system 等受限目录；输入 help 查看可用命令\u001b[0m\r\n\r\n")
+        prompt()
+    }
+
+    private fun prompt() {
+        buffer.feed("\u001b[1;32m${if (Shell.engine == com.suibian.sunfile.data.ShellEngine.SU) "root" else "shell"}\u001b[0m:" +
+            "\u001b[1;34m$cwdPath\u001b[0m$ ")
+    }
+
+    /** 特权模式的一行命令 */
+    private fun execLine(raw: String) {
+        val line = raw.trim()
+        if (line.isEmpty()) { prompt(); return }
+        when {
+            line == "exit" || line == "logout" -> {
+                running = false
+                buffer.feed("\r\n\u001b[90m[已退出特权终端]\u001b[0m\r\n")
+                onExit?.invoke(0)
+                return
+            }
+            line == "clear" || line == "cls" -> {
+                buffer.clearAll()
+                prompt()
+                return
+            }
+            line == "help" -> {
+                buffer.feed(
+                    "内置命令：cd / pwd / ls / cat / clear / exit\r\n" +
+                        "其余命令按原样交给系统 shell；有 Root 或 Shizuku 时可读 /data。\r\n"
+                )
+                prompt()
+                return
+            }
+            line == "pwd" -> {
+                buffer.feed("$cwdPath\r\n"); prompt(); return
+            }
+            line == "cd" || line.startsWith("cd ") -> {
+                val arg = line.removePrefix("cd").trim().ifEmpty { home }
+                val target = when {
+                    arg == "~" -> home
+                    arg.startsWith("~/") -> home + arg.substring(1)
+                    arg.startsWith("/") -> arg
+                    else -> "$cwdPath/$arg"
+                }
+                val real = Shell.resolveDir(target)
+                if (real == null) buffer.feed("cd: 没有这个目录：$arg\r\n")
+                else cwdPath = real
+                prompt()
+                return
+            }
+        }
+        val r = Shell.sh("cd ${Shell.q(cwdPath)}; $line")
+        if (r.out.isNotEmpty()) buffer.feed(r.out.replace("\n", "\r\n"))
+        if (r.err.isNotEmpty()) buffer.feed("\u001b[31m" + r.err.replace("\n", "\r\n") + "\u001b[0m")
+        if (r.code != 0 && r.err.isBlank() && r.out.isBlank()) {
+            buffer.feed("\u001b[90m[退出码 ${r.code}]\u001b[0m\r\n")
+        }
+        prompt()
+    }
+
     private val interactiveShell: String by lazy {
         val candidates = listOf("/system/bin/mksh", "/system/bin/sh")
         candidates.firstOrNull { File(it).exists() && File(it).canExecute() } ?: shellPath
@@ -247,14 +341,76 @@ class TerminalSession(
     }
 
     fun write(text: String) {
+        if (privMode) {
+            handlePrivilegedInput(text)
+            return
+        }
         val w = writer ?: return
         runCatching { w.write(text.toByteArray(Charsets.UTF_8)); w.flush() }
+    }
+
+    /** 特权行模式的输入：本地回显 + 行编辑，回车后执行 */
+    private fun handlePrivilegedInput(text: String) {
+        for (ch in text) {
+            if (escPending) {
+                // 跳过方向键等 CSI 序列：行模式不支持历史滚动
+                if (ch in '@'..'~') escPending = false
+                continue
+            }
+            when (ch) {
+                '\u001b' -> escPending = true
+                '\r', '\n' -> {
+                    buffer.feed("\r\n")
+                    val line = lineBuf.toString()
+                    lineBuf.clear()
+                    try {
+                        execLine(line)
+                    } catch (e: Exception) {
+                        buffer.feed("\u001b[31m执行失败：${e.message}\u001b[0m\r\n")
+                        prompt()
+                    }
+                }
+                '\u007f', '\b' -> {
+                    if (lineBuf.isNotEmpty()) {
+                        lineBuf.deleteCharAt(lineBuf.length - 1)
+                        buffer.feed("\b \b")
+                    }
+                }
+                '\u0003' -> {
+                    lineBuf.clear()
+                    buffer.feed("^C\r\n")
+                    prompt()
+                }
+                '\u0004' -> {
+                    if (lineBuf.isEmpty()) {
+                        running = false
+                        buffer.feed("\r\n\u001b[90m[已退出特权终端]\u001b[0m\r\n")
+                        onExit?.invoke(0)
+                    }
+                }
+                '\t' -> Unit
+                else -> if (ch.code >= 32) {
+                    lineBuf.append(ch)
+                    buffer.feed(ch.toString())
+                }
+            }
+        }
+    }
+
+    /** 授权状态变化后重开：已经在特权模式就不重复启动 */
+    fun restart() {
+        close()
+        privMode = false
+        start()
     }
 
     fun writeBytes(bytes: ByteArray) {
         val w = writer ?: return
         runCatching { w.write(bytes); w.flush() }
     }
+
+    /** 是否在特权行模式（界面据此显示不同提示） */
+    fun privileged(): Boolean = privMode
 
     fun resize(c: Int, r: Int) {
         buffer.resize(c, r)
@@ -265,6 +421,7 @@ class TerminalSession(
     fun close() {
         closedByUser = true
         running = false
+        privMode = false
         runCatching { writer?.close() }
         runCatching { process?.destroy() }
         process = null
@@ -278,6 +435,7 @@ class TerminalSession(
      * 从最后一条提示符里取路径即可，`~` 换回 HOME。取不到就回 HOME。
      */
     fun cwd(): String {
+        if (privMode) return cwdPath
         val osc = buffer.cwdPath
         if (osc.startsWith("/")) return osc
         val ansi = Regex("\u001b\\[[0-9;?]*[A-Za-z]")

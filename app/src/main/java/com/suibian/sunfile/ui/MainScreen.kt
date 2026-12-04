@@ -336,10 +336,14 @@ fun MainScreen(
     var installBusy by remember { mutableStateOf(false) }
     val installProgress = remember { kotlinx.coroutines.flow.MutableStateFlow(-1f) }
     var toolPicker by remember { mutableStateOf(false) }
+    // 音乐播放器是一个弹窗，不再占一个工具页
+    var musicOpen by remember { mutableStateOf(false) }
     var networkToolsOpen by remember { mutableStateOf(false) }
     var signingImport by remember { mutableStateOf<File?>(null) }
-    // 后量子加密的目标（多选时是整批）
+    // 文件加密的目标（多选时是整批）
     var pqSealTarget by remember { mutableStateOf<List<String>?>(null) }
+    // 打开加密文件时先要口令
+    var sealOpen by remember { mutableStateOf<File?>(null) }
     var externalPick by remember { mutableStateOf<File?>(null) }
 
     // 本地存储不再手输路径，直接跳系统目录选择器，拿 SAF 授权
@@ -359,7 +363,9 @@ fun MainScreen(
         }
     }
     // 从压缩包内打开文件时记住来源，关掉查看器/编辑器后回到原来的压缩包位置
-    var archiveReturn by remember { mutableStateOf<ArchiveReturn?>(null) }
+    // 查看器栈：从压缩包、打开方式里再点开一个文件时压栈，返回时逐层退回。
+    // 以前是「先清空 viewer 再打开」，中间必然闪一次空页面，还会和新页面重叠一帧。
+    var viewerStack by remember { mutableStateOf<List<Viewer>>(emptyList()) }
     var archivePrefix by remember { mutableStateOf("") }
 
     LaunchedEffect(Unit) {
@@ -446,38 +452,52 @@ fun MainScreen(
         return if (list.any { it.absolutePath == file.absolutePath }) list else listOf(file)
     }
 
-    /** 关闭当前查看器：有压缩包来源就先回到压缩包，否则退回文件列表 */
+    /**
+     * 关闭当前查看器：栈里还有上一层就退回去（压缩包 → 条目预览 → 上一层），
+     * 否则离开查看器页面回到文件列表。整个过程只有一次页面切换，不会空白。
+     */
     fun closeViewer() {
-        val back = archiveReturn
-        archiveReturn = null
+        val back = viewerStack.lastOrNull()
+        if (back != null) {
+            viewerStack = viewerStack.dropLast(1)
+            viewer = back
+            return
+        }
         viewer = null
         if (page == Page.ViewerPage) goBack()
-        // 从压缩包条目进来的：退出当前查看器后回到压缩包
-        if (back != null) viewer = Viewer.Archive(back.file, back.prefix)
     }
 
     // 查看器兜底：个别查看器内部没有返回处理，这里保证一定能退出来
     BackHandler(enabled = drawerState.isClosed && page == Page.ViewerPage) { closeViewer() }
+
+    /** 显示一个查看器；底下已经有查看器时先压栈，返回可逐层退回 */
+    fun showViewer(next: Viewer) {
+        val current = viewer
+        if (current != null && (page == Page.ViewerPage || page == Page.EditorPage)) {
+            viewerStack = viewerStack + current
+        }
+        viewer = next
+    }
 
     fun openWith(file: File, mode: OpenMode, origin: Offset = Offset.Zero) {
         val ext = FileKinds.extensionOf(file)
         // 矢量图与网页：用 WebView 渲染，比当文本打开更接近真实效果。
         // 只接管 HTML / SVG 两种模式，别的模式（比如对比、十六进制）仍走自己的路。
         if (mode == OpenMode.HTML || mode == OpenMode.SVG) {
-            viewer = Viewer.Web(file)
+            showViewer(Viewer.Web(file))
             return
         }
         when (mode) {
-            OpenMode.HTML, OpenMode.SVG -> viewer = Viewer.Web(file)
-            OpenMode.XML -> viewer = Viewer.Xml(file)
-            OpenMode.FONT -> viewer = Viewer.FontFile(file)
-            OpenMode.APKS -> viewer = Viewer.Apks(file)
-            OpenMode.CLASS -> viewer = Viewer.ClassFile(file)
-            OpenMode.SCRIPT -> viewer = Viewer.Script(file)
-            OpenMode.PLUGIN -> viewer = Viewer.PluginFile(file)
-            OpenMode.COMPARE -> viewer = Viewer.ComparePick(file)
+            OpenMode.HTML, OpenMode.SVG -> showViewer(Viewer.Web(file))
+            OpenMode.XML -> showViewer(Viewer.Xml(file))
+            OpenMode.FONT -> showViewer(Viewer.FontFile(file))
+            OpenMode.APKS -> showViewer(Viewer.Apks(file))
+            OpenMode.CLASS -> showViewer(Viewer.ClassFile(file))
+            OpenMode.SCRIPT -> showViewer(Viewer.Script(file))
+            OpenMode.PLUGIN -> showViewer(Viewer.PluginFile(file))
+            OpenMode.COMPARE -> showViewer(Viewer.ComparePick(file))
             // Jar 与普通压缩包同构：浏览条目、点开、解压都对
-            OpenMode.JAR -> viewer = Viewer.Archive(file)
+            OpenMode.JAR -> showViewer(Viewer.Archive(file))
             // 签名：APK 用内置密钥签名到同目录；keystore 走签名库导入
             OpenMode.SIGN -> {
                 val name = file.name.lowercase()
@@ -497,39 +517,44 @@ fun MainScreen(
                 editorOrigin = origin
                 editorTarget = file
             }
-            OpenMode.HEX -> viewer = Viewer.Hex(file)
-            OpenMode.IMAGE -> viewer = Viewer.Image(file, playlistOf(file, FileKind.IMAGE))
-            OpenMode.AUDIO -> viewer = Viewer.Audio(file, playlistOf(file, FileKind.AUDIO))
-            OpenMode.VIDEO -> viewer = Viewer.Video(file, playlistOf(file, FileKind.VIDEO))
-            OpenMode.DOCUMENT -> viewer = Viewer.Doc(file)
-            OpenMode.PDF -> viewer = Viewer.Pdf(file)
-            OpenMode.ARCHIVE -> viewer = Viewer.Archive(file)
-            OpenMode.AXML -> viewer = Viewer.Reverse(file, 1)
-            OpenMode.DEX -> viewer = Viewer.Reverse(file, 2)
-            OpenMode.INFO -> viewer = Viewer.Reverse(file, 0)
-            OpenMode.ARSC -> viewer = Viewer.Arsc(
+            OpenMode.HEX -> showViewer(Viewer.Hex(file))
+            OpenMode.IMAGE -> showViewer(Viewer.Image(file, playlistOf(file, FileKind.IMAGE)))
+            OpenMode.AUDIO -> showViewer(Viewer.Audio(file, playlistOf(file, FileKind.AUDIO)))
+            OpenMode.VIDEO -> showViewer(Viewer.Video(file, playlistOf(file, FileKind.VIDEO)))
+            OpenMode.DOCUMENT -> showViewer(Viewer.Doc(file))
+            OpenMode.PDF -> showViewer(Viewer.Pdf(file))
+            OpenMode.ARCHIVE -> showViewer(Viewer.Archive(file))
+            OpenMode.AXML -> showViewer(Viewer.Reverse(file, 1))
+            OpenMode.DEX -> showViewer(Viewer.Reverse(file, 2))
+            OpenMode.INFO -> showViewer(Viewer.Reverse(file, 0))
+            OpenMode.ARSC -> showViewer(Viewer.Arsc(
                 if (file.name.lowercase().endsWith(".apk")) ArscSource(file, "resources.arsc")
                 else ArscSource(file)
-            )
-            OpenMode.NINEPATCH -> viewer = Viewer.NinePatch(file)
-            OpenMode.AXML_EDIT -> viewer = Viewer.AxmlEdit(file)
-            OpenMode.SMALI -> viewer = Viewer.Smali(file)
+            ))
+            OpenMode.NINEPATCH -> showViewer(Viewer.NinePatch(file))
+            OpenMode.AXML_EDIT -> showViewer(Viewer.AxmlEdit(file))
+            OpenMode.SMALI -> showViewer(Viewer.Smali(file))
             // 「用其他应用打开」：先给出完整应用列表，而不是只交给系统那一个窄选择器
             OpenMode.EXTERNAL -> externalPick = file
         }
     }
 
     fun openFile(file: File, origin: Offset) {
+        // 加密容器：先要口令，解开后再按普通文件打开
+        if (com.suibian.sunfile.data.crypto.PqSeal.isSealed(file)) {
+            sealOpen = file
+            return
+        }
         val ext = FileKinds.extensionOf(file)
         if (file.name.lowercase().endsWith(".9.png")) {
-            viewer = Viewer.NinePatch(file)
+            showViewer(Viewer.NinePatch(file))
             return
         }
         // 网页 / Markdown 由设置决定：询问、直接预览、直接编辑
         if (ext in setOf("html", "htm", "xhtml", "md", "markdown")) {
             when (prefs.htmlMode) {
                 "PREVIEW" -> {
-                    viewer = Viewer.Web(file)
+                    showViewer(Viewer.Web(file))
                     return
                 }
                 "EDIT" -> {
@@ -551,9 +576,8 @@ fun MainScreen(
         }
     }
 
-    /** 从文件列表/搜索结果打开：先清掉压缩包来源，避免关掉查看器后莫名回到压缩包 */
+    /** 从文件列表/搜索结果打开 */
     fun openFromList(file: File, origin: Offset) {
-        archiveReturn = null
         openFile(file, origin)
     }
 
@@ -634,14 +658,17 @@ fun MainScreen(
                     onNetworkTools = { networkToolsOpen = true },
                     onSettings = { go(Page.Settings); scope.launch { drawerState.close() } },
                     onOpenTool = { tool ->
-                        if (tool == AppTool.EDITOR) {
-                            val tmp = File(context.cacheDir, "未命名-${System.currentTimeMillis() / 1000}.txt")
-                            runCatching { tmp.createNewFile() }
-                            editorOrigin = Offset.Zero
-                            editorTarget = tmp
-                            go(Page.Files)
-                        } else {
-                            go(toolPage(tool))
+                        when {
+                            // 音乐播放器是弹窗，不占页面栈
+                            tool == AppTool.MUSIC -> musicOpen = true
+                            tool == AppTool.EDITOR -> {
+                                val tmp = File(context.cacheDir, "未命名-${System.currentTimeMillis() / 1000}.txt")
+                                runCatching { tmp.createNewFile() }
+                                editorOrigin = Offset.Zero
+                                editorTarget = tmp
+                                go(Page.Files)
+                            }
+                            else -> go(toolPage(tool))
                         }
                         scope.launch { drawerState.close() }
                     },
@@ -778,7 +805,7 @@ fun MainScreen(
                             if (targets.size != 2) {
                                 Toast.makeText(context, "请选中两个文件", Toast.LENGTH_SHORT).show()
                             } else {
-                                viewer = Viewer.Compare(targets[0], targets[1])
+                                showViewer(Viewer.Compare(targets[0], targets[1]))
                             }
                         }
                     )
@@ -802,14 +829,14 @@ fun MainScreen(
                     editorVm.reset()
                     editorTarget = null
                     if (page == Page.EditorPage) goBack()
-                    viewer = Viewer.Hex(f)
+                    showViewer(Viewer.Hex(f))
                 },
                 // 历史版本 → 对比分析器（以当前文件为主窗口）
                 onCompareRevision = { revision, current ->
                     editorVm.reset()
                     editorTarget = null
                     if (page == Page.EditorPage) goBack()
-                    viewer = Viewer.Compare(revision, current)
+                    showViewer(Viewer.Compare(revision, current))
                 },
                 onClose = {
                     val pending = zipEdit
@@ -832,11 +859,9 @@ fun MainScreen(
                         }
                     }
                     vm.refreshAll()
-                    val back = archiveReturn
-                    archiveReturn = null
-                    // 先离开编辑器页面，再决定要不要回到压缩包
+                    // 只弹出编辑器页面：底下的压缩包/预览还在查看器栈里，
+                    // 返回后原地恢复，不会出现「先空白再重建」的闪动。
                     if (page == Page.EditorPage) goBack()
-                    if (back != null) viewer = Viewer.Archive(back.file, back.prefix)
                 }
             )
         }
@@ -857,7 +882,7 @@ fun MainScreen(
             is Viewer.Reverse -> ReverseOverlay(
                 file = v.file,
                 startTab = v.tab,
-                onEditResources = { source -> viewer = Viewer.Arsc(source) },
+                onEditResources = { source -> showViewer(Viewer.Arsc(source)) },
                 onClose = { closeViewer() }
             )
             is Viewer.Arsc -> ArscOverlay(v.source) { closeViewer() }
@@ -873,7 +898,7 @@ fun MainScreen(
                 file = v.file,
                 onClose = { closeViewer() },
                 onEdit = {
-                    viewer = null
+                    // 保留预览层：改完源码返回时直接回到预览，而不是先掉回文件列表
                     editorOrigin = Offset.Zero
                     editorTarget = v.file
                 }
@@ -882,18 +907,17 @@ fun MainScreen(
                 file = v.file,
                 onClose = { closeViewer() },
                 onEditText = { f ->
-                    viewer = null
                     editorOrigin = Offset.Zero
                     editorTarget = f
                 },
                 // 二进制 XML 交给清单编辑器，不能当文本打开
-                onEditBinary = { f -> viewer = Viewer.AxmlEdit(f) }
+                onEditBinary = { f -> showViewer(Viewer.AxmlEdit(f)) }
             )
             is Viewer.FontFile -> FontScreen(v.file) { closeViewer() }
             is Viewer.Apks -> ApksScreen(
                 file = v.file,
                 onClose = { closeViewer() },
-                onOpenZip = { f -> viewer = Viewer.Archive(f) }
+                onOpenZip = { f -> showViewer(Viewer.Archive(f)) }
             )
             is Viewer.ClassFile -> ClassScreen(v.file) { closeViewer() }
             is Viewer.Script -> ScriptScreen(v.file) { closeViewer() }
@@ -901,7 +925,7 @@ fun MainScreen(
             is Viewer.ComparePick -> ComparePickerScreen(
                 source = v.source,
                 onClose = { closeViewer() },
-                onPick = { other -> viewer = Viewer.Compare(v.source, other) }
+                onPick = { other -> showViewer(Viewer.Compare(v.source, other)) }
             )
             is Viewer.Image -> ImageViewerOverlay(v.file, v.playlist) { closeViewer() }
             is Viewer.Audio -> AudioSheetOverlay(v.file, v.playlist) { closeViewer() }
@@ -911,7 +935,7 @@ fun MainScreen(
                 file = v.file,
                 onClose = { closeViewer() },
                 onOpenExternal = { f ->
-                    viewer = null
+                    closeViewer()
                     if (!openExternally(context, f)) openWithTarget = f
                 }
             )
@@ -924,13 +948,13 @@ fun MainScreen(
                 onClose = { closeViewer() },
                 onExtractAll = { pw ->
                     val dest = panes[active].currentDir
-                    archiveReturn = null
+                    viewerStack = emptyList()
                     viewer = null
+                    if (page == Page.ViewerPage) goBack()
                     vm.extractArchive(v.file, dest, pw)
                 },
                 onOpenEntry = { temp, entryName ->
-                    archiveReturn = ArchiveReturn(v.file, archivePrefix)
-                    viewer = null
+                    // 不清空 viewer：压缩包仍留在栈底，返回时直接回到原目录位置
                     // 与从文件列表打开走同一套判定：旧的「用其他应用打开」记忆对文档/压缩包一律作废，
                     // 没有默认方式时弹「打开方式」，而不是一律当文本预览。
                     val ext = FileKinds.extensionOf(temp)
@@ -1224,7 +1248,7 @@ fun MainScreen(
                 add(EntryAction(Icons.Outlined.Archive, if (multi) "压缩为 ZIP（${paths.size} 项）" else "压缩为 ZIP") {
                     dialog = DialogKind.Compress(paths)
                 })
-                add(EntryAction(Icons.Outlined.Lock, "后量子加密…") {
+                add(EntryAction(Icons.Outlined.Lock, if (multi) "加密这 ${paths.size} 项…" else "文件加密…") {
                     pqSealTarget = paths
                 })
                 if (!multi && !entry.isDir && FileKinds.isZipReadable(target)) {
@@ -1241,13 +1265,13 @@ fun MainScreen(
                         }
                     })
                     add(EntryAction(Icons.Outlined.Info, "安装包信息") {
-                        viewer = Viewer.Reverse(target, 0)
+                        showViewer(Viewer.Reverse(target, 0))
                     })
                     add(EntryAction(Icons.Outlined.Description, "反编译 AndroidManifest") {
-                        viewer = Viewer.Reverse(target, 1)
+                        showViewer(Viewer.Reverse(target, 1))
                     })
                     add(EntryAction(Icons.Outlined.Terminal, "Dex 结构浏览") {
-                        viewer = Viewer.Reverse(target, 2)
+                        showViewer(Viewer.Reverse(target, 2))
                     })
                 }
                 if (!multi && !entry.isDir) {
@@ -1633,20 +1657,31 @@ fun MainScreen(
     }
 
     pqSealTarget?.let { targets ->
-        PqSealDialog(
+        EncryptDialog(
             count = targets.size,
             onDismiss = { pqSealTarget = null },
-            onConfirm = { pw ->
+            onConfirm = { pw, alg ->
                 pqSealTarget = null
                 val stem = targets.singleOrNull()?.let { File(it).name.substringBeforeLast('.') } ?: "archive"
-                vm.sealPq(targets, stem, pw)
+                vm.sealPq(targets, stem, pw, alg)
+            }
+        )
+    }
+
+    sealOpen?.let { sealed ->
+        SealOpenDialog(
+            file = sealed,
+            onDismiss = { sealOpen = null },
+            onOpen = { plain ->
+                sealOpen = null
+                openFromList(plain, Offset.Zero)
             }
         )
     }
 
     // 插件执行结果
     pluginOutput?.let { text ->
-        androidx.compose.material3.AlertDialog(
+        com.suibian.sunfile.ui.components.SunAlertDialog(
             onDismissRequest = { pluginOutput = null },
             containerColor = SunColors.Surface4,
             shape = SunShapes.Dialog,
@@ -1711,6 +1746,11 @@ fun MainScreen(
         }
     }
 
+    // 音乐播放器：居中弹窗，关掉后音乐继续
+    if (musicOpen) {
+        MusicDialog(onDismiss = { musicOpen = false })
+    }
+
     // 侧边栏工具管理
     if (toolPicker) {
         ToolPickerDialog(
@@ -1764,7 +1804,7 @@ fun MainScreen(
             prefs.installViaDhizuku,
             prefs.installPriority
         ) { com.suibian.sunfile.data.ApkInstaller.plan(prefs, context) }
-        androidx.compose.material3.AlertDialog(
+        com.suibian.sunfile.ui.components.SunAlertDialog(
             onDismissRequest = { installTarget = null },
             containerColor = SunColors.Surface4,
             shape = SunShapes.Dialog,
@@ -1844,7 +1884,7 @@ fun MainScreen(
     }
 
     if (installBusy) {
-        androidx.compose.material3.AlertDialog(
+        com.suibian.sunfile.ui.components.SunAlertDialog(
             onDismissRequest = {},
             containerColor = SunColors.Surface4,
             shape = SunShapes.Dialog,
@@ -1938,9 +1978,6 @@ private fun toolPage(tool: AppTool): Page = when (tool) {
 }
 
 private data class ZipEdit(val zip: File, val entry: String, val temp: File, val hash: String)
-
-/** 压缩包内的当前位置：文件 + 目录前缀 */
-private data class ArchiveReturn(val file: File, val prefix: String)
 
 private fun hashOf(file: File): String {
     val md = java.security.MessageDigest.getInstance("MD5")
@@ -2091,20 +2128,20 @@ private fun FilesPage(
 
         if (!hasAccess) GrantBanner(onRequestAccess)
 
-        // 双栏主体：满宽平铺、四角直角，上下与工具栏、底栏严丝合缝地连成一块。
-        // 层次只靠工具栏压在面板上沿的两道投影表达，不靠圆角与留缝 —— 放大屏占比，
-        // 也让左右两屏的文件行一直顶到屏幕边缘。
+        /*
+         * 双栏主体：两栏之间没有缝，也没有外边距。
+         *
+         * 上一版为了「两块玻璃」给 Row 加了 8dp 内边距和 8dp 间隔，结果两栏
+         * 与顶栏、底栏之间露出四条背景缝，看起来像浮在页面上的两张卡片。
+         * 现在两栏直接拼成一块，中间只留 1dp 发丝线；上下与工具栏、底栏
+         * 严丝合缝，滚动的文件行可以一直顶到屏幕边缘。
+         */
         Box(
             Modifier
                 .weight(1f)
                 .fillMaxWidth()
         ) {
-            Row(
-                Modifier
-                    .fillMaxSize()
-                    .padding(horizontal = 8.dp, vertical = 6.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
+            Row(Modifier.fillMaxSize()) {
                 PaneView(
                     index = 0,
                     pane = panes[0],
@@ -2119,6 +2156,13 @@ private fun FilesPage(
                     onDragSelect = { a, b, off -> onDragSelect(0, a, b, off) },
                     onUp = { onUp(0) },
                     onRefresh = { onRefresh(0) }
+                )
+                // 1dp 分隔线：不占视觉宽度，也不切断两栏的连续性
+                Box(
+                    Modifier
+                        .fillMaxHeight()
+                        .width(1.dp)
+                        .background(SunColors.PaneDivider)
                 )
                 PaneView(
                     index = 1,
@@ -2136,26 +2180,16 @@ private fun FilesPage(
                     onRefresh = { onRefresh(1) }
                 )
             }
-            // 栏投在面板上的阴影：画在面板内部最上/最下，内容滚动时会从阴影下穿过
+            // 两栏与上下栏已经连成一块，再压一道投影反而会显出一条「假缝」，
+            // 这里只保留极淡的顶部渐变，让内容滚动时有一点层次。
             Box(
                 Modifier
                     .align(Alignment.TopCenter)
                     .fillMaxWidth()
-                    .height(12.dp)
+                    .height(6.dp)
                     .background(
                         Brush.verticalGradient(
-                            listOf(SunColors.BarShadow, Color.Transparent)
-                        )
-                    )
-            )
-            Box(
-                Modifier
-                    .align(Alignment.BottomCenter)
-                    .fillMaxWidth()
-                    .height(12.dp)
-                    .background(
-                        Brush.verticalGradient(
-                            listOf(Color.Transparent, SunColors.BarShadow)
+                            listOf(SunColors.BarShadow.copy(alpha = 0.18f), Color.Transparent)
                         )
                     )
             )
@@ -2494,23 +2528,23 @@ private fun PaneView(
      */
     val colors = SunColors
     val dark = colors.dark
-    val glass = remember(colors) {
+    // 两栏都是同一层玻璃，聚焦栏只比另一栏亮 4–6 个百分点：
+    // 眼睛能分出「现在在哪一栏」，又不会像两个不同层级的窗口。
+    val glass = remember(colors, active) {
         colors.Surface1.copy(
             alpha = when {
-                colors.wallpaper && dark -> 0.38f
-                colors.wallpaper -> 0.52f
-                dark -> 0.55f
-                else -> 0.72f
+                colors.wallpaper && dark -> if (active) 0.44f else 0.36f
+                colors.wallpaper -> if (active) 0.56f else 0.46f
+                dark -> if (active) 0.56f else 0.46f
+                else -> if (active) 0.74f else 0.62f
             }
         )
     }
     val withWallpaper = colors.wallpaper
-    val strokeColor = if (active) colors.Accent.copy(alpha = 0.35f)
-    else colors.Hairline.copy(alpha = 0.5f)
     val hairline = colors.Hairline
     val topSheen = remember(colors) {
         Brush.verticalGradient(
-            0f to Color.White.copy(alpha = if (dark) 0.05f else 0.16f),
+            0f to Color.White.copy(alpha = if (dark) 0.04f else 0.14f),
             0.5f to Color.Transparent
         )
     }
@@ -2530,30 +2564,21 @@ private fun PaneView(
     Column(
         modifier
             .fillMaxHeight()
-            .clip(SunShapes.Large)
             .background(glass)
             .then(if (withWallpaper) Modifier.background(topSheen) else Modifier)
             .drawBehind {
-                // 顶部焦点条：固定 2dp 高，按动画值从中间往两边展开
+                // 顶部焦点条：2dp 高，按动画值从中间往两边展开。
+                // 这是两栏唯一的「聚焦」标记 —— 不再是描边、也不再换整块底色。
                 if (focusBar > 0.01f) {
-                    val w = size.width * 0.34f * focusBar
+                    val w = size.width * 0.42f * focusBar
                     val cx = size.width / 2f
                     drawRoundRect(
-                        color = accent.copy(alpha = 0.85f * focusBar),
+                        color = accent.copy(alpha = 0.9f * focusBar),
                         topLeft = Offset(cx - w / 2f, 0f),
                         size = Size(w, 2.dp.toPx()),
                         cornerRadius = CornerRadius(1.dp.toPx())
                     )
                 }
-                // 描边：聚焦栏用强调色，另一栏用发丝线，仅此区别
-                val stroke = 1.dp.toPx()
-                drawRoundRect(
-                    color = strokeColor,
-                    topLeft = Offset(stroke / 2f, stroke / 2f),
-                    size = Size(size.width - stroke, size.height - stroke),
-                    cornerRadius = CornerRadius(12.dp.toPx()),
-                    style = androidx.compose.ui.graphics.drawscope.Stroke(stroke)
-                )
             }
             // 手指进入或按下即聚焦该栏，不消费事件，子项点击照常
             .pointerInput(index) {
@@ -2924,6 +2949,7 @@ private fun FileRow(
             file = entry.file,
             isDir = entry.isDir,
             size = skin.rowIcon,
+            locked = entry.encrypted,
             modifier = Modifier.alpha((if (entry.canRead) 1f else 0.45f) * alpha)
         )
         Spacer(Modifier.width(11.dp))

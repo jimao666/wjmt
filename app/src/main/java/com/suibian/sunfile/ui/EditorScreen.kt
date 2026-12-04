@@ -60,7 +60,7 @@ import androidx.compose.material.icons.filled.Undo
 import androidx.compose.material.icons.filled.WrapText
 import androidx.compose.material.icons.outlined.Visibility
 import android.widget.Toast
-import androidx.compose.material3.AlertDialog
+import com.suibian.sunfile.ui.components.SunAlertDialog as AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -360,7 +360,7 @@ fun EditorOverlay(
         value = value.copy(selection = TextRange(start, (start + findQuery.length).coerceAtMost(value.text.length)))
     }
 
-    fun refreshSuggestions(tv: TextFieldValue) {
+    fun refreshSuggestions(tv: TextFieldValue, manual: Boolean = false) {
         if (!prefs.editorCompletion || !tv.selection.collapsed) {
             completion = null
             return
@@ -369,8 +369,9 @@ fun EditorOverlay(
         // 失败时清一次索引缓存再重试 —— 缓存里若留下半成品，之后每次都会是空。
         fun once() = runCatching {
             CompletionEngine.suggest(
-                state.lang, tv.text, tv.selection.start, 6,
-                baseDir = (state.file ?: file).parentFile
+                state.lang, tv.text, tv.selection.start, 12,
+                baseDir = (state.file ?: file).parentFile,
+                manual = manual
             )
         }
         val next = once().getOrNull() ?: run {
@@ -408,6 +409,26 @@ fun EditorOverlay(
         value = TextFieldValue(newText, TextRange(caret))
         completion = null
         vm.updateText(newText)
+    }
+
+    // 大文本关闭高亮与补全：整篇着色是 O(n)，在 10 万字以上会把主线程拖死
+    val heavy = value.text.length > 60_000 || state.totalBytes > 2L * 1024 * 1024
+
+    /*
+     * 补全的第二条触发线。
+     *
+     * 自动触发原来只挂在 onValueChange 上：部分输入法（尤其带组词的面板）
+     * 在一次提交里会把文本与光标一起改掉，回调顺序不稳定，偶尔就不弹候选。
+     * 这里在文本稳定 140ms 后再看一次，仍没有候选就补算一次 —— 幂等，不会闪。
+     */
+    LaunchedEffect(value.text, value.selection, prefs.editorCompletion, heavy) {
+        if (!prefs.editorCompletion || heavy || !value.selection.collapsed) return@LaunchedEffect
+        val caret = value.selection.start
+        if (caret <= 0) return@LaunchedEffect
+        val prev = value.text.getOrNull(caret - 1) ?: return@LaunchedEffect
+        if (!(prev.isLetterOrDigit() || prev == '_' || prev == '.' || prev == '@')) return@LaunchedEffect
+        delay(140)
+        if (completion == null) refreshSuggestions(value)
     }
 
     /** 补全落字：布局/选区任何异常都吞掉，编辑器保持可编辑 */
@@ -512,9 +533,6 @@ fun EditorOverlay(
         if (plugin != null) Syntax.pluginTransformation(plugin, codeColors)
         else Syntax.CodeHighlightTransformation(state.lang, codeColors)
     }
-    // 大文本关闭高亮与补全：整篇着色是 O(n)，在 10 万字以上会把主线程拖死
-    val heavy = value.text.length > 60_000 || state.totalBytes > 2L * 1024 * 1024
-
     CircularReveal(origin = origin, visible = visible, modifier = Modifier.fillMaxSize()) {
         Column(
             Modifier
@@ -903,7 +921,7 @@ fun EditorOverlay(
                             .size(28.dp)
                             .clip(CircleShape)
                             .background(SunColors.AccentSoft)
-                            .clickable { refreshSuggestions(value) },
+                            .clickable { refreshSuggestions(value, manual = true) },
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
@@ -1151,7 +1169,7 @@ fun EditorOverlay(
     if (pluginInfo) {
         val dir = remember { com.suibian.sunfile.ui.editor.SyntaxPlugins.userDir(context).absolutePath }
         val installed = remember { com.suibian.sunfile.ui.editor.SyntaxPlugins.all() }
-        androidx.compose.material3.AlertDialog(
+        com.suibian.sunfile.ui.components.SunAlertDialog(
             onDismissRequest = { pluginInfo = false },
             containerColor = SunColors.Surface4,
             shape = SunShapes.Dialog,

@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -195,7 +196,7 @@ fun AppsPage(onBack: () -> Unit) {
     }
 
     detail?.let { app ->
-        androidx.compose.material3.AlertDialog(
+        com.suibian.sunfile.ui.components.SunAlertDialog(
             onDismissRequest = { detail = null },
             containerColor = SunColors.Surface4,
             shape = SunShapes.Dialog,
@@ -647,4 +648,144 @@ private fun scanAudio(): List<File> {
     }
     roots.forEach { walk(it, 0) }
     return out.sortedBy { it.name.lowercase() }
+}
+
+/**
+ * 音乐播放器（2.7.0 起改为居中弹窗）。
+ *
+ * 播放是全局的（[AudioEngine] 持有 MediaPlayer），用户不需要为此离开当前目录：
+ * 弹窗里选一首，关掉弹窗音乐继续放；再打开时还停在同一首。
+ */
+@Composable
+fun MusicDialog(onDismiss: () -> Unit) {
+    var query by remember { mutableStateOf("") }
+    val tracks by produceState(initialValue = emptyList<File>()) {
+        value = withContext(Dispatchers.IO) { scanAudio() }
+    }
+    val currentFile by AudioEngine.current
+    val isPlaying by AudioEngine.playing
+    LaunchedEffect(isPlaying) {
+        while (isPlaying) {
+            AudioEngine.refreshPosition()
+            delay(400)
+        }
+    }
+    val shown = remember(tracks, query) {
+        if (query.isBlank()) tracks
+        else tracks.filter {
+            it.name.contains(query, true) || it.parentFile?.name?.contains(query, true) == true
+        }
+    }
+
+    com.suibian.sunfile.ui.components.SunDialog(onDismiss = onDismiss) {
+        com.suibian.sunfile.ui.components.SunDialogHeader(
+            title = "音乐播放器",
+            subtitle = "${tracks.size} 首本地音频",
+            onClose = onDismiss
+        )
+        Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
+            SunField(query, { query = it }, "搜索曲名或文件夹")
+        }
+        Spacer(Modifier.height(8.dp))
+        if (tracks.isEmpty()) {
+            Column(
+                Modifier.fillMaxWidth().padding(vertical = 28.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Text("没有找到音频", color = SunColors.TextPrimary, fontSize = 13.sp)
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    "把音乐放到 /storage/emulated/0/Music 再回来",
+                    color = SunColors.TextTertiary,
+                    fontSize = 10.5.sp
+                )
+            }
+        } else {
+            LazyColumn(Modifier.fillMaxWidth().heightIn(max = 280.dp)) {
+                items(shown, key = { it.absolutePath }) { f ->
+                    val active = currentFile?.absolutePath == f.absolutePath
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .clip(SunShapes.Small)
+                            .background(if (active) SunColors.AccentSoft else Color.Transparent)
+                            .clickable { AudioEngine.play(f, shown) }
+                            .padding(horizontal = 10.dp, vertical = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            if (active && isPlaying) Icons.Outlined.Pause else Icons.Outlined.PlayArrow,
+                            null,
+                            tint = if (active) SunColors.Accent else SunColors.TextSecondary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(Modifier.width(10.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                f.nameWithoutExtension,
+                                color = if (active) SunColors.Accent else SunColors.TextPrimary,
+                                fontSize = 12.5.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                f.parentFile?.name ?: "",
+                                color = SunColors.TextTertiary,
+                                fontSize = 9.sp,
+                                maxLines = 1
+                            )
+                        }
+                        Text(Fmt.size(f.length()), color = SunColors.TextTertiary, style = NumberStyle)
+                    }
+                }
+            }
+        }
+        currentFile?.let { f ->
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 8.dp)
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        f.nameWithoutExtension,
+                        color = SunColors.TextPrimary,
+                        fontSize = 11.5.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Text(
+                        "播放/暂停",
+                        color = SunColors.Accent,
+                        fontSize = 11.sp,
+                        modifier = Modifier
+                            .clip(SunShapes.Small)
+                            .clickable { AudioEngine.toggle() }
+                            .padding(horizontal = 8.dp, vertical = 4.dp)
+                    )
+                    Text(
+                        "停止",
+                        color = SunColors.TextSecondary,
+                        fontSize = 11.sp,
+                        modifier = Modifier
+                            .clip(SunShapes.Small)
+                            .clickable { AudioEngine.stop() }
+                            .padding(horizontal = 8.dp, vertical = 4.dp)
+                    )
+                }
+                Spacer(Modifier.height(6.dp))
+                LinearProgressIndicator(
+                    progress = {
+                        val d = AudioEngine.duration.value
+                        if (d > 0) AudioEngine.position.value.toFloat() / d else 0f
+                    },
+                    modifier = Modifier.fillMaxWidth().height(2.dp),
+                    color = SunColors.Accent,
+                    trackColor = SunColors.Surface3
+                )
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+    }
 }

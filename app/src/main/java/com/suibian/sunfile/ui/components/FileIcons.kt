@@ -19,6 +19,7 @@ import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.InsertDriveFile
+import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Movie
 import androidx.compose.material.icons.outlined.PictureAsPdf
 import androidx.compose.material3.Icon
@@ -150,19 +151,42 @@ fun FileTypeBadge(
     file: File,
     isDir: Boolean = file.isDirectory,
     size: Dp = 20.dp,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    locked: Boolean = false
 ) {
     if (isDir) {
         MaterialFileIcon(file.name, isDir = true, size = size, modifier = modifier)
         return
     }
-    val kind = FileKinds.kindOfName(file.name)
-    // 图片与视频仍优先给首帧，缩略图拿不到时回落到主题图标
-    if (kind == FileKind.IMAGE || kind == FileKind.VIDEO || kind == FileKind.AUDIO) {
-        ThumbBadge(file, kind, size, modifier)
+    if (!locked) {
+        val kind = FileKinds.kindOfName(file.name)
+        // 图片与视频仍优先给首帧，缩略图拿不到时回落到主题图标
+        if (kind == FileKind.IMAGE || kind == FileKind.VIDEO || kind == FileKind.AUDIO) {
+            ThumbBadge(file, kind, size, modifier)
+            return
+        }
+        MaterialFileIcon(file.name, isDir = false, size = size, modifier = modifier)
         return
     }
-    MaterialFileIcon(file.name, isDir = false, size = size, modifier = modifier)
+    // 加密文件：图标右下角压一枚小锁，一眼能看出「这个要口令」
+    Box(modifier.size(size)) {
+        MaterialFileIcon(file.name, isDir = false, size = size)
+        Box(
+            Modifier
+                .align(Alignment.BottomEnd)
+                .size(size * 0.52f)
+                .clip(RoundedCornerShape(size * 0.16f))
+                .background(SunColors.Surface4.copy(alpha = 0.92f)),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                Icons.Outlined.Lock,
+                "已加密",
+                tint = SunColors.Warning,
+                modifier = Modifier.size(size * 0.38f)
+            )
+        }
+    }
 }
 
 @Composable

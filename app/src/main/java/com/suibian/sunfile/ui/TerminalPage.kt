@@ -3,6 +3,7 @@ package com.suibian.sunfile.ui
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.widget.Toast
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -38,6 +39,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
@@ -91,6 +93,7 @@ import com.suibian.sunfile.data.term.TerminalSession
 import com.suibian.sunfile.ui.theme.Mt
 import com.suibian.sunfile.ui.theme.SunColors
 import com.suibian.sunfile.ui.theme.SunShapes
+import kotlinx.coroutines.launch
 
 /**
  * 终端会话的宿主。
@@ -145,7 +148,8 @@ fun TerminalPage(
     onOpenPath: (String) -> Unit = {}
 ) {
     val context = LocalContext.current
-    // 自定义 su 命令与引擎只影响「提示语」，终端本身永远走本地 sh
+    val scope = rememberCoroutineScope()
+    // 有 Root / Shizuku 时终端会以 shell 身份运行（行模式），否则退回应用自己的 uid
     val engine = Shell.engine
 
     // 终端永远是深底，顶栏也跟着深色走：浅色顶栏压在黑画布上会显得「串页」
@@ -319,8 +323,27 @@ fun TerminalPage(
                         MenuAction("字号 −") { showMenu = false; fontSize = (fontSize - 1).coerceAtLeast(8) }
                         MenuAction("重新连接") {
                             showMenu = false
-                            if (session != null && !session.running) {
-                                session.start(); tick++
+                            session?.restart(); tick++
+                        }
+                        MenuAction(
+                            if (Shell.privileged) "以特权身份重开（当前已授权）" else "提权并读取根目录"
+                        ) {
+                            showMenu = false
+                            scope.launch {
+                                if (!Shell.privileged) {
+                                    val ok = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                        Shell.requestAuto() != com.suibian.sunfile.data.ShellEngine.NATIVE
+                                    }
+                                    if (!ok) {
+                                        Toast.makeText(
+                                            context,
+                                            "未获得 Root / Shizuku，仍以应用身份运行",
+                                            Toast.LENGTH_SHORT
+                                        ).show()
+                                    }
+                                }
+                                session?.restart()
+                                tick++
                             }
                         }
                         MenuAction("在文件管理中打开当前目录") {
@@ -394,6 +417,44 @@ fun TerminalPage(
                     .clickable { TermSessions.add(context); tick++ }
                     .padding(horizontal = 9.dp, vertical = 3.dp)
             )
+        }
+
+        // 未提权时给一条常驻提示：终端仍是应用身份，/data 等目录读不到。
+        // 点「提权」授权 Shizuku / Root 后，会话会以特权身份重开。
+        if (!Shell.privileged) {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .background(Color(0xFF15171C))
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    "应用身份 · /data 等目录受限",
+                    color = Color(0xFF9AA3B2),
+                    fontSize = 9.5.sp,
+                    fontFamily = FontFamily.Monospace,
+                    modifier = Modifier.weight(1f)
+                )
+                Text(
+                    "提权",
+                    color = chromeAccent,
+                    fontSize = 10.sp,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(5.dp))
+                        .background(Color(0xFF232830))
+                        .clickable {
+                            scope.launch {
+                                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                    Shell.requestAuto()
+                                }
+                                session?.restart()
+                                tick++
+                            }
+                        }
+                        .padding(horizontal = 9.dp, vertical = 4.dp)
+                )
+            }
         }
 
         // ---------------- 终端画面 ----------------
@@ -618,7 +679,7 @@ fun TerminalPage(
 
     // 会话切换菜单
     if (showSessions) {
-        androidx.compose.material3.AlertDialog(
+        com.suibian.sunfile.ui.components.SunAlertDialog(
             onDismissRequest = { showSessions = false },
             containerColor = SunColors.Surface4,
             shape = SunShapes.Dialog,

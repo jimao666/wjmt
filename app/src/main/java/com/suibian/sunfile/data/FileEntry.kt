@@ -16,7 +16,9 @@ data class FileEntry(
     val canWrite: Boolean,
     val childCount: Int = 0,
     /** 权限串（如 rw-r--r--），仅在通过 shell 枚举时可用 */
-    val mode: String? = null
+    val mode: String? = null,
+    /** 是否为本应用产出的加密容器（列表里显示锁标） */
+    val encrypted: Boolean = false
 ) {
     val path: String get() = file.absolutePath
 }

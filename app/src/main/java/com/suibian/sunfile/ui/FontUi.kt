@@ -23,7 +23,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
-import androidx.compose.material3.AlertDialog
+import com.suibian.sunfile.ui.components.SunAlertDialog as AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
@@ -316,9 +316,11 @@ fun FontPickerDialog(
         text = {
             Column(Modifier.heightIn(max = 430.dp).verticalScroll(rememberScrollState())) {
                 Fonts.builtin()?.let { b ->
+                    // 设置里的字体列表只留名字：括号里的说明与下方小字都去掉，
+                    // 一屏能多看两条，也不会出现「（内置）」和小字互相挤的情况。
                     FontRow(
-                        title = "${b.label}（内置）",
-                        subtitle = "随应用提供，不占用存储，不可删除",
+                        title = b.label,
+                        subtitle = "",
                         active = currentMode == "BUILTIN",
                         onPick = {
                             onApply { it.copy(fontMode = "BUILTIN", fontPath = "", fontName = b.label) }
@@ -416,7 +418,9 @@ private fun FontRow(
                 fontSize = 13.sp,
                 maxLines = 1
             )
-            Text(subtitle, color = SunColors.TextTertiary, fontSize = 9.5.sp, maxLines = 1)
+            if (subtitle.isNotEmpty()) {
+                Text(subtitle, color = SunColors.TextTertiary, fontSize = 9.5.sp, maxLines = 1)
+            }
         }
         if (onDelete != null) {
             Icon(

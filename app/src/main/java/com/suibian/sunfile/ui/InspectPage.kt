@@ -25,7 +25,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material3.AlertDialog
+import com.suibian.sunfile.ui.components.SunAlertDialog as AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
@@ -120,7 +120,7 @@ fun InspectPage(onBack: () -> Unit) {
         }
     }
 
-    Column(Modifier.fillMaxSize().pageBackground().statusBarsPadding().navigationBarsPadding()) {
+    Column(Modifier.fillMaxSize().pageBackground().navigationBarsPadding()) {
         Row(
             Modifier.fillMaxWidth().topBarBackground().statusBarsPadding().height(Mt.BarHeight).padding(horizontal = 4.dp),
             verticalAlignment = Alignment.CenterVertically

@@ -287,6 +287,13 @@ object Syntax {
             ext == "gradle" || ext == "groovy" -> Lang.GRADLE
             ext == "lua" -> Lang.LUA
             ext == "dart" -> Lang.DART
+            // 2.7.0：补齐常见工程/脚本后缀，让补全与高亮覆盖更多文件
+            ext == "asm" || ext == "s" || ext == "inc" -> Lang.C
+            ext == "proto" || ext == "thrift" || ext == "m" || ext == "mm" -> Lang.CPP
+            ext == "r" || ext == "pl" || ext == "pm" || ext == "tcl" -> Lang.PYTHON
+            ext == "awk" || ext == "sed" || ext == "bashrc" || ext == "zshrc" -> Lang.SHELL
+            ext == "ktm" || ext == "ktm2" -> Lang.KOTLIN
+            ext == "lock" || ext == "sum" || ext == "gitignore" || ext == "editorconfig" -> Lang.PLAIN
             else -> Lang.PLAIN
         }
     }

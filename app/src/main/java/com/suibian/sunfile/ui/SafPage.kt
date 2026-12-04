@@ -134,7 +134,7 @@ fun SafPage(
         }
     }
 
-    Column(Modifier.fillMaxSize().pageBackground().statusBarsPadding().navigationBarsPadding()) {
+    Column(Modifier.fillMaxSize().pageBackground().navigationBarsPadding()) {
         Row(
             Modifier.fillMaxWidth().topBarBackground().statusBarsPadding().height(Mt.BarHeight).padding(horizontal = 4.dp),
             verticalAlignment = Alignment.CenterVertically

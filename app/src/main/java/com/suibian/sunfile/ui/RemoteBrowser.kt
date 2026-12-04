@@ -33,7 +33,7 @@ import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Upload
-import androidx.compose.material3.AlertDialog
+import com.suibian.sunfile.ui.components.SunAlertDialog as AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -263,12 +263,12 @@ fun RemoteBrowserPage(
         Modifier
             .fillMaxSize()
             .pageBackground()
-            .statusBarsPadding()
     ) {
         Row(
             Modifier
                 .fillMaxWidth()
                 .topBarBackground()
+                .statusBarsPadding()
                 .height(Mt.BarHeight)
                 .padding(horizontal = 4.dp),
             verticalAlignment = Alignment.CenterVertically

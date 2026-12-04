@@ -434,6 +434,12 @@ object CompletionEngine {
             SnippetDef("flex", "display: flex;\nalign-items: center;\njustify-content: \${1:center};", "Flex", "弹性布局三件套"),
             SnippetDef("grid", "display: grid;\ngrid-template-columns: repeat(\${1:2}, 1fr);\ngap: \${2:8px};", "Grid", "网格布局")
         ),
+        Lang.PLAIN to listOf(
+            SnippetDef("todo", "- [ ] \${1:待办}", "待办项", "插入一条 Markdown 待办"),
+            SnippetDef("date", "\${1:2026-01-01}", "日期", "插入一个日期占位"),
+            SnippetDef("table", "| \${1:列 1} | \${2:列 2} |\n| --- | --- |\n| \${3:值} | \${4:值} |", "表格", "插入三行 Markdown 表格"),
+            SnippetDef("code", "```\${1:lang}\n\${2:代码}\n```", "代码块", "插入围栏代码块")
+        ),
         Lang.SQL to listOf(
             SnippetDef("select", "SELECT \${1:*}\nFROM \${2:table}\nWHERE \${3:condition};", "查询", "基础查询"),
             SnippetDef("insert", "INSERT INTO \${1:table} (\${2:columns})\nVALUES (\${3:values});", "插入", "插入一行"),
@@ -450,7 +456,9 @@ object CompletionEngine {
         document: String,
         caret: Int,
         limit: Int = 8,
-        baseDir: File? = null
+        baseDir: File? = null,
+        /** 手动触发（候选按钮 / Ctrl+Space）：空前缀也给出片段与关键字 */
+        manual: Boolean = false
     ): CompletionResult? {
         if (caret < 0 || caret > document.length) return null
         val (start, typed) = wordBefore(document, caret)
@@ -460,7 +468,7 @@ object CompletionEngine {
 
         if (typed.length > 40) return null
         if (typed.isNotEmpty() && typed.all { it.isDigit() }) return null
-        if (typed.isEmpty() && ctx == Ctx.PLAIN) return null
+        if (typed.isEmpty() && ctx == Ctx.PLAIN && !manual) return null
 
         val index = indexOf(document, lang)
         val pool = ArrayList<CompletionItem>(96)
@@ -525,7 +533,7 @@ object CompletionEngine {
             }
 
             Ctx.PLAIN -> {
-                if (typed.isNotEmpty()) {
+                if (typed.isNotEmpty() || manual) {
                     snippetDefs[lang]?.forEach { sn ->
                         add(
                             scored(

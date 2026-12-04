@@ -1,15 +1,20 @@
 package com.suibian.sunfile.ui.components
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.Icon
@@ -28,10 +33,13 @@ import com.suibian.sunfile.ui.theme.Motion
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import com.suibian.sunfile.ui.theme.SunColors
 
 /**
@@ -92,6 +100,95 @@ fun SunDialog(
                 .background(SunColors.Surface4)
         ) {
             content()
+        }
+    }
+}
+
+/**
+ * 与 Material `AlertDialog` 同签名的统一弹窗。
+ *
+ * 全站 50 多处 `AlertDialog(...)` 只要换一行 import 就都落到这里：
+ * 尺度（92% / 440dp / 560dp / 22dp 圆角）、标题留白、按钮排布、
+ * 文字区滚动全部一致。调用点原有的标题字号、按钮颜色保持不变。
+ */
+@Composable
+fun SunAlertDialog(
+    onDismissRequest: () -> Unit,
+    confirmButton: @Composable () -> Unit,
+    modifier: Modifier = Modifier,
+    dismissButton: (@Composable () -> Unit)? = null,
+    icon: (@Composable () -> Unit)? = null,
+    title: (@Composable () -> Unit)? = null,
+    text: (@Composable () -> Unit)? = null,
+    shape: androidx.compose.ui.graphics.Shape = RoundedCornerShape(DialogSpec.Radius),
+    containerColor: Color = Color.Unspecified,
+    tonalElevation: Dp = 0.dp,
+    properties: DialogProperties = DialogProperties()
+) {
+    Dialog(onDismissRequest = onDismissRequest, properties = properties) {
+        var shown by remember { mutableStateOf(false) }
+        LaunchedEffect(Unit) { shown = true }
+        val scale by animateFloatAsState(
+            targetValue = if (shown) 1f else 0.95f,
+            animationSpec = tween(Motion.Base, easing = Motion.EaseOut),
+            label = "alertScale"
+        )
+        val alpha by animateFloatAsState(
+            targetValue = if (shown) 1f else 0f,
+            animationSpec = tween(Motion.Fast),
+            label = "alertAlpha"
+        )
+        Column(
+            modifier
+                .sunDialogFrame()
+                .graphicsLayer {
+                    scaleX = scale
+                    scaleY = scale
+                    this.alpha = alpha
+                }
+                .clip(shape)
+                .background(if (containerColor == Color.Unspecified) SunColors.Surface4 else containerColor)
+        ) {
+            if (icon != null) {
+                Row(
+                    Modifier.fillMaxWidth().padding(top = 18.dp),
+                    horizontalArrangement = Arrangement.Center
+                ) { icon() }
+            }
+            if (title != null) {
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(
+                            start = 20.dp,
+                            end = 20.dp,
+                            top = if (icon != null) 8.dp else 18.dp,
+                            bottom = if (text != null) 6.dp else 10.dp
+                        )
+                ) { title() }
+            }
+            if (text != null) {
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .weight(1f, fill = false)
+                        .verticalScroll(rememberScrollState())
+                        .padding(start = 20.dp, end = 20.dp, bottom = 6.dp)
+                ) { text() }
+            }
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(start = 12.dp, end = 8.dp, top = 4.dp, bottom = 6.dp),
+                horizontalArrangement = Arrangement.End,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                if (dismissButton != null) {
+                    dismissButton()
+                    Spacer(Modifier.width(2.dp))
+                }
+                confirmButton()
+            }
         }
     }
 }

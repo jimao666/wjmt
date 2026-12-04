@@ -49,7 +49,7 @@ fun PreviewOverlay(
     BackHandler { onClose() }
     val palette = SunColors
     val html = remember(file, content, markdown, palette) {
-        val body = if (markdown) Markdown.toHtml(content) else content
+        val body = if (markdown) Markdown.cachedToHtml(content) else content
         wrapHtml(body, palette.dark, palette.Bg, palette.TextPrimary, palette.TextSecondary, palette.Accent)
     }
     val baseUrl = remember(file) { "file://" + (file.parentFile?.absolutePath ?: "/") + "/" }
@@ -99,6 +99,11 @@ fun PreviewOverlay(
                     settings.allowContentAccess = true
                     settings.loadsImagesAutomatically = true
                     settings.blockNetworkImage = false
+                    // 本地预览不需要网络缓存协商：直接走内存/磁盘缓存，返回时秒开
+                    settings.cacheMode = android.webkit.WebSettings.LOAD_CACHE_ELSE_NETWORK
+                    settings.setSupportZoom(false)
+                    overScrollMode = android.view.View.OVER_SCROLL_NEVER
+                    setLayerType(android.view.View.LAYER_TYPE_HARDWARE, null)
                     setBackgroundColor(android.graphics.Color.TRANSPARENT)
                     loadDataWithBaseURL(baseUrl, html, "text/html", "UTF-8", null)
                 }
@@ -171,14 +176,46 @@ private fun hex(c: androidx.compose.ui.graphics.Color): String {
     return String.format("#%02X%02X%02X", r, g, b)
 }
 
-/** 极简 Markdown → HTML：覆盖日常写作需要的语法，不依赖第三方库 */
+/**
+ * 极简 Markdown → HTML：覆盖日常写作需要的语法，不依赖第三方库。
+ *
+ * 2.7.0 做了两件事让大文档不再卡：
+ *  1. 所有正则改成编译一次的常量 —— 以前每行都要新建 4–6 个 Regex，
+ *     几千行的 README 光编译正则就要几百毫秒；
+ *  2. 结果按「长度 + 哈希」缓存最近 3 份，返回预览页时不再重排。
+ */
 object Markdown {
+
+    private val FENCE = Regex("```([^\\n]*)\\n([\\s\\S]*?)```")
+    private val HR = Regex("^\\s*([-*_])(\\s*\\1){2,}\\s*$")
+    private val UL = Regex("^\\s*[-*+]\\s+")
+    private val OL = Regex("^\\s*\\d+\\.\\s+")
+    private val TABLE_SEP = Regex("^\\s*\\|?\\s*:?-{2,}:?\\s*(\\|\\s*:?-{2,}:?\\s*)+\\|?\\s*$")
+    private val IMG = Regex("!\\[([^\\]]*)]\\(([^)\\s]+)\\)")
+    private val LINK = Regex("\\[([^\\]]+)]\\(([^)\\s]+)\\)")
+    private val CODE = Regex("`([^`]+)`")
+    private val BOLD1 = Regex("\\*\\*([^*]+)\\*\\*")
+    private val BOLD2 = Regex("__([^_]+)__")
+    private val EM = Regex("(?<!\\*)\\*([^*\\n]+)\\*(?!\\*)")
+    private val DEL = Regex("~~([^~]+)~~")
+
+    private val cache = object : LinkedHashMap<Long, String>(4, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Long, String>?) = size > 3
+    }
+
+    fun cachedToHtml(md: String): String {
+        val key = md.length.toLong() * 31 + md.hashCode()
+        cache[key]?.let { return it }
+        val html = toHtml(md)
+        cache[key] = html
+        return html
+    }
 
     fun toHtml(md: String): String {
         val src = md.replace("\r\n", "\n").replace('\r', '\n')
         // 先把围栏代码整块摘出来，避免内部内容被当作 Markdown
         val codes = ArrayList<String>()
-        val masked = Regex("```([^\\n]*)\\n([\\s\\S]*?)```").replace(src) { m ->
+        val masked = FENCE.replace(src) { m ->
             val lang = m.groupValues[1].trim()
             val code = escape(m.groupValues[2])
             val cls = if (lang.isEmpty()) "" else " class=\"language-$lang\""
@@ -232,7 +269,7 @@ object Markdown {
                     i++
                 }
 
-                Regex("^\\s*([-*_])(\\s*\\1){2,}\\s*$").matches(line) -> {
+                HR.matches(line) -> {
                     closeList(); closeQuote()
                     out.append("<hr>\n")
                     i++
@@ -262,17 +299,17 @@ object Markdown {
                     out.append("</tbody></table>\n")
                 }
 
-                Regex("^\\s*([-*+])\\s+").containsMatchIn(line) -> {
+                UL.containsMatchIn(line) -> {
                     closeQuote()
                     if (listType != "ul") { closeList(); out.append("<ul>\n"); listType = "ul" }
-                    out.append("<li>").append(inline(line.replaceFirst(Regex("^\\s*[-*+]\\s+"), ""))).append("</li>\n")
+                    out.append("<li>").append(inline(line.replaceFirst(UL, ""))).append("</li>\n")
                     i++
                 }
 
-                Regex("^\\s*\\d+\\.\\s+").containsMatchIn(line) -> {
+                OL.containsMatchIn(line) -> {
                     closeQuote()
                     if (listType != "ol") { closeList(); out.append("<ol>\n"); listType = "ol" }
-                    out.append("<li>").append(inline(line.replaceFirst(Regex("^\\s*\\d+\\.\\s+"), ""))).append("</li>\n")
+                    out.append("<li>").append(inline(line.replaceFirst(OL, ""))).append("</li>\n")
                     i++
                 }
 
@@ -284,7 +321,7 @@ object Markdown {
                     while (j < lines.size) {
                         val nxt = lines[j]
                         if (nxt.isBlank() || nxt.startsWith("#") || nxt.startsWith(">") ||
-                            nxt.startsWith("```") || Regex("^\\s*([-*+]|\\d+\\.)\\s+").containsMatchIn(nxt)
+                            nxt.startsWith("```") || UL.containsMatchIn(nxt) || OL.containsMatchIn(nxt)
                         ) break
                         para.append('\n').append(nxt)
                         j++
@@ -301,7 +338,7 @@ object Markdown {
     private fun isTableStart(lines: List<String>, i: Int): Boolean {
         if (i + 1 >= lines.size) return false
         if (!lines[i].contains('|')) return false
-        return Regex("^\\s*\\|?\\s*:?-{2,}:?\\s*(\\|\\s*:?-{2,}:?\\s*)+\\|?\\s*$").matches(lines[i + 1])
+        return TABLE_SEP.matches(lines[i + 1])
     }
 
     private fun splitRow(line: String): List<String> =
@@ -309,17 +346,17 @@ object Markdown {
 
     private fun inline(text: String): String {
         var s = escape(text)
-        s = Regex("!\\[([^\\]]*)]\\(([^)\\s]+)\\)").replace(s) { m ->
+        s = IMG.replace(s) { m ->
             "<img alt=\"${m.groupValues[1]}\" src=\"${m.groupValues[2]}\">"
         }
-        s = Regex("\\[([^\\]]+)]\\(([^)\\s]+)\\)").replace(s) { m ->
+        s = LINK.replace(s) { m ->
             "<a href=\"${m.groupValues[2]}\">${m.groupValues[1]}</a>"
         }
-        s = Regex("`([^`]+)`").replace(s) { "<code>${it.groupValues[1]}</code>" }
-        s = Regex("\\*\\*([^*]+)\\*\\*").replace(s) { "<strong>${it.groupValues[1]}</strong>" }
-        s = Regex("__([^_]+)__").replace(s) { "<strong>${it.groupValues[1]}</strong>" }
-        s = Regex("(?<!\\*)\\*([^*\\n]+)\\*(?!\\*)").replace(s) { "<em>${it.groupValues[1]}</em>" }
-        s = Regex("~~([^~]+)~~").replace(s) { "<del>${it.groupValues[1]}</del>" }
+        s = CODE.replace(s) { "<code>${it.groupValues[1]}</code>" }
+        s = BOLD1.replace(s) { "<strong>${it.groupValues[1]}</strong>" }
+        s = BOLD2.replace(s) { "<strong>${it.groupValues[1]}</strong>" }
+        s = EM.replace(s) { "<em>${it.groupValues[1]}</em>" }
+        s = DEL.replace(s) { "<del>${it.groupValues[1]}</del>" }
         s = s.replace("\n", "<br>")
         return s
     }

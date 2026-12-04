@@ -31,7 +31,7 @@ import androidx.compose.material.icons.outlined.ArrowForward
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
-import androidx.compose.material3.AlertDialog
+import com.suibian.sunfile.ui.components.SunAlertDialog as AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -102,6 +102,9 @@ fun SettingsPage(
     var dialog by remember { mutableStateOf<TextSetting?>(null) }
     var dateOpen by remember { mutableStateOf(false) }
     var fontOpen by remember { mutableStateOf(false) }
+    var themeOpen by remember { mutableStateOf(false) }
+    var paletteOpen by remember { mutableStateOf(false) }
+    var blurOpen by remember { mutableStateOf(false) }
 
     Column(
         Modifier
@@ -170,14 +173,18 @@ fun SettingsPage(
             Divider()
             // ---------------- 外观 ----------------
             Category("外观")
-            ThemeSegmented(prefs.themeMode) { mode -> apply { it.copy(themeMode = mode) } }
-            PaletteRow(prefs.paletteId) { id -> apply { it.copy(paletteId = id) } }
+            // 与其他设置项同一形式：一行标题 + 当前值，点开是居中弹窗
+            ValueRow("亮度", prefs.themeMode.label) { themeOpen = true }
+            ValueRow(
+                "配色",
+                Palettes.byId(prefs.paletteId).let { "${it.name} · ${it.note}" }
+            ) { paletteOpen = true }
             BackdropSection(
                 source = prefs.backdropSource,
                 enabled = prefs.backdropEnabled,
                 blur = prefs.backdropBlur,
-                dim = prefs.backdropDim,
-                onChange = { f -> apply(f) }
+                onChange = { f -> apply(f) },
+                onEditBlur = { blurOpen = true }
             )
             ValueRow(
                 "文件列表大小",
@@ -414,6 +421,43 @@ fun SettingsPage(
         )
     }
 
+    if (themeOpen) {
+        ThemeDialog(
+            current = prefs.themeMode,
+            onDismiss = { themeOpen = false },
+            onPick = { mode ->
+                apply { it.copy(themeMode = mode) }
+                themeOpen = false
+            }
+        )
+    }
+
+    if (paletteOpen) {
+        PaletteDialog(
+            current = prefs.paletteId,
+            onDismiss = { paletteOpen = false },
+            onPick = { id ->
+                apply { it.copy(paletteId = id) }
+                paletteOpen = false
+            }
+        )
+    }
+
+    if (blurOpen) {
+        NumberDialog(
+            title = "壁纸模糊",
+            hint = "1–100，数值越大越模糊；建议 20–60",
+            value = prefs.backdropBlur,
+            range = 0..100,
+            unit = "%",
+            onDismiss = { blurOpen = false },
+            onConfirm = { v ->
+                apply { it.copy(backdropBlur = v) }
+                blurOpen = false
+            }
+        )
+    }
+
     if (fontOpen) {
         FontPickerDialog(
             currentPath = prefs.fontPath,
@@ -646,8 +690,8 @@ private fun BackdropSection(
     source: String,
     enabled: Boolean,
     blur: Int,
-    dim: Int,
-    onChange: ((AppPrefs) -> AppPrefs) -> Unit
+    onChange: ((AppPrefs) -> AppPrefs) -> Unit,
+    onEditBlur: () -> Unit
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -678,17 +722,9 @@ private fun BackdropSection(
     }
     ValueRow("壁纸图片", backdropLabel(source)) { picker = true }
     if (source.isNotBlank()) {
-        ValueRow("壁纸模糊", if (blur <= 0) "关闭" else "$blur dp") {
-            val steps = listOf(0, 8, 12, 18, 24, 32)
-            val next = steps[(steps.indexOf(blur).coerceAtLeast(0) + 1) % steps.size]
-            onChange { it.copy(backdropBlur = next) }
-        }
-        // 蒙版只压暗壁纸，不参与页面底色；调小能看清照片细节
-        ValueRow("壁纸蒙版", if (dim <= 0) "无" else "$dim%") {
-            val steps = listOf(0, 25, 42, 60)
-            val next = steps[(steps.indexOf(dim).coerceAtLeast(0) + 1) % steps.size]
-            onChange { it.copy(backdropDim = next) }
-        }
+        // 蒙版已改为跟随日夜自动变色（见 Backdrop.kt），设置里不再暴露；
+        // 模糊用数字弹窗，1–100 的缓入曲线，前段几乎不动。
+        ValueRow("壁纸模糊", if (blur <= 0) "关闭" else "$blur%") { onEditBlur() }
         if (source.startsWith("http", true)) {
             ActionRow("换一张", "图片 API 每次请求返回不同图") {
                 onChange { it.copy(backdropBust = System.currentTimeMillis()) }
@@ -900,67 +936,239 @@ private fun backdropLabel(source: String): String = when {
     else -> "本地图片"
 }
 
-/** 主题色：几个克制的预设，避免用户调出对比度灾难 */
 /**
- * 配色族选择：一张五色卡就是全部信息量。
- *
- * 不提供「自定义强调色」——单点换色会把语义色留在旧色相上，
- * 选中态、文件名、语法高亮之间立刻打架。这里只给两个已经调好的族。
+ * 亮度（主题模式）弹窗：三选一，和其他设置项的弹窗同尺度。
+ * 切换后立即作用于当前页面，不回到首页。
  */
 @Composable
-private fun PaletteRow(current: String, onPick: (String) -> Unit) {
-    Column(
-        Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 20.dp, vertical = 8.dp)
-    ) {
-        Text("配色", color = SunColors.TextPrimary, fontSize = 14.sp)
-        Spacer(Modifier.height(8.dp))
-        Palettes.all.forEach { fam ->
-            val on = fam.id == current
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .padding(vertical = 3.dp)
-                    .clip(SunShapes.Medium)
-                    .background(if (on) SunColors.AccentSoft else Color.Transparent)
-                    .clickable { onPick(fam.id) }
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(Modifier.weight(1f)) {
-                    Text(
-                        fam.name,
-                        color = if (on) SunColors.Accent else SunColors.TextPrimary,
-                        fontSize = 13.5.sp,
-                        fontWeight = if (on) FontWeight.Medium else FontWeight.Normal
-                    )
-                    Text(fam.note, color = SunColors.TextTertiary, fontSize = 10.sp)
+private fun ThemeDialog(
+    current: ThemeMode,
+    onDismiss: () -> Unit,
+    onPick: (ThemeMode) -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Text("亮度", color = SunColors.TextPrimary, fontSize = 17.sp, fontWeight = FontWeight.Medium)
+        },
+        text = {
+            Column {
+                ThemeMode.values().forEach { mode ->
+                    val on = mode == current
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .clip(SunShapes.Medium)
+                            .background(if (on) SunColors.AccentSoft else Color.Transparent)
+                            .clickable { onPick(mode) }
+                            .padding(horizontal = 12.dp, vertical = 11.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            mode.label,
+                            color = if (on) SunColors.Accent else SunColors.TextPrimary,
+                            fontSize = 13.5.sp,
+                            modifier = Modifier.weight(1f)
+                        )
+                        if (on) {
+                            Icon(Icons.Outlined.Check, "已选", tint = SunColors.Accent, modifier = Modifier.size(16.dp))
+                        }
+                    }
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
-                    fam.swatches.forEach { c ->
-                        Box(
-                            Modifier
-                                .size(14.dp)
-                                .clip(CircleShape)
-                                .background(c, CircleShape)
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    "「跟随系统」会随手机的深色模式自动切换。",
+                    color = SunColors.TextTertiary,
+                    fontSize = 10.sp,
+                    lineHeight = 15.sp
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("完成", color = SunColors.Accent, fontSize = 13.sp) }
+        }
+    )
+}
+
+/**
+ * 配色族弹窗：一屏看完两族五色卡，点一行即换，当前页原地刷新。
+ */
+@Composable
+private fun PaletteDialog(
+    current: String,
+    onDismiss: () -> Unit,
+    onPick: (String) -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Text("配色", color = SunColors.TextPrimary, fontSize = 17.sp, fontWeight = FontWeight.Medium)
+        },
+        text = {
+            Column {
+                Palettes.all.forEach { fam ->
+                    val on = fam.id == current
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 3.dp)
+                            .clip(SunShapes.Medium)
+                            .background(if (on) SunColors.AccentSoft else Color.Transparent)
+                            .clickable { onPick(fam.id) }
+                            .padding(horizontal = 12.dp, vertical = 11.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                fam.name,
+                                color = if (on) SunColors.Accent else SunColors.TextPrimary,
+                                fontSize = 13.5.sp,
+                                fontWeight = if (on) FontWeight.Medium else FontWeight.Normal
+                            )
+                            Text(fam.note, color = SunColors.TextTertiary, fontSize = 10.sp)
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                            fam.swatches.forEach { c ->
+                                Box(
+                                    Modifier
+                                        .size(14.dp)
+                                        .clip(CircleShape)
+                                        .background(c, CircleShape)
+                                )
+                            }
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        if (on) {
+                            Icon(Icons.Outlined.Check, "已选", tint = SunColors.Accent, modifier = Modifier.size(16.dp))
+                        } else {
+                            Spacer(Modifier.size(16.dp))
+                        }
+                    }
+                }
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    "换族只换色板，不改布局；当前页面会立即重绘。",
+                    color = SunColors.TextTertiary,
+                    fontSize = 10.sp,
+                    lineHeight = 15.sp
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("完成", color = SunColors.Accent, fontSize = 13.sp) }
+        }
+    )
+}
+
+/**
+ * 数字弹窗：壁纸模糊这类「1–100」的连续值。
+ * 上面是当前值，下面是减 / 加与几个常用档位，键盘可直接输入。
+ */
+@Composable
+private fun NumberDialog(
+    title: String,
+    hint: String,
+    value: Int,
+    range: IntRange,
+    unit: String = "",
+    onDismiss: () -> Unit,
+    onConfirm: (Int) -> Unit
+) {
+    var text by remember { mutableStateOf(value.toString()) }
+    val parsed = text.trim().toIntOrNull()
+    val valid = parsed != null && parsed in range
+    fun set(v: Int) { text = v.coerceIn(range.first, range.last).toString() }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Text(title, color = SunColors.TextPrimary, fontSize = 17.sp, fontWeight = FontWeight.Medium)
+        },
+        text = {
+            Column {
+                Text(hint, color = SunColors.TextTertiary, fontSize = 10.5.sp, lineHeight = 16.sp)
+                Spacer(Modifier.height(14.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        "−",
+                        color = SunColors.TextPrimary,
+                        fontSize = 18.sp,
+                        modifier = Modifier
+                            .size(36.dp)
+                            .clip(CircleShape)
+                            .background(SunColors.Surface3)
+                            .clickable { set((parsed ?: value) - 1) }
+                            .padding(top = 4.dp),
+                        textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                    )
+                    Box(
+                        Modifier
+                            .weight(1f)
+                            .padding(horizontal = 10.dp)
+                            .clip(SunShapes.Small)
+                            .background(SunColors.Surface3)
+                            .padding(horizontal = 12.dp, vertical = 9.dp)
+                    ) {
+                        Row(verticalAlignment = Alignment.Bottom) {
+                            BasicTextField(
+                                value = text,
+                                onValueChange = { v -> text = v.filter { it.isDigit() }.take(3) },
+                                singleLine = true,
+                                textStyle = androidx.compose.ui.text.TextStyle(
+                                    color = SunColors.TextPrimary,
+                                    fontSize = 20.sp,
+                                    fontFamily = FontFamily.Monospace
+                                ),
+                                cursorBrush = androidx.compose.ui.graphics.SolidColor(SunColors.Accent),
+                                modifier = Modifier.weight(1f)
+                            )
+                            if (unit.isNotEmpty()) {
+                                Text(unit, color = SunColors.TextTertiary, fontSize = 12.sp)
+                            }
+                        }
+                    }
+                    Text(
+                        "+",
+                        color = SunColors.TextPrimary,
+                        fontSize = 18.sp,
+                        modifier = Modifier
+                            .size(36.dp)
+                            .clip(CircleShape)
+                            .background(SunColors.Surface3)
+                            .clickable { set((parsed ?: value) + 1) }
+                            .padding(top = 4.dp),
+                        textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                    )
+                }
+                Spacer(Modifier.height(10.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf(0, 25, 50, 75, 100).forEach { preset ->
+                        Text(
+                            preset.toString(),
+                            color = if (parsed == preset) SunColors.Accent else SunColors.TextSecondary,
+                            fontSize = 11.sp,
+                            modifier = Modifier
+                                .clip(SunShapes.Small)
+                                .background(if (parsed == preset) SunColors.AccentSoft else SunColors.Surface3)
+                                .clickable { set(preset) }
+                                .padding(horizontal = 10.dp, vertical = 5.dp)
                         )
                     }
                 }
-                Spacer(Modifier.width(8.dp))
-                if (on) {
-                    Icon(
-                        Icons.Outlined.Check,
-                        "已选",
-                        tint = SunColors.Accent,
-                        modifier = Modifier.size(16.dp)
-                    )
-                } else {
-                    Spacer(Modifier.size(16.dp))
-                }
             }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = { parsed?.let { onConfirm(it.coerceIn(range.first, range.last)) } },
+                enabled = valid
+            ) {
+                Text("保存", color = if (valid) SunColors.Accent else SunColors.TextTertiary, fontSize = 13.sp)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("取消", color = SunColors.TextSecondary, fontSize = 13.sp) }
         }
-    }
+    )
 }
 
 // ---------------- 更新弹窗 ----------------
@@ -1157,42 +1365,7 @@ fun UpdateDialog(
     )
 }
 
-@Composable
-private fun ThemeSegmented(current: ThemeMode, onPick: (ThemeMode) -> Unit) {
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 14.dp)
-            .clip(SunShapes.Medium)
-            .background(SunColors.Surface2)
-            .padding(3.dp)
-    ) {
-        ThemeMode.values().forEach { mode ->
-            val active = mode == current
-            val bg by animateColorAsState(
-                targetValue = if (active) SunColors.Surface4 else Color.Transparent,
-                animationSpec = tween(200),
-                label = "themeSeg"
-            )
-            Box(
-                Modifier
-                    .weight(1f)
-                    .height(40.dp)
-                    .clip(SunShapes.Small)
-                    .background(bg)
-                    .clickable { onPick(mode) },
-                contentAlignment = Alignment.Center
-            ) {
-                Text(
-                    mode.label,
-                    color = if (active) SunColors.TextPrimary else SunColors.TextTertiary,
-                    fontSize = 12.sp,
-                    fontWeight = if (active) FontWeight.Medium else FontWeight.Normal
-                )
-            }
-        }
-    }
-}
+
 
 
 /** 更新说明按行渲染：以 # 开头当小标题，- / * 当列表项，其余为正文 */

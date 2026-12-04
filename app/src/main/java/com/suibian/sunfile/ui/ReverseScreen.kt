@@ -322,7 +322,7 @@ private fun DexTab(dex: DexIndex.DexFile?) {
     }
 
     selected?.let { c ->
-        androidx.compose.material3.AlertDialog(
+        com.suibian.sunfile.ui.components.SunAlertDialog(
             onDismissRequest = { selected = null },
             containerColor = SunColors.Surface4,
             shape = com.suibian.sunfile.ui.theme.SunShapes.Medium,

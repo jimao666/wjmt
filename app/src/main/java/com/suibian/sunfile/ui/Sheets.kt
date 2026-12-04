@@ -64,7 +64,7 @@ import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material.icons.outlined.TextFields
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.VisibilityOff
-import androidx.compose.material3.AlertDialog
+import com.suibian.sunfile.ui.components.SunAlertDialog as AlertDialog
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -875,9 +875,13 @@ fun SunTextField(
         interactionSource = interaction,
         colors = OutlinedTextFieldDefaults.colors(
             focusedContainerColor = SunColors.Surface4,
-            unfocusedContainerColor = SunColors.Surface3,
+            unfocusedContainerColor = SunColors.Surface4,
+            // 未聚焦时原来用的是全透明描边：OutlinedTextField 的浮动标签是
+            // 画在描边的「缺口」上的，描边透明就等于缺口不存在，
+            // 标签会压在色块边缘上，看起来像被切了一半——这就是新建
+            // 文件 / 文件夹弹窗里那处「文字异常」。
             focusedBorderColor = SunColors.Accent.copy(alpha = 0.75f),
-            unfocusedBorderColor = Color.Transparent,
+            unfocusedBorderColor = SunColors.Hairline,
             focusedLabelColor = SunColors.Accent,
             unfocusedLabelColor = SunColors.TextTertiary,
             cursorColor = SunColors.Accent,
@@ -914,9 +918,9 @@ fun InputDialog(
                     onDone = { if (value.isNotBlank()) onConfirm(value.trim()) }
                 )
                 Text(
-                    "名称不能包含 / 且不能为空",
+                    "名称不能为空，且不能包含 /",
                     color = SunColors.TextTertiary,
-                    fontSize = 9.5.sp,
+                    fontSize = 11.sp,
                     modifier = Modifier.padding(top = 8.dp, start = 4.dp)
                 )
             }

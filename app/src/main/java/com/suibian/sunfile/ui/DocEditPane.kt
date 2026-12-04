@@ -27,7 +27,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material3.AlertDialog
+import com.suibian.sunfile.ui.components.SunAlertDialog as AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -152,7 +152,6 @@ fun DocEditPane(file: File, onClose: () -> Unit, onSaved: () -> Unit) {
         Modifier
             .fillMaxSize()
             .pageBackground()
-            .statusBarsPadding()
             .navigationBarsPadding()
     ) {
         Row(

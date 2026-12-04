@@ -161,8 +161,7 @@ class MainActivity : ComponentActivity() {
                     AppBackdrop(
                         source = if (prefs.backdropEnabled) prefs.backdropSource else "",
                         bust = prefs.backdropBust,
-                        blurDp = prefs.backdropBlur,
-                        nightAlpha = prefs.backdropDim
+                        blurDp = com.suibian.sunfile.ui.BackdropStrength.blurDp(prefs.backdropBlur)
                     )
                     var hasAccess by remember { mutableStateOf(Permissions.hasAllFilesAccess(activity)) }
 

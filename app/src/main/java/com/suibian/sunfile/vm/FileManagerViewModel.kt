@@ -814,6 +814,7 @@ class FileManagerViewModel(app: Application) : AndroidViewModel(app) {
         paths: List<String>,
         name: String,
         password: String,
+        alg: com.suibian.sunfile.data.crypto.PqSeal.Alg = com.suibian.sunfile.data.crypto.PqSeal.Alg.HYBRID,
         onDone: () -> Unit = {}
     ) {
         if (paths.isEmpty() || password.isBlank() || _busy.value != null) return
@@ -833,11 +834,11 @@ class FileManagerViewModel(app: Application) : AndroidViewModel(app) {
                             _busy.value = OpState("正在打包…", n, done.toLong(), total.toLong())
                         }
                         val dest = FileRepo.uniqueTarget(destDir, fileName)
-                        _busy.value = OpState("正在进行后量子封装…", "", 0, 0)
+                        _busy.value = OpState("正在加密（${alg.label}）…", "", 0, 0)
                         dest.outputStream().use { out ->
                             tmp.inputStream().use { input ->
                                 com.suibian.sunfile.data.crypto.PqSeal.seal(
-                                    input, out, password.toCharArray()
+                                    input, out, password.toCharArray(), alg
                                 )
                             }
                         }
@@ -853,7 +854,7 @@ class FileManagerViewModel(app: Application) : AndroidViewModel(app) {
             onDone()
             _messages.tryEmit(
                 result.fold(
-                    { "已加密 $it 项为 $fileName（后量子 · AES-256-GCM）" },
+                    { "已加密 $it 项为 $fileName（${alg.label}）" },
                     { "加密失败：${it.message ?: "未知错误"}" }
                 )
             )

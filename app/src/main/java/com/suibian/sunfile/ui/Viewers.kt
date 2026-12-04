@@ -73,7 +73,7 @@ import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.InsertDriveFile
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.Unarchive
-import androidx.compose.material3.AlertDialog
+import com.suibian.sunfile.ui.components.SunAlertDialog as AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -163,7 +163,6 @@ internal fun OverlayShell(
             Modifier
                 .fillMaxSize()
                 .background(background)
-                .statusBarsPadding()
                 .navigationBarsPadding()
         ) {
             Row(
@@ -363,8 +362,8 @@ fun ImageViewerOverlay(file: File, playlist: List<File>, onClose: () -> Unit) {
         title = current.name,
         subtitle = "${index + 1} / ${list.size} · ${Fmt.size(current.length())}",
         onClose = onClose,
-        // 与页面底色一致（暗 #303030 / 亮 #FAFAFA），不另开一套深色
-        background = SunColors.Bg,
+        // 透空：图片查看器也让壁纸与页面底色透上来，不再铺一块实心板
+        background = Color.Transparent,
         actions = {
             IconButton(onClick = { exifFor = current }, modifier = Modifier.size(42.dp)) {
                 Icon(
@@ -711,6 +710,9 @@ fun WebPreviewOverlay(
                     settings.allowContentAccess = true
                     settings.loadWithOverviewMode = true
                     settings.useWideViewPort = true
+                    settings.cacheMode = android.webkit.WebSettings.LOAD_CACHE_ELSE_NETWORK
+                    overScrollMode = android.view.View.OVER_SCROLL_NEVER
+                    setLayerType(android.view.View.LAYER_TYPE_HARDWARE, null)
                     setBackgroundColor(android.graphics.Color.TRANSPARENT)
                     web = this
                     runCatching { loadUrl(file.toURI().toString()) }
@@ -969,7 +971,7 @@ fun ArchiveOverlay(
 
     if (passwordPrompt) {
         var input by remember { mutableStateOf("") }
-        androidx.compose.material3.AlertDialog(
+        com.suibian.sunfile.ui.components.SunAlertDialog(
             onDismissRequest = { passwordPrompt = false },
             containerColor = SunColors.Surface4,
             shape = SunShapes.Dialog,
@@ -1003,7 +1005,7 @@ fun ArchiveOverlay(
     }
 
     menuNode?.let { node ->
-        androidx.compose.material3.AlertDialog(
+        com.suibian.sunfile.ui.components.SunAlertDialog(
             onDismissRequest = { menuNode = null },
             containerColor = SunColors.Surface4,
             shape = SunShapes.Dialog,

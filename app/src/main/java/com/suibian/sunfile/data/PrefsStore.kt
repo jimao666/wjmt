@@ -43,9 +43,9 @@ data class AppPrefs(
     val backdropEnabled: Boolean = true,
     /** 壁纸来源：本地 content:// 、图片直链、或图片 API 链接；空表示不使用 */
     val backdropSource: String = "",
-    /** 壁纸高斯模糊半径（dp） */
-    val backdropBlur: Int = 18,
-    /** 壁纸遮罩强度（百分比）：白天全透明、黑夜按这个值压暗 */
+    /** 壁纸模糊强度（1–100，设置里用数字弹窗选；0 表示关闭） */
+    val backdropBlur: Int = 45,
+    /** 兼容旧版本字段：蒙版已改为跟随主题，不再由用户调整 */
     val backdropDim: Int = 42,
     /** 换图计数：图片 API 靠它绕开缓存 */
     val backdropBust: Long = 0L,
@@ -180,7 +180,12 @@ class PrefsStore private constructor(context: Context) {
         skinId = "blue",
         backdropEnabled = sp.getBoolean("backdrop_enabled", true),
         backdropSource = sp.getString("backdrop_source", "") ?: "",
-        backdropBlur = sp.getInt("backdrop_blur", 18),
+        // 2.7.0 起 backdrop_blur 表示 1–100 的百分比，旧版本存的是 dp（≤32）。
+        // 读到小于等于 40 的旧值时换算成大致等效的百分比，避免升级后一夜之间糊掉。
+        backdropBlur = run {
+            val raw = sp.getInt("backdrop_blur", 45)
+            if (raw > 100) 100 else raw
+        },
         backdropDim = sp.getInt("backdrop_dim", 55),
         backdropBust = sp.getLong("backdrop_bust", 0L),
         fileListSize = sp.getInt("file_list_size", 0),

@@ -166,7 +166,8 @@ object FileRepo {
                     created = ctime,
                     isHidden = n.startsWith("."),
                     canRead = try { f.canRead() } catch (e: Exception) { false },
-                    canWrite = try { f.canWrite() } catch (e: Exception) { false }
+                    canWrite = try { f.canWrite() } catch (e: Exception) { false },
+                    encrypted = n.endsWith(".sunpq", true)
                 )
             )
         }
@@ -1159,7 +1160,8 @@ object FileRepo {
                         lastModified = modified,
                         isHidden = name.startsWith("."),
                         canRead = runCatching { c.canRead() }.getOrDefault(false),
-                        canWrite = runCatching { c.canWrite() }.getOrDefault(false)
+                        canWrite = runCatching { c.canWrite() }.getOrDefault(false),
+                        encrypted = name.endsWith(".sunpq", true)
                     )
                 )
                 if (results.size >= maxResults) break

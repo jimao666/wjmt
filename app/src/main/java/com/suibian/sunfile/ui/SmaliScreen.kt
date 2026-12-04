@@ -282,7 +282,7 @@ private fun ClassRow(part: SmaliTool.Part, file: File, onClick: () -> Unit) {
 
 @Composable
 private fun ProduceDialog(file: File, onInstall: () -> Unit, onDismiss: () -> Unit) {
-    androidx.compose.material3.AlertDialog(
+    com.suibian.sunfile.ui.components.SunAlertDialog(
         onDismissRequest = onDismiss,
         containerColor = SunColors.Surface4,
         title = { Text("已生成并重签", color = SunColors.TextPrimary, fontSize = 15.sp) },
@@ -322,7 +322,7 @@ private fun ProduceDialog(file: File, onInstall: () -> Unit, onDismiss: () -> Un
 
 @Composable
 internal fun MessageDialog(title: String, body: String, onDismiss: () -> Unit) {
-    androidx.compose.material3.AlertDialog(
+    com.suibian.sunfile.ui.components.SunAlertDialog(
         onDismissRequest = onDismiss,
         containerColor = SunColors.Surface4,
         title = { Text(title, color = SunColors.TextPrimary, fontSize = 15.sp) },

@@ -986,7 +986,7 @@ fun SignImportDialog(
     var keyPass by remember { mutableStateOf("") }
     var show by remember { mutableStateOf(false) }
 
-    androidx.compose.material3.AlertDialog(
+    com.suibian.sunfile.ui.components.SunAlertDialog(
         onDismissRequest = onDismiss,
         containerColor = SunColors.Surface4,
         shape = androidx.compose.foundation.shape.RoundedCornerShape(24.dp),

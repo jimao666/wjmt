@@ -46,10 +46,9 @@ import kotlin.math.sin
 fun AppBackdrop(
     source: String,
     bust: Long,
+    /** 已经换算成 dp 的模糊半径 */
     blurDp: Int,
-    modifier: Modifier = Modifier,
-    /** 夜晚蒙版浓度，0–100；白天恒为全透明 */
-    nightAlpha: Int = 62
+    modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
     val dark = SunColors.dark
@@ -82,14 +81,18 @@ fun AppBackdrop(
             )
         }
 
-        // 蒙版：唯一随日夜变化的层。白天透明，黑夜暗黑，中间走 380ms 渐变
+        /*
+         * 蒙版层：壁纸与页面元素之间的唯一一层。
+         *
+         * 它只做一件事 —— 把壁纸压到「能看清字、又能看出图」的中间调。
+         * 白天是一层冷雾，夜里是一层深蓝；切换日夜时**只换这一个颜色**，
+         * 壁纸本身不重绘，也不会闪。用户不再需要手动调蒙版浓度。
+         */
         val veil by animateColorAsState(
             targetValue = if (dark) {
-                // 上限压到 0.48：再深就把壁纸彻底吃掉了，夜里也只需要压住对比度
-                Color(0xFF04101C).copy(alpha = (nightAlpha / 100f).coerceIn(0f, 0.48f))
+                Color(0xFF04101C).copy(alpha = 0.44f)
             } else {
-                // 白天给一层极淡的冷雾，纯白壁纸上的深色字才不刺眼
-                Color(0xFFDFEBFA).copy(alpha = 0.12f)
+                Color(0xFFF3F8FE).copy(alpha = 0.22f)
             },
             animationSpec = tween(Motion.Slow, easing = Motion.EaseInOut),
             label = "backdropVeil"
@@ -235,6 +238,19 @@ private fun makeStars(count: Int): List<Star> {
             alpha = 0.25f + next() * 0.55f,
             cross = next() > 0.82f
         )
+    }
+}
+
+/**
+ * 壁纸模糊：界面上是 1–100 的百分比，这里换成真正的高斯半径。
+ *
+ * 用 1.8 次幂的缓入曲线：前段几乎不动（10% 只有 0.4dp），
+ * 到 100% 才 20dp。这样拖动数值时是「慢慢起雾」，不会一档就糊成一片。
+ */
+object BackdropStrength {
+    fun blurDp(percent: Int): Int {
+        val v = percent.coerceIn(0, 100) / 100f
+        return Math.round(Math.pow(v.toDouble(), 1.8) * 20.0).toInt()
     }
 }
 

@@ -135,8 +135,14 @@ object RemoteServer {
                             respond(output, 200, "text/html; charset=utf-8", html, headOnly = method == "HEAD")
                             log("浏览 $path")
                         } else if (target.isFile) {
-                            sendFile(output, target, headOnly = method == "HEAD")
-                            log("下载 ${target.name}")
+                            // 网页里能直接看的类型走 inline（图片 / 文本 / PDF / 音视频），
+                            // 只有压缩包、APK 这类才作为附件下载；加 ?download=1 可强制下载。
+                            val forceDownload = rawPath.substringAfter('?', "").contains("download=1")
+                            sendFile(
+                                output, target, headOnly = method == "HEAD",
+                                forceDownload = forceDownload, range = headers["range"]
+                            )
+                            log(if (forceDownload) "下载 ${target.name}" else "预览 ${target.name}")
                         } else {
                             respond(output, 404, "text/plain; charset=utf-8", "未找到")
                         }
@@ -207,6 +213,8 @@ a{display:flex;gap:10px;padding:11px 18px;color:#1565d8;text-decoration:none;ali
 a:active{background:#eef1f6}
 .dir{color:#111;font-weight:600}
 .meta{margin-left:auto;color:#999;font-size:11px;font-family:ui-monospace,monospace}
+.dl{position:absolute;right:46px;top:0;height:100%;display:flex;align-items:center;color:#888;font-size:14px;padding:0 6px}
+li{position:relative}
 .up{color:#666}
 form{padding:14px 18px}
 input[type=file]{width:100%;margin-bottom:8px}
@@ -256,23 +264,63 @@ async function upload(e){
 
     private fun escapeAttr(s: String): String = escapeHtml(s).replace("\"", "&quot;")
 
-    private fun sendFile(out: BufferedOutputStream, file: File, headOnly: Boolean) {
+    private fun sendFile(
+        out: BufferedOutputStream,
+        file: File,
+        headOnly: Boolean,
+        forceDownload: Boolean = false,
+        range: String? = null
+    ) {
         val len = file.length()
+        val mime = mimeOf(file)
+        // 只有「浏览器自己能渲染」的类型才 inline；其余（zip/apk/未知）仍然下载
+        val inline = !forceDownload && (
+            mime.startsWith("image/") || mime.startsWith("text/") ||
+                mime.startsWith("video/") || mime.startsWith("audio/") ||
+                mime == "application/pdf" || mime == "application/json"
+            )
+        val disposition = if (inline) "inline" else "attachment"
+
+        // Range：视频/PDF 拖动进度条时才不会整段重下
+        var start = 0L
+        var end = len - 1
+        var partial = false
+        if (!range.isNullOrBlank() && range.startsWith("bytes=")) {
+            val spec = range.removePrefix("bytes=").substringBefore(',')
+            val a = spec.substringBefore('-').trim().toLongOrNull()
+            val b = spec.substringAfter('-', "").trim().toLongOrNull()
+            if (a != null) start = a.coerceIn(0, (len - 1).coerceAtLeast(0))
+            if (b != null) end = b.coerceIn(start, (len - 1).coerceAtLeast(0))
+            if (a == null && b != null) {
+                // bytes=-N：最后 N 字节
+                start = (len - b).coerceAtLeast(0)
+                end = len - 1
+            }
+            partial = len > 0
+        }
+        val sendLen = if (partial) (end - start + 1).coerceAtLeast(0) else len
+
         val head = buildString {
-            append("HTTP/1.1 200 OK\r\n")
-            append("Content-Type: ${mimeOf(file)}\r\n")
-            append("Content-Length: $len\r\n")
-            append("Content-Disposition: attachment; filename=\"${file.name.replace("\"", "")}\"\r\n")
+            append(if (partial) "HTTP/1.1 206 Partial Content\r\n" else "HTTP/1.1 200 OK\r\n")
+            append("Content-Type: $mime\r\n")
+            append("Accept-Ranges: bytes\r\n")
+            append("Content-Length: $sendLen\r\n")
+            if (partial) append("Content-Range: bytes $start-$end/$len\r\n")
+            append("Content-Disposition: $disposition; filename=\"${file.name.replace("\"", "")}\"\r\n")
+            append("Cache-Control: no-cache\r\n")
             append("Connection: close\r\n\r\n")
         }
         out.write(head.toByteArray(Charsets.UTF_8))
-        if (!headOnly) {
-            file.inputStream().use { input ->
+        if (!headOnly && sendLen > 0) {
+            java.io.RandomAccessFile(file, "r").use { raf ->
+                raf.seek(start)
                 val buf = ByteArray(64 * 1024)
-                while (true) {
-                    val n = input.read(buf)
+                var remain = sendLen
+                while (remain > 0) {
+                    val n = raf.read(buf, 0, minOf(buf.size.toLong(), remain).toInt())
                     if (n <= 0) break
                     out.write(buf, 0, n)
+                    remain -= n
                 }
             }
         }

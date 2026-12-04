@@ -568,14 +568,15 @@ fun SunDocumentTheme(
             ),
             content = {
                 /*
-                 * 只在「形状模板 / 字体」变化时重建子树：这两者是普通变量
-                 * （SkinHolder.spec），不重建就不会刷新。
+                 * 只在「形状模板」变化时重建子树：SkinHolder.spec 是普通变量，
+                 * 不重建读不到新值。
                  *
-                 * paletteId 绝不能进 key —— 颜色是通过 CompositionLocal 下发的，
-                 * 换族时读到的地方会自己重组；一旦进 key，整个 MainScreen 会连同
-                 * remember 里的 pageStack 一起被丢掉，用户看到的就是「切配色跳回首页」。
+                 * paletteId / font 绝不能进 key —— 颜色与字体都是通过
+                 * CompositionLocal / MaterialTheme 下发的，读取方会自己重组；
+                 * 一旦进 key，整个 MainScreen 会连同 remember 里的 pageStack
+                 * 一起被丢掉，用户看到的就是「改个设置跳回首页」。
                  */
-                key(skin.id, font) { content() }
+                key(skin.id) { content() }
             }
         )
     }
@@ -623,7 +624,7 @@ fun Modifier.pageBackground(): Modifier {
 @Composable
 fun Modifier.glassCard(
     radius: androidx.compose.ui.unit.Dp = 14.dp,
-    strength: Float = 0.30f,
+    strength: Float = 0.24f,
     border: Boolean = true,
     base: Color? = null
 ): Modifier {
@@ -632,7 +633,9 @@ fun Modifier.glassCard(
     val shape = androidx.compose.foundation.shape.RoundedCornerShape(radius)
     val tint = if (p.wallpaper) {
         // 有壁纸：只留一层薄雾，让纹理穿过来
-        solid.copy(alpha = (if (p.dark) 0.34f else 0.46f) * strength.coerceIn(0f, 1.6f))
+        // 2.7.0：整体再压一档。默认 0.24 时深色 0.34、浅色 0.42 都不到 ——
+        // 壁纸纹理仍清晰，卡片只是「隐约隔了一层」，不再像贴了块半透明板。
+        solid.copy(alpha = (if (p.dark) 0.30f else 0.40f) * strength.coerceIn(0f, 1.6f))
     } else {
         solid
     }
@@ -667,7 +670,7 @@ fun Modifier.glassPanel(): Modifier {
     val p = LocalSunPalette.current
     if (!p.wallpaper) return this
     return this
-        .background(p.Surface1.copy(alpha = if (p.dark) 0.52f else 0.62f))
+        .background(p.Surface1.copy(alpha = if (p.dark) 0.44f else 0.52f))
         .background(
             Brush.verticalGradient(
                 0f to Color.White.copy(alpha = if (p.dark) 0.04f else 0.18f),

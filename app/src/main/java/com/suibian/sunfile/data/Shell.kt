@@ -358,7 +358,8 @@ object Shell {
             isHidden = name.startsWith("."),
             canRead = perms[1] == 'r' || perms[4] == 'r' || perms[7] == 'r',
             canWrite = perms[2] == 'w' || perms[5] == 'w' || perms[8] == 'w',
-            mode = perms
+            mode = perms,
+            encrypted = name.endsWith(".sunpq", true)
         )
     }
 
