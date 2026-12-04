@@ -20,7 +20,7 @@ import java.util.zip.ZipOutputStream
  * 这里只做「摊开 → 编辑 → 编译 → 塞回 APK → 重签」的编排，语法细节交给库。
  *
  * 中间产物放在缓存目录，缓存键由 APK 路径 + 大小 + 修改时间组成；再次打开直接命中，
- * 只有真的改过（.smali 的 mtime 晚于目录创建时间）才会重新编译。
+ * 只有真的改过（.smali 的 mtime 晚于 `.ok` 记的分界线）才会重新编译。
  */
 object SmaliTool {
 
@@ -37,6 +37,9 @@ object SmaliTool {
     data class Session(val apk: File, val root: File, val parts: List<Part>)
 
     private val DEX_NAME = Regex("^classes(\\d*)\\.dex$")
+
+    /** 「出生时间」相对现在往前挪多少毫秒，见 [stampBorn] */
+    private const val BORN_MARGIN_MS = 2_000L
 
     fun cacheKey(apk: File): String =
         "${apk.name}-${apk.length()}-${apk.lastModified()}".hashCode().toUInt().toString(16)
@@ -84,7 +87,9 @@ object SmaliTool {
                 val ok = Baksmali.disassembleDexFile(dex, dir, Runtime.getRuntime().availableProcessors(), options)
                 tmp.delete()
                 if (!ok) error("反汇编失败：$name")
-                File(dir, ".ok").writeText(name)
+                val marker = File(dir, ".ok")
+                marker.writeText(name)
+                stampBorn(dir, marker)
             }
             parts.add(Part(name, dir, api, if (done) born else File(dir, ".ok").lastModified()))
         }
@@ -121,6 +126,26 @@ object SmaliTool {
     /** 包名形式：com/example/Foo.smali → com.example.Foo */
     fun className(part: Part, file: File): String =
         file.relativeTo(part.dir).invariantSeparatorsPath.removeSuffix(".smali").replace('/', '.')
+
+    /**
+     * 给刚反汇编出来的一批 smali 打「出生时间」。
+     *
+     * `isDirty` 靠 `smali 的修改时间 > .ok 的修改时间` 判断哪几个文件被改过，
+     * 于是 `.ok` 的时间就成了这一批文件的分界线。问题在于时间戳的精度：文件系统
+     * 常按毫秒甚至几毫秒取整，反汇编刚结束就动手改文件时，两次写盘很可能落在同一个
+     * 时间片里，mtime 相等 → 判不出「改过」→ 用户改的东西保存后原样丢掉。
+     *
+     * 做法是把分界线往前挪：`.ok` 记为「现在 - 2s」，这一批 smali 记为「现在 - 4s」。
+     * 这样未改动仍然一个都不算脏（smali 早于 .ok），此后任何一次编辑都必然晚于 .ok，
+     * 跟时间戳精度无关。
+     */
+    private fun stampBorn(dir: File, marker: File) {
+        val now = System.currentTimeMillis()
+        dir.walkTopDown()
+            .filter { it.isFile && it.extension == "smali" }
+            .forEach { it.setLastModified(now - BORN_MARGIN_MS * 2) }
+        marker.setLastModified(now - BORN_MARGIN_MS)
+    }
 
     /** 有没有改过：任何一个 .smali 的修改时间晚于目录标记 */
     fun isDirty(part: Part): Boolean {

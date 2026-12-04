@@ -5,6 +5,12 @@
 由 **GitHub Actions 自动编译并使用固定密钥签名**，内置基于 **GitHub Release** 的应用内更新：
 多线路加速、进度条、更新弹窗、下载完成自动调起系统安装程序。
 
+## 2.7.3 · 改完马上保存，改动不会再被吞掉
+
+- **问题**：`SmaliTool.isDirty()` 用「`.smali` 的 mtime 晚于 `.ok` 的 mtime」判断哪些文件被改过。文件系统常把时间戳按毫秒甚至几毫秒取整，**反汇编刚结束就立刻改文件**时，两次写盘可能落在同一个时间片里，mtime 相等 → 判成「没动过」→ 保存后包里还是旧代码。
+- **修法**：新增 `stampBorn()`，反汇编完成后把 `.ok` 记为「现在 - 2s」、这一批 smali 记为「现在 - 4s」。未改动依然一个都不算脏，而此后任何一次编辑都必然晚于 `.ok`，与时间戳精度无关。
+- **连带修好 CI**：2.7.1 的构建就是卡在同一个竞态上（`SmaliTest.disassembleThenReassemble` 偶发失败），整个版本因此没能发布；新增 `editRightAfterDisassembleIsSeen` 专门盯这个场景。
+
 ## 2.7.2 · 一打开就闪退，这次真的修好了
 
 - **根因**：`lifecycle-runtime-compose:2.8.2` 在类初始化时按「类名 + 方法名」反射查找 Compose 提供的 `LocalLifecycleOwner`：

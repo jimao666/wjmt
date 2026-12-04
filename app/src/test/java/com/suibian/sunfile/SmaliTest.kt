@@ -102,6 +102,20 @@ class SmaliTest {
     }
 
     @Test
+    fun editRightAfterDisassembleIsSeen() {
+        // 反汇编刚结束就马上改：文件系统时间戳精度再粗，也不能把这次改动判成「没动过」
+        val apk = makeApk(tmp.root)
+        val part = SmaliTool.open(apk, File(tmp.root, "c3").apply { mkdirs() }).parts[0]
+        assertEquals(0, SmaliTool.dirtyCount(part))
+
+        val file = SmaliTool.classesOf(part).first()
+        file.writeText(file.readText().replace("\"hello\"", "\"hello!\""))
+
+        assertTrue(SmaliTool.isDirty(part))
+        assertEquals(1, SmaliTool.dirtyCount(part))
+    }
+
+    @Test
     fun addMethodSurvivesRoundTrip() {
         val apk = makeApk(tmp.root)
         val session = SmaliTool.open(apk, File(tmp.root, "c2").apply { mkdirs() })
