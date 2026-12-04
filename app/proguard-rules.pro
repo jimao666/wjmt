@@ -46,6 +46,19 @@
 
 # ---------------- 第三方 ----------------
 
+# Compose × Lifecycle 2.8 的反射桥。
+#
+# lifecycle-runtime-compose 2.8 的 LocalLifecycleOwner 在类初始化时靠反射拿 Compose UI
+# （1.7 以前）提供的那个 CompositionLocal：
+#     ClassLoader.loadClass("androidx.compose.ui.platform.AndroidCompositionLocals_androidKt")
+#                .getMethod("getLocalLifecycleOwner")
+# 拿不到就退回自己新建一个没人 provide 的空 local。首帧只要调用
+# collectAsStateWithLifecycle / LifecycleEventEffect，就会抛
+#     IllegalStateException: CompositionLocal LocalLifecycleOwner not present
+# 表现就是「一打开应用立刻闪退」。
+# 这个 getter 只被反射调用，R8 会把它内联掉或改名，所以必须按原类名、原方法名保留。
+-keep class androidx.compose.ui.platform.AndroidCompositionLocals_androidKt { *; }
+
 # Shizuku：binder 代理与版本适配类都按类名加载
 -keep class rikka.shizuku.** { *; }
 -keep class dev.rikka.shizuku.** { *; }

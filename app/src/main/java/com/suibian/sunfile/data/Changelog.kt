@@ -17,6 +17,15 @@ object Changelog {
 
     val entries: List<ChangeEntry> = listOf(
         ChangeEntry(
+            version = "2.7.1",
+            date = "2026-12-04",
+            title = "修掉一打开就闪退",
+            items = listOf(
+                "2.7.0 开启 R8 后，Compose 与 Lifecycle 之间靠反射查找的那层桥被混淆掉：首帧取不到 LocalLifecycleOwner，直接抛 IllegalStateException，表现为点开图标立刻闪退",
+                "混淆规则补上这段反射入口的保留（按原类名、原成员），其余裁剪与体积收益不变"
+            )
+        ),
+        ChangeEntry(
             version = "2.7.0",
             date = "2026-12-04",
             title = "双栏连成一片、终端可读根目录、体积减到三分之一",
