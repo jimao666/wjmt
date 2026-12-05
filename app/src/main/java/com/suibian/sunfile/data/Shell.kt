@@ -240,6 +240,31 @@ object Shell {
     fun shellExists(path: String): Boolean =
         sh("[ -e ${q(path)} ] && echo 1 || echo 0", 6_000).out.trim() == "1"
 
+    /**
+     * 路径到底是什么状态：目录 / 文件 / 存在但没权限 / 真的不存在。
+     *
+     * `[ -e ]` 对「不存在」和「没权限」一律返回假，于是 /data/data/com.termux
+     * 这种目录会被报成「目录不存在」——用户以为路径写错了，其实是 SELinux。
+     * 这里改成先问 `-d`/`-e`，都不成立再让 `stat` 把错误原话吐出来，按错误类型分辨。
+     */
+    fun probe(path: String): PathState {
+        if (engine == ShellEngine.NONE) {
+            val f = File(path)
+            return when {
+                f.isDirectory -> PathState.DIR
+                f.exists() -> PathState.FILE
+                else -> PathState.MISSING
+            }
+        }
+        val r = sh(
+            "if [ -d ${q(path)} ]; then echo D; " +
+                "elif [ -e ${q(path)} ]; then echo F; " +
+                "else stat -c %F ${q(path)} 2>&1; fi",
+            6_000
+        )
+        return SafPath.parseProbe(r.out, r.err)
+    }
+
     /** 二进制安全的读取：脚本 stdout 原样取回，不做任何编码转换 */
     fun execScriptBytes(script: String, timeoutMs: Long = 20_000): ByteArray {
         if (engine == ShellEngine.NONE) return ByteArray(0)

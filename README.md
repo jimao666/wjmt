@@ -5,6 +5,14 @@
 由 **GitHub Actions 自动编译并使用固定密钥签名**，内置基于 **GitHub Release** 的应用内更新：
 多线路加速、进度条、更新弹窗、下载完成自动调起系统安装程序。
 
+## 2.7.4 · 添加的本地存储能真正打开了
+
+- **问题**：`safTreeToPath()` 把系统选择器返回的 docId 一律拼成 `/storage/<docId>`。这只对 `com.android.externalstorage.documents`（内部存储 / SD 卡）成立；Termux 的 docId 是 `data/data/com.termux/files/home`，拼出来就是 `/storage/data/data/com.termux/files/home` —— 一条不存在的路径，点开必然「目录不存在」。
+- **换算**：新增 `SafPath`，按提供者分开处理：`primary:` / `卷ID:` 走 `/storage/...`；第三方提供者的 docId 若本身就是绝对路径（或省了前导斜杠的相对路径）就直接用；认不出的返回 `null`，**绝不瞎拼**。
+- **浏览**：换算不出真实路径的目录（Termux、网盘）改走 SAF 浏览页 —— 授权通道能读，而 `File` API 永远读不了；`SafRepo` 也不再拿外部存储的 authority 去重建别人的 tree URI。
+- **手输路径**：`添加本地存储`恢复路径输入（`/`、`/data/data` 这类系统选择器选不到的目录只能手输），添加前用 `Shell.probe` 确认目录、文件、还是不存在。
+- **不再误导**：`[ -e ]` 对「不存在」和「没权限」都返回假，以前把 `/data/data/com.termux` 报成「目录不存在」。现在 `Shell.probe` 用 `stat` 的错误原文区分两类，没权限时提示需要 Shizuku / Root。
+
 ## 2.7.3 · 改完马上保存，改动不会再被吞掉
 
 - **问题**：`SmaliTool.isDirty()` 用「`.smali` 的 mtime 晚于 `.ok` 的 mtime」判断哪些文件被改过。文件系统常把时间戳按毫秒甚至几毫秒取整，**反汇编刚结束就立刻改文件**时，两次写盘可能落在同一个时间片里，mtime 相等 → 判成「没动过」→ 保存后包里还是旧代码。

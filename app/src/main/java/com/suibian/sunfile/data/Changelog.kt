@@ -17,6 +17,17 @@ object Changelog {
 
     val entries: List<ChangeEntry> = listOf(
         ChangeEntry(
+            version = "2.7.4",
+            date = "2026-12-05",
+            title = "添加的本地存储能真正打开了",
+            items = listOf(
+                "修掉「选完目录就报目录不存在」：以前把系统选择器给的目录编号一律拼成 /storage/…，这只对「内部存储」成立；Termux 家目录因此被拼成 /storage/data/data/com.termux/files/home，那条路径根本不存在",
+                "现在按提供者分别换算，认不出的（网盘、第三方文件管理器）直接用 SAF 授权浏览，不再落一条点不开的假路径",
+                "「添加本地存储」恢复手输路径：根目录 /、/data/data 这类系统选择器选不到的目录也能加，添加前先确认它到底存不存在",
+                "「没权限」不再显示成「目录不存在」：/data/data/… 这类目录会明确说需要 Shizuku 或 Root，而不是让你怀疑路径写错了"
+            )
+        ),
+        ChangeEntry(
             version = "2.7.3",
             date = "2026-12-04",
             title = "改完马上保存，改动不会再被吞掉",

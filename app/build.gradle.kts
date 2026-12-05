@@ -5,8 +5,8 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
-val appVersionName = (project.findProperty("appVersionName") as String?) ?: "2.7.3"
-val appVersionCode = (project.findProperty("appVersionCode") as String?)?.toInt() ?: 42
+val appVersionName = (project.findProperty("appVersionName") as String?) ?: "2.7.4"
+val appVersionCode = (project.findProperty("appVersionCode") as String?)?.toInt() ?: 43
 
 android {
     namespace = "com.suibian.sunfile"

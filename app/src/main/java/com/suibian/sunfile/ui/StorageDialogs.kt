@@ -52,7 +52,9 @@ fun StorageDialogHost(
     onAddNetwork: (String, String, String, String, String) -> Unit,
     onAddGroup: (String) -> Unit,
     onRenameGroup: (String, String) -> Unit,
-    onDeleteGroup: (String) -> Unit
+    onDeleteGroup: (String) -> Unit,
+    /** 「添加本地存储」里跳到系统目录选择器，拿 SAF 授权 */
+    onPickFolder: () -> Unit = {}
 ) {
     when (kind) {
         StorageDialog.AddLocal -> {
@@ -72,6 +74,24 @@ fun StorageDialogHost(
                 Text("显示名称（可留空）", color = SunColors.TextTertiary, fontSize = 10.sp)
                 Spacer(Modifier.height(6.dp))
                 SunField(name, { name = it }, "自动取末级目录名")
+                Spacer(Modifier.height(14.dp))
+                Text(
+                    "Android/data、Termux 家目录这类受系统保护的目录，用系统选择器更稳："
+                        + "系统会带回长期授权，不受 SELinux 限制。",
+                    color = SunColors.TextTertiary,
+                    fontSize = 10.sp,
+                    lineHeight = 15.sp
+                )
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    "用系统选择器选目录",
+                    color = SunColors.Accent,
+                    fontSize = 12.5.sp,
+                    modifier = Modifier
+                        .clip(SunShapes.Small)
+                        .clickable { onPickFolder() }
+                        .padding(horizontal = 10.dp, vertical = 6.dp)
+                )
             }
         }
 

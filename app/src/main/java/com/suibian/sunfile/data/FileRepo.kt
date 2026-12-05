@@ -93,22 +93,46 @@ object FileRepo {
         listDetailed(dir, showHidden, sort).entries
 
     /**
+     * 这个目录能不能用普通列表直接打开（目录存在、当前身份读得到）。
+     * 加了 SAF 授权的存储靠它决定走普通列表还是走 SAF 浏览：
+     * 内部存储这类读得到的，用普通列表才能用上复制、压缩、重命名这些完整操作。
+     */
+    fun canBrowse(path: String): Boolean {
+        if (path.isBlank()) return false
+        return runCatching {
+            val f = File(path)
+            f.isDirectory && f.canRead()
+        }.getOrDefault(false)
+    }
+
+    /**
      * 读取目录。普通 API 受限时自动改用 root shell 枚举真实内容；
      * 两者都不可用时返回空列表与一句原因，不再伪造挂载点条目。
      */
     fun listDetailed(dir: File, showHidden: Boolean, sort: SortSpec): DirListing {
-        if (!dir.exists() && !Shell.shellExists(dir.absolutePath)) {
-            return DirListing(emptyList(), true, "目录不存在")
+        /*
+         * 「不存在」和「存在但读不到」必须分开说。
+         * 以前这里问的是 `!exists() && !shellExists()`，而 shell 的 `[ -e ]`
+         * 对没权限的路径同样返回假，于是 /data/data/com.termux 这类目录
+         * 被报成「目录不存在」，用户只能怀疑自己路径写错了。
+         */
+        val probe = if (dir.exists()) {
+            if (dir.isDirectory) PathState.DIR else PathState.FILE
+        } else {
+            Shell.probe(dir.absolutePath)
         }
-        if (dir.exists() && !dir.isDirectory) return DirListing(emptyList(), true, "不是目录")
+        if (probe == PathState.FILE) return DirListing(emptyList(), true, "不是目录")
+        if (probe == PathState.MISSING) return DirListing(emptyList(), true, "目录不存在")
 
         // 根目录与系统分区：普通 API 要么直接失败，要么只吐出零星几条（隐藏了大部分）。
         // 本地 sh（应用自己的 uid）就能完整枚举 /、/system、/vendor 这些公开区域，
         // 不需要 Shizuku 或 Root —— 这正是终端里 `ls -la /` 的同一条通道。
         // 一级系统目录一律走 shell：Java 的 File.list 会漏掉 SELinux 放行但 stat 失败的项，
         // 而且在部分机型上对 / 直接返回 null。
+        // probe 说是「没权限」时也直接走 shell：根身份能读的目录，File.list 永远拿不到。
         val path = dir.absolutePath
-        val preferShell = path == "/" || path in SYSTEM_ROOTS || (isSystemRestricted(dir) && !dir.canRead())
+        val preferShell = probe == PathState.DENIED || path == "/" || path in SYSTEM_ROOTS ||
+            (isSystemRestricted(dir) && !dir.canRead())
         if (Shell.shellReady && preferShell) {
             val viaShell = Shell.list(path, showHidden)
             if (viaShell != null && (viaShell.isNotEmpty() || !dir.canRead())) {

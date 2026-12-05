@@ -40,10 +40,15 @@ object SafRepo {
         }
     }
 
+    /**
+     * 打开授权过的目录。
+     *
+     * 这里直接吃传进来的 tree URI，不再用固定 authority 重建 ——
+     * 用户可能授权的是 Termux、网盘这些第三方提供者，重建出来的 URI
+     * 会把 authority 换成 externalstorage，等于换成另一个（不存在的）目录。
+     */
     fun open(context: Context, tree: Uri): DocumentFile? = runCatching {
-        val docId = runCatching { DocumentsContract.getDocumentId(tree) }
-            .getOrElse { DocumentsContract.getTreeDocumentId(tree) }
-        DocumentFile.fromTreeUri(context, DocumentsContract.buildTreeDocumentUri(AUTHORITY, docId))
+        DocumentFile.fromTreeUri(context, tree)
     }.getOrNull()
 
     /** 已持久化的授权里，找属于 path 的那一个（系统重启后仍然有效） */
@@ -77,7 +82,10 @@ object SafRepo {
     }
 
     fun childDir(context: Context, node: Node): DocumentFile? = runCatching {
-        DocumentFile.fromTreeUri(context, DocumentsContract.buildTreeDocumentUri(AUTHORITY, DocumentsContract.getDocumentId(node.uri)))
+        // 用子项自己 URI 上的 authority：跨提供者（Termux 等）重建时不能写死
+        val authority = node.uri.authority ?: AUTHORITY
+        val docId = DocumentsContract.getDocumentId(node.uri)
+        DocumentFile.fromTreeUri(context, DocumentsContract.buildTreeDocumentUri(authority, docId))
     }.getOrNull()
 
     /** 把 SAF 里的文件复制到真实目录，供预览/编辑使用 */

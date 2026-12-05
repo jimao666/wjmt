@@ -158,6 +158,8 @@ fun SidebarContent(
     showBookmarks: Boolean,
     tools: List<AppTool>,
     onNavigate: (String) -> Unit,
+    /** 打开一条本地存储：带 SAF 授权的走 SAF 浏览，其余按路径进列表 */
+    onOpenLocal: (LocalMount) -> Unit = { onNavigate(it.path) },
     onToggleTheme: (androidx.compose.ui.geometry.Offset) -> Unit,
     onFollowSystem: () -> Unit,
     onAddLocal: () -> Unit,
@@ -278,7 +280,7 @@ fun SidebarContent(
                         info = stats[mount.path],
                         active = currentPath == mount.path,
                         showUsage = !removable,
-                        onClick = { onNavigate(mount.path) },
+                        onClick = { onOpenLocal(mount) },
                         onRemove = if (removable) ({ onRemoveLocal(mount.path) }) else null
                     )
                 }
@@ -435,7 +437,7 @@ private fun LocalRow(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f)
             )
-            if (showUsage && info != null && info.total > 0) {
+            if (showUsage && info != null && info.total > 0 && mount.path.isNotBlank()) {
                 Text(
                     "${(info.total - info.available) * 100 / info.total}%",
                     color = SunColors.OnTopBarMuted,
@@ -464,7 +466,7 @@ private fun LocalRow(
             }
         }
 
-        if (showUsage && info != null && info.total > 0) {
+        if (showUsage && info != null && info.total > 0 && mount.path.isNotBlank()) {
             val used = info.total - info.available
             val ratio = (used.toFloat() / info.total).coerceIn(0f, 1f)
             // 容量条：轨道用 hairline，填充用主蓝。侧栏里它是唯一允许用彩色面积的地方
@@ -495,7 +497,7 @@ private fun LocalRow(
             )
         } else if (!showUsage) {
             Text(
-                mount.path,
+                mount.path.ifBlank { "SAF 授权目录" },
                 color = SunColors.OnTopBarMuted,
                 fontSize = 9.sp,
                 maxLines = 1,

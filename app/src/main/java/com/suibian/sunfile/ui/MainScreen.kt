@@ -5,6 +5,7 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.provider.DocumentsContract
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
@@ -163,6 +164,10 @@ import com.suibian.sunfile.data.StorageBook
 import com.suibian.sunfile.data.NetworkMount
 import com.suibian.sunfile.data.LocalMount
 import com.suibian.sunfile.data.DEFAULT_GROUP
+import com.suibian.sunfile.data.PathState
+import com.suibian.sunfile.data.SafPath
+import com.suibian.sunfile.data.SafRepo
+import com.suibian.sunfile.data.Shell
 import com.suibian.sunfile.ui.components.DrawCheck
 import com.suibian.sunfile.ui.components.EmptyArt
 import com.suibian.sunfile.ui.components.EmptyMood
@@ -191,8 +196,10 @@ import com.suibian.sunfile.util.Fmt
 import com.suibian.sunfile.vm.EditorViewModel
 import com.suibian.sunfile.vm.FileManagerViewModel
 import com.suibian.sunfile.vm.PaneState
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 
 sealed interface Page {
@@ -345,19 +352,42 @@ fun MainScreen(
     // 打开加密文件时先要口令
     var sealOpen by remember { mutableStateOf<File?>(null) }
     var externalPick by remember { mutableStateOf<File?>(null) }
+    // 走 SAF 浏览的目录：path 为空时用 label 当标题
+    var safTree by remember { mutableStateOf<Uri?>(null) }
+    var safLabel by remember { mutableStateOf("Android/data") }
 
-    // 本地存储不再手输路径，直接跳系统目录选择器，拿 SAF 授权
+    /*
+     * 系统目录选择器。
+     *
+     * 关键在于不能把 docId 硬拼成 /storage/<docId>：那只对系统「内部存储」这个提供者成立。
+     * Termux 之类第三方提供者的 docId 是 data/data/com.termux/files/home，
+     * 拼出来就是一条不存在的路径，点开只会说「目录不存在」。
+     * 这里先用 SafPath 做有把握的换算，再拿 shell 确认这条路径是不是真的存在；
+     * 换不出来就只记 SAF 授权，浏览时走 SAF 通道，不落地任何假路径。
+     */
     val folderPicker = androidx.activity.compose.rememberLauncherForActivityResult(
         androidx.activity.result.contract.ActivityResultContracts.OpenDocumentTree()
     ) { uri ->
-        if (uri != null) {
-            val name = androidx.documentfile.provider.DocumentFile.fromTreeUri(context, uri)?.name
-                ?: "外部目录"
-            val path = safTreeToPath(uri) ?: uri.toString()
-            val ok = StorageBook.addLocal(name, path, uri.toString())
+        if (uri == null) return@rememberLauncherForActivityResult
+        SafRepo.take(context, uri)
+        val doc = androidx.documentfile.provider.DocumentFile.fromTreeUri(context, uri)
+        val name = doc?.name ?: "外部目录"
+        val docId = runCatching { DocumentsContract.getTreeDocumentId(uri) }.getOrNull().orEmpty()
+        val guessed = SafPath.toRealPath(uri.authority, docId)
+        scope.launch {
+            val state = withContext(Dispatchers.IO) {
+                guessed?.let { Shell.probe(it) } ?: PathState.MISSING
+            }
+            // 只有真能找到的路径才落地；找不到说明这个提供者的目录只能用 SAF 访问
+            val real = guessed?.takeIf { state != PathState.MISSING }
+            val ok = StorageBook.addLocal(name, real ?: "", uri.toString())
             Toast.makeText(
                 context,
-                if (ok) "已添加 $name" else "该目录已在列表中",
+                when {
+                    !ok -> "该目录已在列表中"
+                    real == null -> "已添加 $name（走 SAF 授权）"
+                    else -> "已添加 $name"
+                },
                 Toast.LENGTH_SHORT
             ).show()
         }
@@ -633,6 +663,37 @@ fun MainScreen(
                         go(Page.Files)
                         scope.launch { drawerState.close() }
                     },
+                    /*
+                     * 打开一条本地存储。
+                     * 带 SAF 授权的：内部存储这种普通 API 读得到，就走普通列表（复制、压缩全都能用）；
+                     * Termux 家目录这种读不到的，走 SAF 浏览 —— 授权通道能读，而 File API 永远不行。
+                     */
+                    onOpenLocal = { mount ->
+                        val target = mount.path
+                        val uri = mount.uri
+                        scope.launch { drawerState.close() }
+                        if (uri.isBlank()) {
+                            vm.navigate(target)
+                            go(Page.Files)
+                        } else {
+                            scope.launch {
+                                // 普通身份读得到 → 走普通列表；有 Root 且 shell 确认是目录 → 也走普通列表，
+                                // 这样 /data/data 这类目录还能用复制、压缩、改权限这些完整操作
+                                val direct = withContext(Dispatchers.IO) {
+                                    FileRepo.canBrowse(target) ||
+                                        (Shell.rootAvailable && Shell.probe(target) == PathState.DIR)
+                                }
+                                if (direct) {
+                                    vm.navigate(target)
+                                } else {
+                                    safTree = Uri.parse(uri)
+                                    safLabel = mount.name
+                                    safPath = ""
+                                }
+                                go(Page.Files.takeIf { direct } ?: Page.Saf)
+                            }
+                        }
+                    },
                     onToggleTheme = { center ->
                         val target = if (darkNow) {
                             com.suibian.sunfile.ui.theme.ThemeMode.LIGHT
@@ -651,7 +712,7 @@ fun MainScreen(
                     onFollowSystem = {
                         vm.prefsStore.setThemeMode(com.suibian.sunfile.ui.theme.ThemeMode.SYSTEM)
                     },
-                    onAddLocal = { folderPicker.launch(null) },
+                    onAddLocal = { storeDialog = StorageDialog.AddLocal },
                     onAddNetwork = { storeDialog = StorageDialog.AddNetwork },
                     onManageGroups = { storeDialog = StorageDialog.ManageGroups },
                     onManageTools = { toolPicker = true },
@@ -1011,7 +1072,8 @@ fun MainScreen(
 
                     Page.Saf -> SafPage(
                         path = safPath,
-                        label = if (safPath.endsWith("obb")) "Android/obb" else "Android/data",
+                        label = safLabel,
+                        treeUri = safTree,
                         onBack = { goBack() },
                         onOpen = { f -> openFromList(f, Offset.Zero) },
                         onExport = { node ->
@@ -1771,9 +1833,34 @@ fun MainScreen(
             groups = store.groups,
             onDismiss = { storeDialog = null },
             onAddLocal = { name, path ->
-                val ok = StorageBook.addLocal(name, path)
-                Toast.makeText(context, if (ok) "已添加本地存储" else "路径已存在", Toast.LENGTH_SHORT).show()
                 storeDialog = null
+                /*
+                 * 手输的路径先问一句「到底存不存在」。
+                 * 不能只信 File.exists()：/data/data/com.termux 这种目录对普通身份是
+                 * 「没权限」，File 会说不存在，而它其实在，只是要 Shizuku / Root。
+                 * 真正不存在的路径直接挡下来，别让它变成侧边栏里一条点不开的项。
+                 */
+                scope.launch {
+                    val clean = SafPath.normalize(path)
+                    val state = withContext(Dispatchers.IO) { Shell.probe(clean) }
+                    val msg = when (state) {
+                        PathState.MISSING -> "路径不存在：$clean"
+                        PathState.FILE -> "这是文件，不是目录：$clean"
+                        else -> {
+                            val ok = StorageBook.addLocal(name, clean)
+                            when {
+                                !ok -> "路径已存在"
+                                state == PathState.DENIED -> "已添加 $clean，读取需要 Shizuku 或 Root"
+                                else -> "已添加本地存储"
+                            }
+                        }
+                    }
+                    Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                }
+            },
+            onPickFolder = {
+                storeDialog = null
+                folderPicker.launch(null)
             },
             onAddNetwork = { name, uri, group, note, charset ->
                 val ok = StorageBook.addNetwork(name, uri, group, null, note, charset)
@@ -3274,20 +3361,6 @@ private fun GradientBar(progress: Float, done: Boolean, modifier: Modifier = Mod
 }
 
 // ---------------- 工具函数 ----------------
-
-/** content:// tree uri 的 documentId 形如 primary:DCIM，翻译成真实路径 */
-private fun safTreeToPath(uri: android.net.Uri): String? {
-    val id = runCatching {
-        android.provider.DocumentsContract.getTreeDocumentId(uri)
-    }.getOrNull() ?: return null
-    val parts = id.split(":", limit = 2)
-    val rel = parts.getOrElse(1) { "" }
-    val base = when (parts[0]) {
-        "primary" -> "/storage/emulated/0"
-        else -> "/storage/${parts[0]}"
-    }
-    return (if (rel.isBlank()) base else "$base/$rel").trimEnd('/').ifBlank { base }
-}
 
 /** smb / ftp / webdav 这些自定义 scheme 系统浏览器认不出，转成可打开的等价链接 */
 private fun normalizeLink(uri: String): String {

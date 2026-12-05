@@ -92,11 +92,14 @@ object StorageBook {
     }
 
     fun addLocal(name: String, path: String, uri: String = ""): Boolean {
-        val clean = path.trim().trimEnd('/').ifEmpty { "/" }
-        if (clean.isBlank()) return false
+        // 只有 SAF 授权、换不出真实路径的目录（Termux、网盘）path 会是空的，靠 uri 记住
+        val clean = if (path.isBlank() && uri.isNotBlank()) "" else SafPath.normalize(path)
+        if (clean.isBlank() && uri.isBlank()) return false
         val cur = _config.value
-        if (cur.locals.any { it.path == clean }) return false
-        val label = name.trim().ifBlank { clean.substringAfterLast('/').ifBlank { clean } }
+        if (cur.locals.any { it.path == clean && it.uri == uri }) return false
+        val label = name.trim().ifBlank {
+            clean.substringAfterLast('/').ifBlank { "外部目录" }
+        }
         commit(cur.copy(locals = cur.locals + LocalMount(label, clean, uri)))
         return true
     }

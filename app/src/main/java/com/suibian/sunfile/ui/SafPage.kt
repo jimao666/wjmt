@@ -72,16 +72,18 @@ fun SafPage(
     label: String,
     onBack: () -> Unit,
     onOpen: (File) -> Unit,
-    onExport: (SafRepo.Node) -> Unit
+    onExport: (SafRepo.Node) -> Unit,
+    /** 侧边栏里带授权进来的目录：直接用这条 tree URI，不必再按路径去找 */
+    treeUri: Uri? = null
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
-    var tree by remember(path) { mutableStateOf<Uri?>(SafRepo.persisted(context, path)) }
-    var loading by remember(path) { mutableStateOf(false) }
-    var denied by remember(path) { mutableStateOf(false) }
-    val stack = remember(path) { mutableStateListOf<Pair<String, DocumentFile>>() }
-    val nodes = remember(path) { mutableStateListOf<SafRepo.Node>() }
+    var tree by remember(path, treeUri) { mutableStateOf(treeUri ?: SafRepo.persisted(context, path)) }
+    var loading by remember(path, treeUri) { mutableStateOf(false) }
+    var denied by remember(path, treeUri) { mutableStateOf(false) }
+    val stack = remember(path, treeUri) { mutableStateListOf<Pair<String, DocumentFile>>() }
+    val nodes = remember(path, treeUri) { mutableStateListOf<SafRepo.Node>() }
 
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
         if (uri != null) {
@@ -108,7 +110,7 @@ fun SafPage(
         val dir = withContext(Dispatchers.IO) { SafRepo.open(context, t) }
         if (dir != null) {
             stack.clear()
-            load(dir, SafRepo.treeLabel(path))
+            load(dir, if (path.isBlank()) label else SafRepo.treeLabel(path))
         } else {
             denied = true
         }
@@ -171,7 +173,7 @@ fun SafPage(
                 fontSize = 12.5.sp,
                 modifier = Modifier
                     .clip(SunShapes.Small)
-                    .clickable { picker.launch(SafRepo.initialTree(path)) }
+                    .clickable { picker.launch(tree) }
                     .padding(horizontal = 12.dp, vertical = 7.dp)
             )
         }
@@ -214,7 +216,7 @@ fun SafPage(
                     modifier = Modifier
                         .clip(RoundedCornerShape(10.dp))
                         .background(SunColors.Accent)
-                        .clickable { picker.launch(SafRepo.initialTree(path)) }
+                        .clickable { picker.launch(tree) }
                         .padding(horizontal = 22.dp, vertical = 10.dp)
                 )
             }
