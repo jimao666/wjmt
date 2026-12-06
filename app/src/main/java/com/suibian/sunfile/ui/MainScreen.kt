@@ -3003,7 +3003,7 @@ private fun FileRow(
             .background(bg)
             .drawBehind {
                 // 分割线画在行内侧底边：不占布局高度，密度切换时行高不会被撑开
-                val t = 0.6.dp.toPx()
+                val t = 0f
                 val y = size.height - t / 2f
                 when (skin.divider) {
                     DividerMode.EDGE -> drawLine(hairline, Offset(0f, y), Offset(size.width, y), t)
