@@ -114,7 +114,7 @@ object Skins {
         barMeta = 10.5.sp,
         nameSize = 12.sp,
         meta = 8.sp,
-        divider = DividerMode.INSET,
+        divider = DividerMode.NONE,
         press = PressMode.TINT,
         surface = SurfaceMode.CARD,
         iconTint = IconTintMode.TYPE,
