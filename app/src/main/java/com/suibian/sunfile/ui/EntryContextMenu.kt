@@ -1,6 +1,6 @@
 package com.suibian.sunfile.ui
 
-import androidx.activity.compose.BackHandler // 👈 必须加这个，用来监听返回键
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -23,6 +23,7 @@ import androidx.compose.ui.unit.sp
 import com.suibian.sunfile.data.FileEntry
 import com.suibian.sunfile.ui.components.FileTypeBadge
 import com.suibian.sunfile.ui.theme.SunColors
+import com.suibian.sunfile.ui.theme.SunShapes // 👈 补上了！
 import com.suibian.sunfile.util.Fmt
 
 /** 长按菜单中的一项 */
@@ -43,7 +44,7 @@ fun EntryActionMenu(
     onDismiss: () -> Unit,
     stack: List<FileEntry> = emptyList()
 ) {
-    // 👇 核心大招：监听手机物理/手势返回键，按一下直接关菜单
+    // 监听手机物理/手势返回键
     BackHandler(enabled = true) {
         onDismiss()
     }
@@ -57,7 +58,7 @@ fun EntryActionMenu(
     ) {
         Surface(
             modifier = Modifier
-                .padding(horizontal = 16.dp) // 宽度缩小一点，给一行4个留出空间
+                .padding(horizontal = 16.dp) 
                 .widthIn(max = 320.dp), 
             shape = RoundedCornerShape(20.dp),
             color = SunColors.Surface4,
@@ -90,17 +91,17 @@ fun EntryActionMenu(
                 
                 HorizontalDivider(color = SunColors.Hairline, thickness = 0.5.dp, modifier = Modifier.padding(vertical = 6.dp))
                 
-                // 👇 核心改动：一排 4 个网格
+                // 一排 4 个网格
                 FlowRow(
                     modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
-                    horizontalArrangement = Arrangement.SpaceEvenly, // 均分
-                    maxItemsInEachRow = 4 // 👈 改成一排 4 个！
+                    horizontalArrangement = Arrangement.SpaceEvenly, 
+                    maxItemsInEachRow = 4 
                 ) {
                     actions.forEach { action ->
                         Column(
                             horizontalAlignment = Alignment.CenterHorizontally,
                             modifier = Modifier
-                                .width(72.dp) // 👈 每列宽度缩小，刚好够一行 4 个
+                                .width(72.dp) 
                                 .padding(vertical = 6.dp)
                                 .clip(RoundedCornerShape(10.dp))
                                 .clickable {
@@ -109,7 +110,6 @@ fun EntryActionMenu(
                                 }
                                 .padding(4.dp)
                         ) {
-                            // 图标底板
                             Box(
                                 modifier = Modifier
                                     .size(34.dp)
@@ -127,11 +127,10 @@ fun EntryActionMenu(
                                 )
                             }
                             Spacer(Modifier.height(4.dp))
-                            // 文字稍微缩小，防止挤到下一行
                             Text(
                                 text = action.label,
                                 color = if (action.danger) SunColors.Danger else SunColors.TextSecondary,
-                                fontSize = 10.sp, // 👈 字体降到 10sp
+                                fontSize = 10.sp, 
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
