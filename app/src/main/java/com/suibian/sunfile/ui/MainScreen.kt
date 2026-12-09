@@ -2409,7 +2409,7 @@ private fun TopBar(
             Spacer(Modifier.height(1.dp))
             // MT 的副标题就是一行纯文字，不挂图标，读起来更快
             Text(
-                "文件夹:${pane.dirCount} ·文件:${pane.fileCount} ·储存: ${Fmt.sizeCompact(storageUsed)}/${Fmt.sizeCompact(storageTotal)}",
+                "文件夹: ${pane.dirCount} 文件: ${pane.fileCount} 储存:  ${Fmt.sizeCompact(storageUsed)}/${Fmt.sizeCompact(storageTotal)}",
                 color = SunColors.OnTopBarMuted,
                 fontSize = Mt.BarMeta,
                 maxLines = 1,
@@ -3186,24 +3186,43 @@ private fun BottomBar(
             Row(
                 Modifier.fillMaxWidth().height(Mt.BottomHeight),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.Center
-            ) {
-                if (!selecting) {
-                    BarIcon(Icons.AutoMirrored.Outlined.ArrowBack, "后退", canBack, onBack)
-                    BarIcon(Icons.AutoMirrored.Outlined.ArrowForward, "前进", canForward, onForward)
-                        Spacer(Modifier.weight(1f))
-                    BarIcon(Icons.Outlined.Add, "新建", true, onNew)
-                        Spacer(Modifier.weight(1f))
-                    BarIcon(
-                        Icons.Outlined.SwapHoriz,
-                        "同步窗口（长按过滤）",
-                        true,
-                        onSync,
-                        active = filterActive,
-                        onLongClick = onFilter
-                    )
-                    BarIcon(Icons.Outlined.ArrowUpward, "上一级（长按跳转路径）", canUp, onUp, onLongClick = onGoto)
-                } else {
+                horizontalArrangement = Arrangement.SpaceEvenly
+            ){
+            if (!selecting) {
+                    // 👇 左侧：只放后退、前进，用 SpaceEvenly 均分左半边
+                    Row(
+                        Modifier.weight(1f),
+                        horizontalArrangement = Arrangement.SpaceEvenly,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        BarIcon(Icons.AutoMirrored.Outlined.ArrowBack, "后退", canBack, onBack)
+                        BarIcon(Icons.AutoMirrored.Outlined.ArrowForward, "前进", canForward, onForward)
+                    }
+
+                    // 👇 正中间：绝对居中的加号，死死对准上面那条分割线
+                    Box(
+                        Modifier.weight(1f),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        BarIcon(Icons.Outlined.Add, "新建", true, onNew)
+                    }
+
+                    // 👇 右侧：只放同步、上一级，均分右半边
+                    Row(
+                        Modifier.weight(1f),
+                        horizontalArrangement = Arrangement.SpaceEvenly,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        BarIcon(
+                            Icons.Outlined.SwapHoriz,
+                            "同步窗口（长按过滤）",
+                            true,
+                            onSync,
+                            active = filterActive,
+                            onLongClick = onFilter
+                        )
+                        BarIcon(Icons.Outlined.ArrowUpward, "上一级（长按跳转路径）", canUp, onUp, onLongClick = onGoto)
+                    }else {
                     BarIcon(Icons.Outlined.ContentCopy, "复制", true, onCopy)
                     BarIcon(Icons.Outlined.ContentCut, "剪切", true, onCut)
                     BarIcon(Icons.Outlined.DriveFileRenameOutline, "重命名", selectedCount == 1, onRename)
