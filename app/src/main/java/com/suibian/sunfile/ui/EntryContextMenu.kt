@@ -21,7 +21,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.suibian.sunfile.data.FileEntry
 import com.suibian.sunfile.ui.theme.SunColors
-
+import com.suibian.sunfile.ui.components.FileTypeBadge
+import com.suibian.sunfile.ui.theme.SunShapes
+import com.suibian.sunfile.util.Fmt
 /** 长按菜单中的一项 */
 class EntryAction(
     val icon: ImageVector,
