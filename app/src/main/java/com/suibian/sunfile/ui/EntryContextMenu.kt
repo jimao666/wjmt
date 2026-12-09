@@ -20,10 +20,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.suibian.sunfile.data.FileEntry
-import com.suibian.sunfile.ui.theme.SunColors
 import com.suibian.sunfile.ui.components.FileTypeBadge
-import com.suibian.sunfile.ui.theme.SunShapes
+import com.suibian.sunfile.ui.theme.SunColors
 import com.suibian.sunfile.util.Fmt
+
 /** 长按菜单中的一项 */
 class EntryAction(
     val icon: ImageVector,
@@ -47,64 +47,84 @@ fun EntryActionMenu(
             .fillMaxSize()
             .background(Color.Black.copy(alpha = 0.4f))
             .clickable { onDismiss() },
-        contentAlignment = Alignment.Center // 👈 屏幕正中间
+        contentAlignment = Alignment.Center // 👈 居中
     ) {
         Surface(
             modifier = Modifier
-                .padding(horizontal = 24.dp)
-                .widthIn(max = if (stack.isNotEmpty()) 320.dp else 280.dp), // 多选时宽一点
-            shape = RoundedCornerShape(24.dp),
+                .padding(horizontal = 32.dp)
+                .widthIn(max = 300.dp), // 紧凑宽度
+            shape = RoundedCornerShape(20.dp),
             color = SunColors.Surface4,
-            tonalElevation = 12.dp
+            tonalElevation = 8.dp
         ) {
-            Column(Modifier.padding(16.dp)) {
-                // 👇 头部区域：单选显示名字，多选显示原来的堆叠卡
-                if (stack.isNotEmpty()) {
-                    StackedHeader(stack) // 这里调用原作者写好的多选堆叠头
-                    HorizontalDivider(color = SunColors.Hairline, thickness = 0.5.dp)
-                } else {
-                    Text(
-                        text = entry.name,
-                        color = SunColors.TextPrimary,
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.Medium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(bottom = 12.dp)
-                    )
-                    HorizontalDivider(color = SunColors.Hairline, thickness = 0.5.dp)
+            Column(Modifier.padding(12.dp)) {
+                // 👇 这就是你截图里的顶部信息栏！加回来了！
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    FileTypeBadge(entry.file, entry.isDir, 32.dp)
+                    Spacer(Modifier.width(10.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            entry.name,
+                            color = SunColors.TextPrimary,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            if (entry.isDir) "文件夹" else Fmt.size(entry.size),
+                            color = SunColors.TextTertiary,
+                            fontSize = 10.sp
+                        )
+                    }
                 }
                 
-                // 👇 核心动作列表
+                HorizontalDivider(color = SunColors.Hairline, thickness = 0.5.dp, modifier = Modifier.padding(vertical = 6.dp))
+                
+                // 👇 下面是咱们改的紧凑双排网格
                 FlowRow(
-                    modifier = Modifier.fillMaxWidth().padding(top = 12.dp),
+                    modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
                     horizontalArrangement = Arrangement.SpaceEvenly,
-                    maxItemsInEachRow = 2 // 👈 依然保持双排
+                    maxItemsInEachRow = 2 // 一排 2 个
                 ) {
                     actions.forEach { action ->
                         Column(
                             horizontalAlignment = Alignment.CenterHorizontally,
                             modifier = Modifier
-                                .width(100.dp)
-                                .padding(vertical = 8.dp)
-                                .clip(RoundedCornerShape(12.dp))
+                                .width(110.dp) // 固定宽度对齐
+                                .padding(vertical = 6.dp)
+                                .clip(RoundedCornerShape(10.dp))
                                 .clickable {
                                     onDismiss()
                                     action.onClick()
                                 }
-                                .padding(6.dp)
+                                .padding(4.dp)
                         ) {
-                            Icon(
-                                imageVector = action.icon,
-                                contentDescription = action.label,
-                                tint = if (action.danger) SunColors.Danger else SunColors.Accent,
-                                modifier = Modifier.size(28.dp)
-                            )
-                            Spacer(Modifier.height(6.dp))
+                            // 给图标加点小巧思
+                            Box(
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .background(
+                                        color = if (action.danger) SunColors.Danger.copy(alpha = 0.1f) else SunColors.AccentSoft,
+                                        shape = RoundedCornerShape(10.dp)
+                                    ),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = action.icon,
+                                    contentDescription = action.label,
+                                    tint = if (action.danger) SunColors.Danger else SunColors.Accent,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                            Spacer(Modifier.height(4.dp))
                             Text(
                                 text = action.label,
                                 color = if (action.danger) SunColors.Danger else SunColors.TextSecondary,
-                                fontSize = 11.sp,
+                                fontSize = 10.5.sp,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
