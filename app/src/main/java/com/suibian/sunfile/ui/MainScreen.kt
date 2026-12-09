@@ -3191,7 +3191,7 @@ private fun BottomBar(
                 if (!selecting) {
                     BarIcon(Icons.AutoMirrored.Outlined.ArrowBack, "后退", canBack, onBack)
                     BarIcon(Icons.AutoMirrored.Outlined.ArrowForward, "前进", canForward, onForward)
-Box(Modifier.padding(start = 2.dp)) {
+Box(Modifier.padding(start = 8.dp)) {
     BarIcon(Icons.Outlined.Add, "新建", true, onNew)
 }
                     BarIcon(
