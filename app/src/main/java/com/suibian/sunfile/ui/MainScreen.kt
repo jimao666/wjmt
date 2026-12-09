@@ -3175,69 +3175,49 @@ private fun BottomBar(
                 MiniChip("类选", onSimilar)
             }
         }
-AnimatedContent(
-    targetState = selectionMode,
-    transitionSpec = {
-        (fadeIn(tween(Motion.Base)) + slideInVertically(tween(Motion.Base)) { it / 3 }) togetherWith
-            fadeOut(tween(Motion.Fast))
-    },
-    label = "bottomBar"
-) { selecting ->
-    Row(
-        // 👇 把 Mt.BottomHeight 换成 42.dp，直接压扁底栏
-        Modifier.fillMaxWidth().height(42.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        if (!selecting) {
-            // 👇 左侧：只放后退、前进
-            Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
-                Row {
+        AnimatedContent(
+            targetState = selectionMode,
+            transitionSpec = {
+                (fadeIn(tween(Motion.Base)) + slideInVertically(tween(Motion.Base)) { it / 3 }) togetherWith
+                    fadeOut(tween(Motion.Fast))
+            },
+            label = "bottomBar"
+        ) { selecting ->
+            Row(
+                Modifier.fillMaxWidth().height(Mt.BottomHeight),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceEvenly
+            ) {
+                if (!selecting) {
                     BarIcon(Icons.AutoMirrored.Outlined.ArrowBack, "后退", canBack, onBack)
                     BarIcon(Icons.AutoMirrored.Outlined.ArrowForward, "前进", canForward, onForward)
-                }
-            }
-
-            // 👇 中间：绝对居中的加号
-            Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
-                BarIcon(Icons.Outlined.Add, "新建", true, onNew)
-            }
-
-            // 👇 右侧：只放同步、上一级
-            Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
-                Row {
+                    BarIcon(Icons.Outlined.Add, "新建", true, onNew)
                     BarIcon(
                         Icons.Outlined.SwapHoriz,
-                        "同步窗口",
+                        "同步窗口（长按过滤）",
                         true,
                         onSync,
                         active = filterActive,
                         onLongClick = onFilter
                     )
-                    BarIcon(Icons.Outlined.ArrowUpward, "上一级", canUp, onUp, onLongClick = onGoto)
-                }
-            }
-        } else {
-            // 多选模式下均分排列
-            Row(
-                Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceEvenly,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                BarIcon(Icons.Outlined.ContentCopy, "复制", true, onCopy)
-                BarIcon(Icons.Outlined.ContentCut, "剪切", true, onCut)
-                BarIcon(Icons.Outlined.DriveFileRenameOutline, "重命名", selectedCount == 1, onRename)
-                BarIcon(Icons.Outlined.Delete, "删除", true, onDelete, danger = true)
-                Box {
-                    BarIcon(Icons.Outlined.MoreVert, "更多", true, { moreOpen = true })
-                    DropdownMenu(expanded = moreOpen, onDismissRequest = { moreOpen = false }) {
-                        MenuLine("压缩", Icons.Outlined.Archive) { moreOpen = false; onCompress() }
-                        MenuLine("批量重命名", Icons.Outlined.DriveFileRenameOutline) { moreOpen = false; onBatchRename() }
-                        MenuLine("分享", Icons.Outlined.Share) { moreOpen = false; onShare() }
-                        if (selectedCount == 2) {
-                            MenuLine("对比分析器", Icons.Outlined.SwapHoriz) { moreOpen = false; onCompare() }
+                    BarIcon(Icons.Outlined.ArrowUpward, "上一级（长按跳转路径）", canUp, onUp, onLongClick = onGoto)
+                } else {
+                    BarIcon(Icons.Outlined.ContentCopy, "复制", true, onCopy)
+                    BarIcon(Icons.Outlined.ContentCut, "剪切", true, onCut)
+                    BarIcon(Icons.Outlined.DriveFileRenameOutline, "重命名", selectedCount == 1, onRename)
+                    BarIcon(Icons.Outlined.Delete, "删除", true, onDelete, danger = true)
+                    Box {
+                        BarIcon(Icons.Outlined.MoreVert, "更多", true, { moreOpen = true })
+                        DropdownMenu(expanded = moreOpen, onDismissRequest = { moreOpen = false }) {
+                            MenuLine("压缩", Icons.Outlined.Archive) { moreOpen = false; onCompress() }
+                            MenuLine("批量重命名", Icons.Outlined.DriveFileRenameOutline) { moreOpen = false; onBatchRename() }
+                            MenuLine("分享", Icons.Outlined.Share) { moreOpen = false; onShare() }
+                            if (selectedCount == 2) {
+                                MenuLine("对比分析器", Icons.Outlined.SwapHoriz) { moreOpen = false; onCompare() }
+                            }
+                            MenuLine("属性", Icons.Outlined.Info) { moreOpen = false; onProperties() }
+                            MenuLine("取消选择", Icons.Outlined.Close) { moreOpen = false; onCancel() }
                         }
-                        MenuLine("属性", Icons.Outlined.Info) { moreOpen = false; onProperties() }
-                        MenuLine("取消选择", Icons.Outlined.Close) { moreOpen = false; onCancel() }
                     }
                 }
             }
