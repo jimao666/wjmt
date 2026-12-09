@@ -3175,82 +3175,63 @@ private fun BottomBar(
                 MiniChip("类选", onSimilar)
             }
         }
-AnimatedContent(
-    targetState = selectionMode,
-    transitionSpec = {
-        (fadeIn(tween(Motion.Base)) + slideInVertically(tween(Motion.Base)) { it / 3 }) togetherWith
-            fadeOut(tween(Motion.Fast))
-    },
-    label = "bottomBar"
-) { selecting ->
-    Row(
-        Modifier.fillMaxWidth().height(Mt.BottomHeight),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        if (!selecting) {
-            // 👇 左侧：宽占 1/3，均匀排开
+        AnimatedContent(
+            targetState = selectionMode,
+            transitionSpec = {
+                (fadeIn(tween(Motion.Base)) + slideInVertically(tween(Motion.Base)) { it / 3 }) togetherWith
+                    fadeOut(tween(Motion.Fast))
+            },
+            label = "bottomBar"
+        ) { selecting ->
             Row(
-                Modifier.weight(1f),
-                horizontalArrangement = Arrangement.SpaceEvenly,
-                verticalAlignment = Alignment.CenterVertically
+                Modifier.fillMaxWidth().height(Mt.BottomHeight),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceEvenly
             ) {
-                BarIcon(Icons.AutoMirrored.Outlined.ArrowBack, "后退", canBack, onBack)
-                BarIcon(Icons.AutoMirrored.Outlined.ArrowForward, "前进", canForward, onForward)
-            }
+                if (!selecting) {
+    // 👈 左边三分之一：宽占一份，把图标挤在边缘
+    Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+        Row {
+            BarIcon(Icons.AutoMirrored.Outlined.ArrowBack, "后退", canBack, onBack)
+            BarIcon(Icons.AutoMirrored.Outlined.ArrowForward, "前进", canForward, onForward)
+        }
+    }
 
-            // 👇 中间：宽占 1/3，只放一个加号，绝对正中
-            Box(
-                Modifier.weight(1f),
-                contentAlignment = Alignment.Center
-            ) {
-                BarIcon(Icons.Outlined.Add, "新建", true, onNew)
-            }
+    // 👈 中间三分之一：绝对正中心
+    Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
+        BarIcon(Icons.Outlined.Add, "新建", true, onNew)
+    }
 
-            // 👇 右侧：宽占 1/3，均匀排开
-            Row(
-                Modifier.weight(1f),
-                horizontalArrangement = Arrangement.SpaceEvenly,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                BarIcon(
-                    Icons.Outlined.SwapHoriz,
-                    "同步窗口（长按过滤）",
-                    true,
-                    onSync,
-                    active = filterActive,
-                    onLongClick = onFilter
-                )
-                BarIcon(Icons.Outlined.ArrowUpward, "上一级（长按跳转路径）", canUp, onUp, onLongClick = onGoto)
-            }
-        } else {
-            // 多选模式保持原本的 SpaceEvenly 均分
-            Row(
-                Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceEvenly,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                BarIcon(Icons.Outlined.ContentCopy, "复制", true, onCopy)
-                BarIcon(Icons.Outlined.ContentCut, "剪切", true, onCut)
-                BarIcon(Icons.Outlined.DriveFileRenameOutline, "重命名", selectedCount == 1, onRename)
-                BarIcon(Icons.Outlined.Delete, "删除", true, onDelete, danger = true)
-                Box {
-                    BarIcon(Icons.Outlined.MoreVert, "更多", true, { moreOpen = true })
-                    DropdownMenu(expanded = moreOpen, onDismissRequest = { moreOpen = false }) {
-                        MenuLine("压缩", Icons.Outlined.Archive) { moreOpen = false; onCompress() }
-                        MenuLine("批量重命名", Icons.Outlined.DriveFileRenameOutline) { moreOpen = false; onBatchRename() }
-                        MenuLine("分享", Icons.Outlined.Share) { moreOpen = false; onShare() }
-                        if (selectedCount == 2) {
-                            MenuLine("对比分析器", Icons.Outlined.SwapHoriz) { moreOpen = false; onCompare() }
+    // 👈 右边三分之一：宽占一份，把图标挤在边缘
+    Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) {
+        Row {
+            BarIcon(Icons.Outlined.SwapHoriz, "同步窗口", true, onSync, active = filterActive, onLongClick = onFilter)
+            BarIcon(Icons.Outlined.ArrowUpward, "上一级", canUp, onUp, onLongClick = onGoto)
+        }
+    }else {
+                    BarIcon(Icons.Outlined.ContentCopy, "复制", true, onCopy)
+                    BarIcon(Icons.Outlined.ContentCut, "剪切", true, onCut)
+                    BarIcon(Icons.Outlined.DriveFileRenameOutline, "重命名", selectedCount == 1, onRename)
+                    BarIcon(Icons.Outlined.Delete, "删除", true, onDelete, danger = true)
+                    Box {
+                        BarIcon(Icons.Outlined.MoreVert, "更多", true, { moreOpen = true })
+                        DropdownMenu(expanded = moreOpen, onDismissRequest = { moreOpen = false }) {
+                            MenuLine("压缩", Icons.Outlined.Archive) { moreOpen = false; onCompress() }
+                            MenuLine("批量重命名", Icons.Outlined.DriveFileRenameOutline) { moreOpen = false; onBatchRename() }
+                            MenuLine("分享", Icons.Outlined.Share) { moreOpen = false; onShare() }
+                            if (selectedCount == 2) {
+                                MenuLine("对比分析器", Icons.Outlined.SwapHoriz) { moreOpen = false; onCompare() }
+                            }
+                            MenuLine("属性", Icons.Outlined.Info) { moreOpen = false; onProperties() }
+                            MenuLine("取消选择", Icons.Outlined.Close) { moreOpen = false; onCancel() }
                         }
-                        MenuLine("属性", Icons.Outlined.Info) { moreOpen = false; onProperties() }
-                        MenuLine("取消选择", Icons.Outlined.Close) { moreOpen = false; onCancel() }
                     }
                 }
             }
         }
     }
 }
-}
+
 @Composable
 private fun MenuLine(label: String, icon: ImageVector, onClick: () -> Unit) {
     DropdownMenuItem(
