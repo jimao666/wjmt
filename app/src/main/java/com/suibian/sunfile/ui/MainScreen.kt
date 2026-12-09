@@ -3250,7 +3250,7 @@ AnimatedContent(
         }
     }
 }
-
+}
 @Composable
 private fun MenuLine(label: String, icon: ImageVector, onClick: () -> Unit) {
     DropdownMenuItem(
