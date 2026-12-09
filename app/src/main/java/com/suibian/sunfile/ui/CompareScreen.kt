@@ -2,183 +2,400 @@ package com.suibian.sunfile.ui
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Icon
-import androidx.compose.material3.Surface
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.suibian.sunfile.data.FileEntry
+import com.suibian.sunfile.data.Compare
+import com.suibian.sunfile.data.CompareResult
+import com.suibian.sunfile.data.Diff
 import com.suibian.sunfile.ui.theme.SunColors
+import com.suibian.sunfile.ui.theme.pageBackground
+import com.suibian.sunfile.ui.theme.SunShapes
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
 
-/** 长按菜单中的一项 */
-class EntryAction(
-    val icon: ImageVector,
-    val label: String,
-    val hint: String? = null,
-    val danger: Boolean = false,
-    val onClick: () -> Unit
-)
-
-@OptIn(ExperimentalLayoutApi::class)
+/**
+ * 对比分析器。
+ *
+ * 主体是上下两个文件窗口：上面是左文件（旧），下面是右文件（新，作为主文件）。
+ * 差异按行对齐后同步滚动 —— 红色标「上方存在而下方没有 / 两处不同」，
+ * 绿色标「下方新增」，虚线占位块表示该侧这一行不存在。
+ * 上下窗口共享同一个滚动位置，滚一个另一个跟着走，永远看到同一处差异。
+ */
 @Composable
-fun EntryActionMenu(
-    entry: FileEntry,
-    anchor: Offset,
-    actions: List<EntryAction>,
-    onDismiss: () -> Unit,
-    stack: List<FileEntry> = emptyList()
-) {
-    Box(
-        Modifier
-            .fillMaxSize()
-            .background(Color.Black.copy(alpha = 0.4f))
-            .clickable { onDismiss() },
-        contentAlignment = Alignment.Center // 👈 屏幕正中间
-    ) {
-        Surface(
-            modifier = Modifier
-                .padding(horizontal = 24.dp)
-                .widthIn(max = if (stack.isNotEmpty()) 320.dp else 280.dp), // 多选时宽一点
-            shape = RoundedCornerShape(24.dp),
-            color = SunColors.Surface4,
-            tonalElevation = 12.dp
-        ) {
-            Column(Modifier.padding(16.dp)) {
-                // 👇 头部区域：单选显示名字，多选显示原来的堆叠卡
-                if (stack.isNotEmpty()) {
-                    StackedHeader(stack) // 这里调用原作者写好的多选堆叠头
-                    HorizontalDivider(color = SunColors.Hairline, thickness = 0.5.dp)
-                } else {
-                    Text(
-                        text = entry.name,
-                        color = SunColors.TextPrimary,
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.Medium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(bottom = 12.dp)
-                    )
-                    HorizontalDivider(color = SunColors.Hairline, thickness = 0.5.dp)
-                }
-                
-                // 👇 核心动作列表
-                FlowRow(
-                    modifier = Modifier.fillMaxWidth().padding(top = 12.dp),
-                    horizontalArrangement = Arrangement.SpaceEvenly,
-                    maxItemsInEachRow = 2 // 👈 依然保持双排
-                ) {
-                    actions.forEach { action ->
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            modifier = Modifier
-                                .width(100.dp)
-                                .padding(vertical = 8.dp)
-                                .clip(RoundedCornerShape(12.dp))
-                                .clickable {
-                                    onDismiss()
-                                    action.onClick()
-                                }
-                                .padding(6.dp)
-                        ) {
-                            Icon(
-                                imageVector = action.icon,
-                                contentDescription = action.label,
-                                tint = if (action.danger) SunColors.Danger else SunColors.Accent,
-                                modifier = Modifier.size(28.dp)
-                            )
-                            Spacer(Modifier.height(6.dp))
-                            Text(
-                                text = action.label,
-                                color = if (action.danger) SunColors.Danger else SunColors.TextSecondary,
-                                fontSize = 11.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    }
-                }
+fun CompareOverlay(left: File, right: File, onClose: () -> Unit) {
+    var hex by remember { mutableStateOf(false) }
+    var saveTick by remember { mutableIntStateOf(0) }
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+
+    val result by produceState<CompareResult?>(initialValue = null, left, right) {
+        value = withContext(Dispatchers.IO) {
+            runCatching { Compare.of(left, right) }
+                .getOrElse { CompareResult.Failed(it.message ?: "对比失败") }
+        }
+    }
+
+    OverlayShell(
+        title = "对比分析器",
+        subtitle = if (hex) "${left.name}  ↔  ${right.name}" else "上：${left.name}   下：${right.name}",
+        onClose = onClose,
+        actions = {
+            if (hex) {
+                Text(
+                    "保存",
+                    color = SunColors.Accent,
+                    fontSize = 12.5.sp,
+                    modifier = Modifier
+                        .clickable { saveTick++ }
+                        .padding(horizontal = 10.dp, vertical = 6.dp)
+                )
             }
+            Text(
+                if (hex) "逐行" else "HEX",
+                color = SunColors.TextSecondary,
+                fontSize = 12.5.sp,
+                modifier = Modifier
+                    .clickable {
+                        hex = !hex
+                        saveTick = 0
+                    }
+                    .padding(horizontal = 10.dp, vertical = 6.dp)
+            )
+        }
+    ) {
+        if (hex) {
+            HexCompareBody(left, right, saveTick) {
+                android.widget.Toast
+                    .makeText(ctx, "已写回 ${right.name}", android.widget.Toast.LENGTH_SHORT)
+                    .show()
+            }
+            return@OverlayShell
+        }
+        when (val r = result) {
+            null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                CircularProgressIndicator(Modifier.size(22.dp), color = SunColors.Accent, strokeWidth = 2.dp)
+            }
+
+            is CompareResult.Failed -> Box(
+                Modifier.fillMaxSize().padding(24.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(r.message, color = SunColors.TextSecondary, fontSize = 12.sp)
+            }
+
+            is CompareResult.Report -> ReportBody(r)
+
+            is CompareResult.TextDiff -> AnalyzerBody(r, left, right)
         }
     }
 }
-/**
- * 多选时的堆叠文件头。
- *
- * 一次选中十几个文件后，「这是哪个文件的菜单」变得没有意义 —— 菜单作用于全部。
- * 所以这里不做成列表，而是三张叠起来的卡：当前这张清晰，上下各露出一条边，
- * 手指上下滑就换一张，右下角标出「3 / 12」。滑动的只是展示，操作对象始终是全部。
- */
-@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+
+/** 文件夹 / 压缩包 / 二进制：清单式报告 */
 @Composable
-private fun StackedHeader(files: List<FileEntry>) {
-    val state = androidx.compose.foundation.pager.rememberPagerState { files.size }
-    Column(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp)) {
-        androidx.compose.foundation.pager.VerticalPager(
-            state = state,
-            pageSize = androidx.compose.foundation.pager.PageSize.Fixed(52.dp),
-            modifier = Modifier.fillMaxWidth().height(58.dp),
-            pageSpacing = 4.dp
-        ) { page ->
-            val f = files[page]
-            val selected = page == state.currentPage
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .height(50.dp)
-                    .clip(SunShapes.Small)
-                    .background(
-                        if (selected) SunColors.AccentSoft
-                        else SunColors.Surface2.copy(alpha = 0.55f)
-                    )
-                    .padding(horizontal = 9.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                FileTypeBadge(f.file, f.isDir, 26.dp)
-                Spacer(Modifier.width(9.dp))
-                Column(Modifier.weight(1f)) {
-                    Text(
-                        f.name,
-                        color = if (selected) SunColors.Accent else SunColors.TextPrimary,
-                        fontSize = 12.5.sp,
-                        fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Text(
-                        if (f.isDir) "文件夹" else Fmt.size(f.size),
-                        color = SunColors.TextTertiary,
-                        fontSize = 9.5.sp,
-                        maxLines = 1
-                    )
-                }
+private fun ReportBody(r: CompareResult.Report) {
+    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(12.dp)) {
+        item {
+            Text(
+                r.title,
+                color = SunColors.TextPrimary,
+                fontSize = 13.sp,
+                modifier = Modifier.padding(bottom = 8.dp)
+            )
+        }
+        itemsIndexed(r.body.split('\n')) { _, line ->
+            Text(
+                line.ifEmpty { " " },
+                color = when {
+                    line.startsWith("仅左侧") -> SunColors.Danger
+                    line.startsWith("仅右侧") -> Color(0xFF2FA36B)
+                    line.startsWith("大小不同") || line.startsWith("类型不同") -> SunColors.Accent
+                    else -> SunColors.TextSecondary
+                },
+                fontSize = 10.sp,
+                lineHeight = 16.sp,
+                fontFamily = FontFamily.Monospace
+            )
+        }
+    }
+}
+
+@Composable
+private fun AnalyzerBody(diff: CompareResult.TextDiff, left: File, right: File) {
+    val rows = diff.rows
+    val (add, del, same) = remember(rows) { Diff.stats(rows) }
+    val topState = rememberLazyListState()
+    val bottomState = rememberLazyListState()
+    val scope = rememberCoroutineScope()
+    var diffIndex by remember(rows) { mutableIntStateOf(0) }
+
+    val diffRows = remember(rows) { rows.indices.filter { rows[it].op != Diff.Op.SAME } }
+    LaunchedEffect(diffRows.size) {
+        if (diffRows.isEmpty()) diffIndex = 0 else diffIndex = diffIndex.coerceIn(0, diffRows.size - 1)
+    }
+
+    // 双向同步滚动：谁在动就把另一个跟过去
+    SyncScroll(topState, bottomState)
+    SyncScroll(bottomState, topState)
+
+    fun jumpTo(rowIndex: Int) {
+        if (rowIndex !in rows.indices) return
+        scope.launch {
+            topState.scrollToItem(rowIndex)
+            bottomState.scrollToItem(rowIndex)
+        }
+    }
+
+    Column(Modifier.fillMaxSize()) {
+        // ---- 状态条 ----
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .height(38.dp)
+                .background(SunColors.Surface2)
+                .padding(horizontal = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Text(
+                "差异 ${add + del} 处",
+                color = SunColors.Danger,
+                fontSize = 10.5.sp,
+                fontFamily = FontFamily.Monospace
+            )
+            Text("新增 $add", color = Color(0xFF2FA36B), fontSize = 10.5.sp, fontFamily = FontFamily.Monospace)
+            Text("删除 $del", color = SunColors.Danger, fontSize = 10.5.sp, fontFamily = FontFamily.Monospace)
+            Text("相同 $same 行", color = SunColors.TextTertiary, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
+            Spacer(Modifier.weight(1f))
+            if (diffRows.isNotEmpty()) {
+                Text(
+                    "上一处",
+                    color = SunColors.Accent,
+                    fontSize = 10.5.sp,
+                    modifier = Modifier
+                        .clip(SunShapes.Small)
+                        .clickable {
+                            diffIndex = (diffIndex - 1 + diffRows.size) % diffRows.size
+                            jumpTo(diffRows[diffIndex])
+                        }
+                        .padding(horizontal = 7.dp, vertical = 5.dp)
+                )
+                Text(
+                    "下一处",
+                    color = SunColors.Accent,
+                    fontSize = 10.5.sp,
+                    modifier = Modifier
+                        .clip(SunShapes.Small)
+                        .clickable {
+                            diffIndex = (diffIndex + 1) % diffRows.size
+                            jumpTo(diffRows[diffIndex])
+                        }
+                        .padding(horizontal = 7.dp, vertical = 5.dp)
+                )
             }
         }
-        Spacer(Modifier.height(3.dp))
-        Row(verticalAlignment = Alignment.CenterVertically) {
+
+        // ---- 上窗口：左文件 ----
+        WindowHeader(name = left.name, tag = "对比文件", accent = SunColors.TextSecondary)
+        LazyColumn(
+            state = topState,
+            modifier = Modifier.weight(1f).fillMaxWidth().pageBackground()
+        ) {
+            itemsIndexed(rows) { _, row ->
+                val gone = row.op == Diff.Op.ADD     // 该行只存在于下方
+                DiffLine(
+                    text = if (gone) "" else row.text,
+                    line = row.oldLine,
+                    side = Side.TOP,
+                    kind = when {
+                        gone -> LineKind.PLACEHOLDER
+                        row.op == Diff.Op.DEL -> LineKind.CHANGED
+                        else -> LineKind.SAME
+                    }
+                )
+            }
+        }
+
+        // ---- 中间分隔：明确「下窗口为主」 ----
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .height(24.dp)
+                .background(SunColors.Surface2)
+                .padding(horizontal = 10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(Modifier.weight(1f).height(1.dp).background(SunColors.Hairline))
+            Text("  下窗口为主文件  ", color = SunColors.TextTertiary, fontSize = 9.sp)
+            Box(Modifier.weight(1f).height(1.dp).background(SunColors.Hairline))
+        }
+
+        // ---- 下窗口：右文件（主） ----
+        WindowHeader(name = right.name, tag = "主文件", accent = SunColors.FileName)
+        LazyColumn(
+            state = bottomState,
+            modifier = Modifier.weight(1f).fillMaxWidth().pageBackground()
+        ) {
+            itemsIndexed(rows) { _, row ->
+                val gone = row.op == Diff.Op.DEL     // 该行只存在于上方
+                DiffLine(
+                    text = if (gone) "" else row.text,
+                    line = row.newLine,
+                    side = Side.BOTTOM,
+                    kind = when {
+                        gone -> LineKind.PLACEHOLDER
+                        row.op == Diff.Op.ADD -> LineKind.CHANGED
+                        else -> LineKind.SAME
+                    }
+                )
+            }
+        }
+
+        if (diff.truncated) {
             Text(
-                "已选 ${files.size} 项 · 上下滑动查看",
+                "文件较大，仅对比前 1.5 MB",
                 color = SunColors.TextTertiary,
-                fontSize = 9.5.sp,
-                modifier = Modifier.weight(1f)
-            )
-            Text(
-                "${state.currentPage + 1} / ${files.size}",
-                color = SunColors.Accent,
-                fontSize = 9.5.sp,
-                fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace
+                fontSize = 9.sp,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(SunColors.Surface2)
+                    .padding(horizontal = 12.dp, vertical = 5.dp)
             )
         }
+    }
+}
+
+private enum class Side { TOP, BOTTOM }
+
+private enum class LineKind { SAME, CHANGED, PLACEHOLDER }
+
+@Composable
+private fun WindowHeader(name: String, tag: String, accent: Color) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .height(28.dp)
+            .background(SunColors.Surface1)
+            .padding(horizontal = 10.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            name,
+            color = accent,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.Medium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f, fill = false)
+        )
+        Spacer(Modifier.width(6.dp))
+        Text(
+            tag,
+            color = SunColors.TextTertiary,
+            fontSize = 8.5.sp,
+            modifier = Modifier
+                .clip(SunShapes.Pill)
+                .background(SunColors.Surface3)
+                .padding(horizontal = 6.dp, vertical = 1.dp)
+        )
+    }
+}
+
+/**
+ * 一行差异：红色 = 上方存在而下方没有；绿色 = 下方新增。
+ * 占位行用极浅的红色块表示「这一侧本来没有这一行」，保证上下逐行对齐。
+ */
+@Composable
+private fun DiffLine(text: String, line: Int, side: Side, kind: LineKind) {
+    val red = SunColors.Danger
+    val green = Color(0xFF2FA36B)
+    val bg = when (kind) {
+        LineKind.SAME -> Color.Transparent
+        LineKind.CHANGED -> if (side == Side.TOP) red.copy(alpha = 0.16f) else green.copy(alpha = 0.16f)
+        LineKind.PLACEHOLDER -> red.copy(alpha = 0.06f)
+    }
+    val bar = when (kind) {
+        LineKind.SAME -> Color.Transparent
+        LineKind.CHANGED -> if (side == Side.TOP) red else green
+        LineKind.PLACEHOLDER -> red.copy(alpha = 0.35f)
+    }
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .height(19.dp)
+            .background(bg),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(Modifier.width(2.5.dp).fillMaxSize().background(bar))
+        Text(
+            if (line > 0) line.toString() else "",
+            color = SunColors.TextTertiary,
+            fontSize = 8.5.sp,
+            fontFamily = FontFamily.Monospace,
+            maxLines = 1,
+            modifier = Modifier.width(36.dp).padding(start = 5.dp)
+        )
+        Text(
+            if (kind == LineKind.PLACEHOLDER) "· · · 这一侧没有该行" else text.ifEmpty { " " },
+            color = when (kind) {
+                LineKind.PLACEHOLDER -> SunColors.TextTertiary.copy(alpha = 0.7f)
+                LineKind.CHANGED -> SunColors.TextPrimary
+                LineKind.SAME -> SunColors.TextSecondary
+            },
+            fontSize = 9.5.sp,
+            fontFamily = FontFamily.Monospace,
+            maxLines = 1,
+            overflow = TextOverflow.Clip,
+            modifier = Modifier.padding(end = 8.dp)
+        )
+    }
+}
+
+/** 两个列表的滚动位置互相同步，不会打架 */
+@Composable
+private fun SyncScroll(from: LazyListState, to: LazyListState) {
+    LaunchedEffect(from, to) {
+        snapshotFlow { from.firstVisibleItemIndex to from.firstVisibleItemScrollOffset }
+            .collect { (index, offset) ->
+                if (to.firstVisibleItemIndex != index || to.firstVisibleItemScrollOffset != offset) {
+                    runCatching { to.scrollToItem(index, offset) }
+                }
+            }
     }
 }
