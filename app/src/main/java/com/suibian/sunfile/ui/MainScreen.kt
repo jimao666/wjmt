@@ -1302,9 +1302,6 @@ fun MainScreen(
                     if (!multi) vm.selectOnly(entry)
                     vm.setClipboard(true)
                 })
-                                add(EntryAction(Icons.Outlined.Delete, "删除", danger = true) {
-                    dialog = DialogKind.Delete(paths)
-                })
                 if (!multi) {
                     add(EntryAction(Icons.Outlined.DriveFileRenameOutline, "重命名") {
                         dialog = DialogKind.Rename(target)
