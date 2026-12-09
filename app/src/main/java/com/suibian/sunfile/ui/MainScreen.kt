@@ -3189,26 +3189,21 @@ private fun BottomBar(
                 horizontalArrangement = Arrangement.SpaceEvenly
             ) {
                 if (!selecting) {
-    // 👈 左边三分之一：宽占一份，把图标挤在边缘
-    Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
-        Row {
-            BarIcon(Icons.AutoMirrored.Outlined.ArrowBack, "后退", canBack, onBack)
-            BarIcon(Icons.AutoMirrored.Outlined.ArrowForward, "前进", canForward, onForward)
-        }
-    }
-
-    // 👈 中间三分之一：绝对正中心
-    Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
-        BarIcon(Icons.Outlined.Add, "新建", true, onNew)
-    }
-
-    // 👈 右边三分之一：宽占一份，把图标挤在边缘
-    Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) {
-        Row {
-            BarIcon(Icons.Outlined.SwapHoriz, "同步窗口", true, onSync, active = filterActive, onLongClick = onFilter)
-            BarIcon(Icons.Outlined.ArrowUpward, "上一级", canUp, onUp, onLongClick = onGoto)
-        }
-    }else {
+                    BarIcon(Icons.AutoMirrored.Outlined.ArrowBack, "后退", canBack, onBack)
+                    BarIcon(Icons.AutoMirrored.Outlined.ArrowForward, "前进", canForward, onForward)
+Box(Modifier.padding(start = 2.dp)) {
+    BarIcon(Icons.Outlined.Add, "新建", true, onNew)
+}
+                    BarIcon(
+                        Icons.Outlined.SwapHoriz,
+                        "同步窗口（长按过滤）",
+                        true,
+                        onSync,
+                        active = filterActive,
+                        onLongClick = onFilter
+                    )
+                    BarIcon(Icons.Outlined.ArrowUpward, "上一级（长按跳转路径）", canUp, onUp, onLongClick = onGoto)
+                } else {
                     BarIcon(Icons.Outlined.ContentCopy, "复制", true, onCopy)
                     BarIcon(Icons.Outlined.ContentCut, "剪切", true, onCut)
                     BarIcon(Icons.Outlined.DriveFileRenameOutline, "重命名", selectedCount == 1, onRename)
