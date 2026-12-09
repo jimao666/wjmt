@@ -23,7 +23,7 @@ import com.suibian.sunfile.data.FileEntry
 import com.suibian.sunfile.ui.components.FileTypeBadge
 import com.suibian.sunfile.ui.theme.SunColors
 import com.suibian.sunfile.util.Fmt
-
+import com.suibian.sunfile.ui.theme.SunShapes
 /** 长按菜单中的一项 */
 class EntryAction(
     val icon: ImageVector,
