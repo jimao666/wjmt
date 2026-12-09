@@ -2404,14 +2404,16 @@ private fun TopBar(
                     lineHeight = 20.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
+modifier = Modifier.padding(start = 5.dp),
                 )
             }
             Spacer(Modifier.height(1.dp))
             // MT 的副标题就是一行纯文字，不挂图标，读起来更快
             Text(
-                "${pane.dirCount} 文件夹 · ${pane.fileCount} 文件 · ${Fmt.sizeCompact(storageUsed)}/${Fmt.sizeCompact(storageTotal)}",
+                "${pane.dirCount} 文件夹 · ${pane.fileCount} 文件 存储: ${Fmt.sizeCompact(storageUsed)}/${Fmt.sizeCompact(storageTotal)}",
                 color = SunColors.OnTopBarMuted,
                 fontSize = Mt.BarMeta,
+                modifier = Modifier.padding(start = 5.dp),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
@@ -3003,17 +3005,17 @@ private fun FileRow(
             .background(bg)
             .drawBehind {
                 // 分割线画在行内侧底边：不占布局高度，密度切换时行高不会被撑开
-                val t = 0.6.dp.toPx()
-                val y = size.height - t / 2f
-                when (skin.divider) {
-                    DividerMode.EDGE -> drawLine(hairline, Offset(0f, y), Offset(size.width, y), t)
-                    DividerMode.INSET -> drawLine(
-                        hairline,
-                        Offset(insetStart.toPx(), y),
-                        Offset(size.width, y),
-                        t
-                    )
-                    DividerMode.NONE -> Unit
+               // val t = 0.6.dp.toPx()
+          //      val y = size.height - t / 2f
+             //   when (skin.divider) {
+                   // DividerMode.EDGE -> drawLine(hairline, Offset(0f, y), Offset(size.width, y), t)
+                //    DividerMode.INSET -> drawLine(
+                  //      hairline,
+               //         Offset(insetStart.toPx(), y),
+                 //       Offset(size.width, y),
+             //           t
+                  //  )
+            //        DividerMode.NONE -> Unit
                 }
                 // 选中态只靠整行背景色表达：不画左侧竖条、不描边。
                 // 一屏多选十几项时，描边会连成一圈圈亮线，比背景色吵得多。
