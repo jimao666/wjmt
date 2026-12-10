@@ -1306,20 +1306,20 @@ fun MainScreen(
                         add(EntryAction(Icons.Outlined.OpenInNew, "打开方式…") { openWithTarget = target })
                     }
                 }
-// 👇 1. 复制到另一栏
+// 1. 复制到另一栏
 add(EntryAction(Icons.Outlined.ContentCopy, "复制到另一栏") {
     vm.copyToOtherPane(paths)
     android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
-        vm.setActive(1 - active) // 强制切换焦点到另一栏
+        vm.setActive(1 - active)
         val target = panes[1 - active].entries.lastOrNull()
         if (target != null) {
-            WangJiScrollTarget.path = target.path // 触发定位
-            vm.selectOnly(target)                 // 触发高亮
+            WangJiScrollTarget.path = target.path
+            vm.selectOnly(target)
         }
-    }, 500) // 延迟半秒等文件复制过去
+    }, 500)
 })
 
-// 👇 2. 移动到另一栏
+// 2. 移动到另一栏
 add(EntryAction(Icons.Outlined.ContentCut, "移动到另一栏") {
     vm.moveToOtherPane(paths)
     android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
@@ -1332,18 +1332,18 @@ add(EntryAction(Icons.Outlined.ContentCut, "移动到另一栏") {
     }, 500)
 })
 
-// 👇 3. 单纯复制（原地高亮）
+// 3. 复制 (原地高亮)
 add(EntryAction(Icons.Outlined.ContentCopy, if (multi) "复制这 ${paths.size} 项" else "复制") {
     if (!multi) vm.selectOnly(entry)
     vm.setClipboard(false)
-    WangJiScrollTarget.path = entry.path // 触发原地高亮
+    WangJiScrollTarget.path = entry.path 
 })
 
-// 👇 4. 单纯剪切（原地高亮）
+// 4. 剪切 (原地高亮)
 add(EntryAction(Icons.Outlined.ContentCut, if (multi) "剪切这 ${paths.size} 项" else "剪切") {
     if (!multi) vm.selectOnly(entry)
     vm.setClipboard(true)
-    WangJiScrollTarget.path = entry.path // 触发原地高亮
+    WangJiScrollTarget.path = entry.path 
 })
                 if (!multi) {
                     add(EntryAction(Icons.Outlined.DriveFileRenameOutline, "重命名") {
@@ -1631,39 +1631,41 @@ add(EntryAction(Icons.Outlined.ContentCut, if (multi) "剪切这 ${paths.size} �
     WangJiScrollTarget.path = newPath
 }
 
-is DialogKind.NewFolder, is DialogKind.NewFile -> WangJiCreateDialog(
-    onDismiss = { dialog = null },
-    onCreateFile = { name ->
-        dialog = null
-        vm.create(false, name) { file ->
-            if (file != null) {
-                WangJiScrollTarget.path = file.absolutePath
-                val entry = pane.entries.find { it.path == file.absolutePath }
-                if (entry != null) {
-                    vm.selectOnly(entry) // 选中
-                    vm.setActive(active)  // 强制激活当前栏，保证底色刷新
+is DialogKind.NewFolder, is DialogKind.NewFile -> {
+    WangJiCreateDialog(
+        onDismiss = { dialog = null },
+        onCreateFile = { name ->
+            dialog = null
+            vm.create(false, name) { file ->
+                if (file != null) {
+                    WangJiScrollTarget.path = file.absolutePath
+                    val entry = pane.entries.find { it.path == file.absolutePath }
+                    if (entry != null) {
+                        vm.selectOnly(entry)
+                        vm.setActive(active)
+                    }
+                    if (FileRepo.looksLikeText(file)) {
+                        editorOrigin = Offset.Zero
+                        editorTarget = file
+                    }
                 }
-                if (FileRepo.looksLikeText(file)) {
-                    editorOrigin = Offset.Zero
-                    editorTarget = file
+            }
+        },
+        onCreateFolder = { name ->
+            dialog = null
+            vm.create(true, name) { dir ->
+                if (dir != null) {
+                    WangJiScrollTarget.path = dir.absolutePath
+                    val entry = pane.entries.find { it.path == dir.absolutePath }
+                    if (entry != null) {
+                        vm.selectOnly(entry)
+                        vm.setActive(active)
+                    }
                 }
             }
         }
-    },
-    onCreateFolder = { name ->
-        dialog = null
-        vm.create(true, name) { dir ->
-            if (dir != null) {
-                WangJiScrollTarget.path = dir.absolutePath
-                val entry = pane.entries.find { it.path == dir.absolutePath }
-                if (entry != null) {
-                    vm.selectOnly(entry)
-                    vm.setActive(active)
-                }
-            }
-        }
-    }
-)
+    )
+}
         is DialogKind.Delete -> DeleteDialog(
             count = d.paths.size,
             names = d.paths.take(4).joinToString("\n") { File(it).name } +
