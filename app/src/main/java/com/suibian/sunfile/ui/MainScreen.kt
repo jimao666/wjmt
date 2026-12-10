@@ -2767,6 +2767,7 @@ androidx.compose.runtime.LaunchedEffect(WangJiScrollTarget.path, pane.entries) {
         val index = pane.entries.indexOfFirst { it.path == target }
         if (index != -1) {
             listState.animateScrollToItem(index) // 像 MT 一样滑过去
+   kotlinx.coroutines.delay(10000) 
             WangJiScrollTarget.path = null // 滚完清空标记
         }
     }
@@ -3003,16 +3004,21 @@ private fun FileRow(
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     var rowOrigin by remember { mutableStateOf(Offset.Zero) }
-    val bg by animateColorAsState(
-        targetValue = when {
-            selected -> SunColors.Selected
-            // 高亮模板不扩散水波纹，按压时整行压暗一层，更接近像素级管理器的手感
-            skin.press == PressMode.TINT && pressed -> SunColors.Hover
-            else -> Color.Transparent
-        },
-        animationSpec = tween(Motion.Fast),
-        label = "rowBg"
-    )
+// 👇 强行判断当前这一行，是不是咱们刚刚新建出来的那个文件/文件夹
+val isNewlyCreated = entry.path == WangJiScrollTarget.path
+
+val bg by animateColorAsState(
+    targetValue = when {
+        // 👇 核心修改：只要是多选选中的，或者刚刚新建的，统统给我亮起蓝色底！
+        selected || isNewlyCreated -> SunColors.Selected
+        
+        // 高亮模板不扩散水波纹，按压时整行压暗一层，更接近像素级管理器的手感
+        skin.press == PressMode.TINT && pressed -> SunColors.Hover
+        else -> Color.Transparent
+    },
+    animationSpec = tween(Motion.Fast),
+    label = "rowBg"
+)
     val ripple = if (skin.press == PressMode.RIPPLE) LocalIndication.current else null
     val insetStart = skin.rowGutter + skin.rowIcon + 11.dp
     Row(
