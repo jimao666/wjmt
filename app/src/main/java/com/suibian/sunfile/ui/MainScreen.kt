@@ -1630,42 +1630,41 @@ add(EntryAction(Icons.Outlined.ContentCut, if (multi) "剪切这 ${paths.size} �
     val newPath = java.io.File(d.file.parent, name).absolutePath
     WangJiScrollTarget.path = newPath
 }
+)
 // 👇 合并成这一个分支，不管建啥都弹这个窗口，里面的按钮自己决定建什么
-is DialogKind.NewFolder, is DialogKind.NewFile -> {
-    WangJiCreateDialog(
-        onDismiss = { dialog = null },
-        onCreateFile = { name ->
-            dialog = null
-            vm.create(false, name) { file ->
-                if (file != null) {
-                    WangJiScrollTarget.path = file.absolutePath
-                    val entry = pane.entries.find { it.path == file.absolutePath }
-                    if (entry != null) {
-                        vm.selectOnly(entry)
-                        vm.setActive(active)
-                    }
-                    if (FileRepo.looksLikeText(file)) {
-                        editorOrigin = Offset.Zero
-                        editorTarget = file
-                    }
+is DialogKind.NewFolder, is DialogKind.NewFile -> WangJiCreateDialog(
+    onDismiss = { dialog = null },
+    onCreateFile = { name ->
+        dialog = null
+        vm.create(false, name) { file ->
+            if (file != null) {
+                WangJiScrollTarget.path = file.absolutePath
+                val entry = pane.entries.find { it.path == file.absolutePath }
+                if (entry != null) {
+                    vm.selectOnly(entry) // 选中
+                    vm.setActive(active)  // 强制激活当前栏，保证底色刷新
                 }
-            }
-        },
-        onCreateFolder = { name ->
-            dialog = null
-            vm.create(true, name) { dir ->
-                if (dir != null) {
-                    WangJiScrollTarget.path = dir.absolutePath
-                    val entry = pane.entries.find { it.path == dir.absolutePath }
-                    if (entry != null) {
-                        vm.selectOnly(entry)
-                        vm.setActive(active)
-                    }
+                if (FileRepo.looksLikeText(file)) {
+                    editorOrigin = Offset.Zero
+                    editorTarget = file
                 }
             }
         }
-    )
-}
+    },
+    onCreateFolder = { name ->
+        dialog = null
+        vm.create(true, name) { dir ->
+            if (dir != null) {
+                WangJiScrollTarget.path = dir.absolutePath
+                val entry = pane.entries.find { it.path == dir.absolutePath }
+                if (entry != null) {
+                    vm.selectOnly(entry)
+                    vm.setActive(active)
+                }
+            }
+        }
+    }
+)
 // 👇 把你刚才丢掉的那个 Delete 分支补回来了！
 is DialogKind.Delete -> DeleteDialog(
     count = d.paths.size,
