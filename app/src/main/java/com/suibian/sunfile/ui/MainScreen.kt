@@ -3509,7 +3509,6 @@ fun WangJiCreateDialog(
         androidx.compose.material3.Surface(
             modifier = Modifier
                 .fillMaxWidth(0.85f) // 控制弹窗宽度，不那么大
-                .wrapContentHeight(),
             shape = SunShapes.Dialog,
             color = SunColors.Surface4,
             tonalElevation = 8.dp
