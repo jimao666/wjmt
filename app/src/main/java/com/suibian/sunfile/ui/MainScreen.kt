@@ -1631,7 +1631,45 @@ add(EntryAction(Icons.Outlined.ContentCut, if (multi) "剪切这 ${paths.size} �
     WangJiScrollTarget.path = newPath
 }
 
-is DialogKind.NewFolder, is DialogKind.NewFile -> {
+// 👇 1. 拆开写新建文件夹的分支
+is DialogKind.NewFolder -> {
+    WangJiCreateDialog(
+        onDismiss = { dialog = null },
+        onCreateFile = { name ->
+            dialog = null
+            vm.create(false, name) { file ->
+                if (file != null) {
+                    WangJiScrollTarget.path = file.absolutePath
+                    val entry = pane.entries.find { it.path == file.absolutePath }
+                    if (entry != null) {
+                        vm.selectOnly(entry)
+                        vm.setActive(active)
+                    }
+                    if (FileRepo.looksLikeText(file)) {
+                        editorOrigin = Offset.Zero
+                        editorTarget = file
+                    }
+                }
+            }
+        },
+        onCreateFolder = { name ->
+            dialog = null
+            vm.create(true, name) { dir ->
+                if (dir != null) {
+                    WangJiScrollTarget.path = dir.absolutePath
+                    val entry = pane.entries.find { it.path == dir.absolutePath }
+                    if (entry != null) {
+                        vm.selectOnly(entry)
+                        vm.setActive(active)
+                    }
+                }
+            }
+        }
+    )
+}
+
+// 👇 2. 拆开写新建文件的分支（跟上面一模一样，只是触发条件变了）
+is DialogKind.NewFile -> {
     WangJiCreateDialog(
         onDismiss = { dialog = null },
         onCreateFile = { name ->
