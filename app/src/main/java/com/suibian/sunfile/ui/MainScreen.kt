@@ -3504,55 +3504,57 @@ fun WangJiCreateDialog(
         keyboardController?.show()
     }
 
-    // 👇 换成 Dialog，自己控制大小
     androidx.compose.ui.window.Dialog(onDismissRequest = onDismiss) {
         androidx.compose.material3.Surface(
-            modifier = Modifier
-                .fillMaxWidth(0.85f) // 控制弹窗宽度，不那么大
-            shape = SunShapes.Dialog,
-            color = SunColors.Surface4,
+            modifier = Modifier.fillMaxWidth(0.85f),
+            shape = com.suibian.sunfile.ui.theme.SunShapes.Dialog,
+            color = com.suibian.sunfile.ui.theme.SunColors.Surface4,
             tonalElevation = 8.dp
         ) {
-            Column(Modifier.padding(16.dp)) {
-                Text("新建", color = SunColors.TextPrimary, fontSize = 16.sp, fontWeight = FontWeight.Bold)
-                Spacer(Modifier.height(12.dp))
+            androidx.compose.foundation.layout.Column(
+                modifier = Modifier.padding(16.dp)
+            ) {
+                androidx.compose.material3.Text(
+                    "新建", 
+                    color = com.suibian.sunfile.ui.theme.SunColors.TextPrimary, 
+                    fontSize = 16.sp, 
+                    fontWeight = androidx.compose.ui.text.font.FontWeight.Bold
+                )
+                androidx.compose.foundation.layout.Spacer(modifier = Modifier.height(12.dp))
                 
                 androidx.compose.material3.OutlinedTextField(
                     value = name,
                     onValueChange = { name = it },
-                    placeholder = { Text("输入名称...", color = SunColors.TextTertiary, fontSize = 13.sp) },
+                    placeholder = { androidx.compose.material3.Text("输入名称...", color = com.suibian.sunfile.ui.theme.SunColors.TextTertiary, fontSize = 13.sp) },
                     singleLine = true,
                     modifier = Modifier
                         .fillMaxWidth()
                         .focusRequester(focusRequester),
                     colors = androidx.compose.material3.OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = SunColors.Accent,
-                        unfocusedBorderColor = SunColors.Hairline,
-                        cursorColor = SunColors.Accent,
-                        focusedContainerColor = SunColors.Accent.copy(alpha = 0.05f)
+                        focusedBorderColor = com.suibian.sunfile.ui.theme.SunColors.Accent,
+                        unfocusedBorderColor = com.suibian.sunfile.ui.theme.SunColors.Hairline,
+                        cursorColor = com.suibian.sunfile.ui.theme.SunColors.Accent,
+                        focusedContainerColor = com.suibian.sunfile.ui.theme.SunColors.Accent.copy(alpha = 0.05f)
                     )
                 )
                 
-                Spacer(Modifier.height(16.dp))
+                androidx.compose.foundation.layout.Spacer(modifier = Modifier.height(16.dp))
                 
-                // 👇 底部按钮：取消在左，文件/文件夹在右
-                Row(
+                androidx.compose.foundation.layout.Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween, // 两端对齐
-                    verticalAlignment = Alignment.CenterVertically
+                    horizontalArrangement = androidx.compose.foundation.layout.Arrangement.SpaceBetween,
+                    verticalAlignment = androidx.compose.ui.Alignment.CenterVertically
                 ) {
-                    // 左边：取消
                     androidx.compose.material3.TextButton(onClick = onDismiss) {
-                        Text("取消", color = SunColors.TextSecondary, fontSize = 14.sp)
+                        androidx.compose.material3.Text("取消", color = com.suibian.sunfile.ui.theme.SunColors.TextSecondary, fontSize = 14.sp)
                     }
                     
-                    // 右边：文件夹、文件
-                    Row {
+                    androidx.compose.foundation.layout.Row {
                         androidx.compose.material3.TextButton(onClick = { if (name.isNotBlank()) onCreateFolder(name) }) {
-                            Text("文件夹", color = SunColors.Accent, fontWeight = FontWeight.Medium, fontSize = 14.sp)
+                            androidx.compose.material3.Text("文件夹", color = com.suibian.sunfile.ui.theme.SunColors.Accent, fontWeight = androidx.compose.ui.text.font.FontWeight.Medium, fontSize = 14.sp)
                         }
                         androidx.compose.material3.TextButton(onClick = { if (name.isNotBlank()) onCreateFile(name) }) {
-                            Text("文件", color = SunColors.Accent, fontWeight = FontWeight.Medium, fontSize = 14.sp)
+                            androidx.compose.material3.Text("文件", color = com.suibian.sunfile.ui.theme.SunColors.Accent, fontWeight = androidx.compose.ui.text.font.FontWeight.Medium, fontSize = 14.sp)
                         }
                     }
                 }
