@@ -1703,6 +1703,17 @@ is DialogKind.NewFile -> {
         }
     )
 }
+        is DialogKind.Delete -> DeleteDialog(
+            count = d.paths.size,
+            names = d.paths.take(4).joinToString("\n") { File(it).name } +
+                if (d.paths.size > 4) "\n…" else "",
+            onDismiss = { dialog = null },
+            onConfirm = { toTrash ->
+                dialog = null
+                vm.deletePaths(d.paths, trash = toTrash)
+            }
+        )
+
         is DialogKind.Properties -> PropertiesDialog(
             file = d.file,
             loader = { vm.propertiesOf(it) },
