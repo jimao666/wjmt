@@ -201,7 +201,10 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
-
+// 👇 专门用来触发新建后的自动滚动和高亮
+object WangJiScrollTarget {
+    var path by androidx.compose.runtime.mutableStateOf<String?>(null)
+}
 sealed interface Page {
     data object Files : Page
     data object Search : Page
@@ -1402,11 +1405,10 @@ fun MainScreen(
     // ---------------- 底部面板 ----------------
 
     when (val s = sheet) {
-        is SheetKind.New -> NewSheet(
-            onDismiss = { sheet = null },
-            onFolder = { sheet = null; dialog = DialogKind.NewFolder },
-            onFile = { sheet = null; dialog = DialogKind.NewFile }
-        )
+        is SheetKind.New -> {
+    sheet = null
+    dialog = DialogKind.NewFile // 直接触发咱们的合体弹窗
+}
 
         is SheetKind.Sort -> SortSheet(
             current = prefs.sort.mode,
@@ -1587,34 +1589,34 @@ fun MainScreen(
             }
         )
 
-        is DialogKind.NewFolder -> InputDialog(
-            title = "新建文件夹",
-            label = "文件夹名称",
-            initial = "",
-            confirmText = "创建",
-            onDismiss = { dialog = null },
-            onConfirm = { name ->
-                dialog = null
-                vm.create(true, name)
-            }
-        )
-
-        is DialogKind.NewFile -> InputDialog(
-            title = "新建文件",
-            label = "文件名（含扩展名）",
-            initial = "",
-            confirmText = "创建",
-            onDismiss = { dialog = null },
-            onConfirm = { name ->
-                dialog = null
-                vm.create(false, name) { file ->
-                    if (file != null && FileRepo.looksLikeText(file)) {
-                        editorOrigin = Offset.Zero
-                        editorTarget = file
-                    }
+is DialogKind.NewFolder, is DialogKind.NewFile -> WangJiCreateDialog(
+    onDismiss = { dialog = null },
+    onCreateFile = { name ->
+        dialog = null
+        vm.create(false, name) { file ->
+            if (file != null) {
+                WangJiScrollTarget.path = file.absolutePath // 记录路径，用于滚动
+                val entry = pane.entries.find { it.path == file.absolutePath }
+                if (entry != null) vm.selectOnly(entry) // 强行高亮选中
+                
+                if (FileRepo.looksLikeText(file)) {
+                    editorOrigin = Offset.Zero
+                    editorTarget = file
                 }
             }
-        )
+        }
+    },
+    onCreateFolder = { name ->
+        dialog = null
+        vm.create(true, name) { dir ->
+            if (dir != null) {
+                WangJiScrollTarget.path = dir.absolutePath // 记录路径，用于滚动
+                val entry = pane.entries.find { it.path == dir.absolutePath }
+                if (entry != null) vm.selectOnly(entry) // 强行高亮选中
+            }
+        }
+    }
+)
 
         is DialogKind.Delete -> DeleteDialog(
             count = d.paths.size,
@@ -2752,6 +2754,17 @@ private fun PaneList(
 
     // 每个路径独立记住滚动位置：从子目录返回、从编辑器返回都停在原处
     val listState = remember(pane.path) { androidx.compose.foundation.lazy.LazyListState() }
+    // 👇 监听新建的文件，自动平滑滚动过去
+androidx.compose.runtime.LaunchedEffect(WangJiScrollTarget.path, pane.entries) {
+    val target = WangJiScrollTarget.path
+    if (target != null) {
+        val index = pane.entries.indexOfFirst { it.path == target }
+        if (index != -1) {
+            listState.animateScrollToItem(index) // 像 MT 一样滑过去
+            WangJiScrollTarget.path = null // 滚完清空标记
+        }
+    }
+}
     var restored by remember(pane.path) { mutableStateOf(false) }
     LaunchedEffect(pane.path, pane.entries.size) {
         if (!restored && pane.entries.isNotEmpty()) {
@@ -3468,4 +3481,61 @@ private suspend fun runInstall(
             "${outcome.channel.label}：${outcome.message}"
     }
     android.widget.Toast.makeText(context, msg, android.widget.Toast.LENGTH_LONG).show()
+}
+@Composable
+fun WangJiCreateDialog(
+    onDismiss: () -> Unit,
+    onCreateFile: (String) -> Unit,
+    onCreateFolder: (String) -> Unit
+) {
+    var name by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf("") }
+    val focusRequester = androidx.compose.runtime.remember { androidx.compose.ui.focus.FocusRequester() }
+    val keyboardController = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
+    
+    // 自动弹键盘
+    androidx.compose.runtime.LaunchedEffect(Unit) {
+        kotlinx.coroutines.delay(100)
+        focusRequester.requestFocus()
+        keyboardController?.show()
+    }
+
+    androidx.compose.material3.AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = SunColors.Surface4,
+        shape = SunShapes.Dialog,
+        title = { Text("新建", color = SunColors.TextPrimary, fontSize = 16.sp, fontWeight = FontWeight.Bold) },
+        text = {
+            androidx.compose.material3.OutlinedTextField(
+                value = name,
+                onValueChange = { name = it },
+                placeholder = { Text("输入名称...", color = SunColors.TextTertiary, fontSize = 13.sp) },
+                singleLine = false,
+                maxLines = 3,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .focusRequester(focusRequester),
+                colors = androidx.compose.material3.OutlinedTextFieldDefaults.colors(
+                    focusedBorderColor = SunColors.Accent,
+                    unfocusedBorderColor = SunColors.Hairline,
+                    cursorColor = SunColors.Accent,
+                    focusedContainerColor = SunColors.Accent.copy(alpha = 0.05f) // 焦点高亮底色
+                )
+            )
+        },
+        confirmButton = {
+            Row(horizontalArrangement = Arrangement.End, modifier = Modifier.fillMaxWidth()) {
+                androidx.compose.material3.TextButton(onClick = { if (name.isNotBlank()) onCreateFolder(name) }) {
+                    Text("文件夹", color = SunColors.Accent, fontWeight = FontWeight.Medium, fontSize = 14.sp)
+                }
+                androidx.compose.material3.TextButton(onClick = { if (name.isNotBlank()) onCreateFile(name) }) {
+                    Text("文件", color = SunColors.Accent, fontWeight = FontWeight.Medium, fontSize = 14.sp)
+                }
+            }
+        },
+        dismissButton = {
+            androidx.compose.material3.TextButton(onClick = onDismiss) {
+                Text("取消", color = SunColors.TextSecondary, fontSize = 14.sp)
+            }
+        }
+    )
 }
