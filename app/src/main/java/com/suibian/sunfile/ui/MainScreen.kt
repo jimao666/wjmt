@@ -2800,24 +2800,20 @@ private fun PaneList(
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
 
+    // 每个路径独立记住滚动位置：从子目录返回、从编辑器返回都停在原处
     val listState = remember(pane.path) { androidx.compose.foundation.lazy.LazyListState() }
-    
-    // 👇 下拉刷新状态
-    var pullDistance by remember { mutableStateOf(0f) }
-    var isRefreshing by remember { mutableStateOf(false) }
-
+    // 👇 监听新建的文件，自动平滑滚动过去
     androidx.compose.runtime.LaunchedEffect(WangJiScrollTarget.path, pane.entries) {
         val target = WangJiScrollTarget.path
         if (target != null) {
             val index = pane.entries.indexOfFirst { it.path == target }
             if (index != -1) {
-                listState.animateScrollToItem(index)
+                listState.animateScrollToItem(index) // 像 MT 一样滑过去
                 kotlinx.coroutines.delay(10000)
-                WangJiScrollTarget.path = null
+                WangJiScrollTarget.path = null // 滚完清空标记
             }
         }
     }
-
     var restored by remember(pane.path) { mutableStateOf(false) }
     LaunchedEffect(pane.path, pane.entries.size) {
         if (!restored && pane.entries.isNotEmpty()) {
@@ -2834,6 +2830,46 @@ private fun PaneList(
         }
     }
 
+    // 👇 新增：粘性下拉水滴的状态与拦截逻辑 (每个 Pane 独立)
+    var pullDistance by remember { mutableFloatStateOf(0f) }
+    var isRefreshing by remember { mutableStateOf(false) }
+    val nestedScrollConnection = remember {
+        object : NestedScrollConnection {
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                if (available.y < 0 && pullDistance > 0) {
+                    pullDistance = (pullDistance + available.y).coerceAtLeast(0f)
+                    return Offset(0f, available.y)
+                }
+                return Offset.Zero
+            }
+
+            override suspend fun onPreFling(available: Velocity): Velocity {
+                if (pullDistance > 150f) {
+                    isRefreshing = true
+                    pullDistance = 100f
+                    onRetry()
+                    scope.launch {
+                        kotlinx.coroutines.delay(1000)
+                        isRefreshing = false
+                        pullDistance = 0f
+                    }
+                } else if (!isRefreshing) {
+                    pullDistance = 0f
+                }
+                return super.onPreFling(available)
+            }
+
+            override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
+                if (available.y > 0 && !listState.canScrollBackward && !isRefreshing) {
+                    // 加入一点阻尼效果，越拉越难拉
+                    pullDistance = (pullDistance + available.y * 0.5f).coerceAtMost(300f)
+                    return Offset(0f, available.y)
+                }
+                return Offset.Zero
+            }
+        }
+    }
+
     AnimatedContent(
         targetState = pane.path,
         transitionSpec = {
@@ -2846,178 +2882,199 @@ private fun PaneList(
         label = "paneList"
     ) { targetPath ->
         androidx.compose.runtime.key(targetPath) {
-            when {
-                (pane.loading || pane.path.isEmpty()) && pane.entries.isEmpty() -> ShimmerList(rows = 7)
+        when {
+            (pane.loading || pane.path.isEmpty()) && pane.entries.isEmpty() -> ShimmerList(rows = 7)
 
-                pane.notice != null && pane.entries.isEmpty() -> Column(
-                    Modifier.fillMaxSize().padding(16.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.Center
-                ) {
-                    EmptyArt(EmptyMood.ERROR, size = 74.dp)
-                    Spacer(Modifier.height(10.dp))
-                    Text("无法读取", color = SunColors.TextPrimary, fontSize = 13.sp)
-                    Spacer(Modifier.height(4.dp))
-                    Text(pane.notice ?: "", color = SunColors.TextTertiary, fontSize = 10.sp, lineHeight = 14.sp, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
-                    Spacer(Modifier.height(12.dp))
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("返回上级", color = SunColors.TextSecondary, fontSize = 10.5.sp, modifier = Modifier.clip(SunShapes.Small).clickable { onUp() }.padding(horizontal = 9.dp, vertical = 6.dp))
-                        if (!com.suibian.sunfile.data.Shell.rootAvailable) {
-                            Spacer(Modifier.width(4.dp))
-                            val shizukuReady = com.suibian.sunfile.data.ShizukuBridge.usable()
-                            Text(
-                                if (shizukuReady) "用 Shizuku 读取" else "获取权限",
-                                color = SunColors.TextPrimary, fontSize = 10.5.sp,
-                                modifier = Modifier.clip(SunShapes.Small).background(SunColors.AccentSoft).clickable {
+            pane.notice != null && pane.entries.isEmpty() -> Column(
+                Modifier.fillMaxSize().padding(16.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center
+            ) {
+                EmptyArt(EmptyMood.ERROR, size = 74.dp)
+                Spacer(Modifier.height(10.dp))
+                Text("无法读取", color = SunColors.TextPrimary, fontSize = 13.sp)
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    pane.notice ?: "",
+                    color = SunColors.TextTertiary,
+                    fontSize = 10.sp,
+                    lineHeight = 14.sp,
+                    textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                )
+                Spacer(Modifier.height(12.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        "返回上级",
+                        color = SunColors.TextSecondary,
+                        fontSize = 10.5.sp,
+                        modifier = Modifier
+                            .clip(SunShapes.Small)
+                            .clickable { onUp() }
+                            .padding(horizontal = 9.dp, vertical = 6.dp)
+                    )
+                    if (!com.suibian.sunfile.data.Shell.rootAvailable) {
+                        Spacer(Modifier.width(4.dp))
+                        // 首选 Shizuku：不用 root，授权一次就能读根目录
+                        val shizukuReady = com.suibian.sunfile.data.ShizukuBridge.usable()
+                        Text(
+                            if (shizukuReady) "用 Shizuku 读取" else "获取权限",
+                            color = SunColors.TextPrimary,
+                            fontSize = 10.5.sp,
+                            modifier = Modifier
+                                .clip(SunShapes.Small)
+                                .background(SunColors.AccentSoft)
+                                .clickable {
                                     when {
                                         shizukuReady -> scope.launch {
-                                            val ok = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { com.suibian.sunfile.data.Shell.requestShizuku() }
+                                            val ok = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                                com.suibian.sunfile.data.Shell.requestShizuku()
+                                            }
                                             if (ok) onRetry()
                                         }
-                                        com.suibian.sunfile.data.ShizukuBridge.running() -> com.suibian.sunfile.data.ShizukuBridge.requestPermission()
+                                        // 装了但没授权：弹 Shizuku 的授权框，结果由上方统一回调接管
+                                        com.suibian.sunfile.data.ShizukuBridge.running() ->
+                                            com.suibian.sunfile.data.ShizukuBridge.requestPermission()
                                         else -> scope.launch {
-                                            val ok = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { com.suibian.sunfile.data.Shell.requestSu() }
-                                            Toast.makeText(context, if (ok) "已获得 Root" else "未获得 Root", Toast.LENGTH_SHORT).show()
+                                            val ok = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                                com.suibian.sunfile.data.Shell.requestSu()
+                                            }
+                                            Toast.makeText(
+                                                context,
+                                                if (ok) "已获得 Root" else "未获得 Root",
+                                                Toast.LENGTH_SHORT
+                                            ).show()
                                             if (ok) onRetry()
                                         }
                                     }
-                                }.padding(horizontal = 10.dp, vertical = 6.dp)
-                            )
-                        }
+                                }
+                                .padding(horizontal = 10.dp, vertical = 6.dp)
+                        )
                     }
                 }
+            }
 
-                pane.error != null && pane.entries.isEmpty() -> Column(
-                    Modifier.fillMaxSize().padding(20.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.Center
-                ) {
-                    EmptyArt(EmptyMood.ERROR, size = 72.dp)
-                    Spacer(Modifier.height(10.dp))
-                    Text("打开失败", color = SunColors.TextPrimary, fontSize = 13.5.sp)
-                    Spacer(Modifier.height(6.dp))
-                    Text(pane.error ?: "", color = SunColors.TextTertiary, fontSize = 10.5.sp, lineHeight = 15.sp, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
-                    Spacer(Modifier.height(10.dp))
-                    Text("重试", color = SunColors.Accent, fontSize = 12.sp, modifier = Modifier.clip(SunShapes.Small).clickable { onRetry() }.padding(horizontal = 12.dp, vertical = 6.dp))
-                }
+            pane.error != null && pane.entries.isEmpty() -> Column(
+                Modifier.fillMaxSize().padding(20.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center
+            ) {
+                EmptyArt(EmptyMood.ERROR, size = 72.dp)
+                Spacer(Modifier.height(10.dp))
+                Text("打开失败", color = SunColors.TextPrimary, fontSize = 13.5.sp)
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    pane.error ?: "",
+                    color = SunColors.TextTertiary,
+                    fontSize = 10.5.sp,
+                    lineHeight = 15.sp,
+                    textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                )
+                Spacer(Modifier.height(10.dp))
+                Text(
+                    "重试",
+                    color = SunColors.Accent,
+                    fontSize = 12.sp,
+                    modifier = Modifier
+                        .clip(SunShapes.Small)
+                        .clickable { onRetry() }
+                        .padding(horizontal = 12.dp, vertical = 6.dp)
+                )
+            }
 
-                pane.entries.isEmpty() -> Column(
-                    Modifier.fillMaxSize(),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.Center
-                ) {
-                    EmptyArt(EmptyMood.FOLDER, size = 88.dp)
-                    Spacer(Modifier.height(12.dp))
-                    Text("这个文件夹是空的", color = SunColors.TextPrimary, fontSize = 13.sp)
-                    Spacer(Modifier.height(4.dp))
-                    Text("点底栏的「新建」放点东西进来", color = SunColors.TextTertiary, fontSize = 11.sp)
-                }
+            pane.entries.isEmpty() -> Column(
+                Modifier.fillMaxSize(),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center
+            ) {
+                EmptyArt(EmptyMood.FOLDER, size = 88.dp)
+                Spacer(Modifier.height(12.dp))
+                Text("这个文件夹是空的", color = SunColors.TextPrimary, fontSize = 13.sp)
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    "点底栏的「新建」放点东西进来",
+                    color = SunColors.TextTertiary,
+                    fontSize = 11.sp
+                )
+            }
 
-                // 👇 核心修改区域：下拉刷新与多选
-                else -> {
-                    val nestedScrollConnection = remember {
-                        object : androidx.compose.ui.input.nestedscroll.NestedScrollConnection {
-                            override fun onPreScroll(available: androidx.compose.ui.geometry.Offset, source: androidx.compose.ui.input.nestedscroll.NestedScrollSource): androidx.compose.ui.geometry.Offset {
-                                if (available.y < 0 && pullDistance > 0) {
-                                    pullDistance = (pullDistance + available.y).coerceAtLeast(0f)
-                                    return androidx.compose.ui.geometry.Offset(0f, available.y)
-                                }
-                                return androidx.compose.ui.geometry.Offset.Zero
-                            }
-                            override suspend fun onPreFling(available: androidx.compose.ui.geometry.Velocity): androidx.compose.ui.geometry.Velocity {
-                                if (pullDistance > 150f) {
-                                    isRefreshing = true
-                                    pullDistance = 100f
-                                    onRetry()
-                                    scope.launch {
-                                        kotlinx.coroutines.delay(1000)
-                                        isRefreshing = false
-                                        pullDistance = 0f
-                                    }
-                                } else if (!isRefreshing) {
-                                    pullDistance = 0f
-                                }
-                                return super.onPreFling(available)
-                            }
-                            override fun onPostScroll(consumed: androidx.compose.ui.geometry.Offset, available: androidx.compose.ui.geometry.Offset, source: androidx.compose.ui.input.nestedscroll.NestedScrollSource): androidx.compose.ui.geometry.Offset {
-                                if (available.y > 0 && !listState.canScrollBackward && !isRefreshing) {
-                                    pullDistance += available.y
-                                    return androidx.compose.ui.geometry.Offset(0f, available.y)
-                                }
-                                return androidx.compose.ui.geometry.Offset.Zero
-                            }
+            else -> Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .nestedScroll(nestedScrollConnection)
+            ) {
+                LazyColumn(
+                    state = listState,
+                    contentPadding = PaddingValues(bottom = 8.dp),
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer {
+                            translationY = pullDistance
                         }
-                    }
-
-                    androidx.compose.foundation.layout.Box(
-                        modifier = Modifier.fillMaxSize().nestedScroll(nestedScrollConnection)
-                    ) {
-                        LazyColumn(
-                            state = listState,
-                            contentPadding = PaddingValues(bottom = 8.dp),
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .pointerInput(pane.path, pane.entries.size) {
-                                    val threshold = 26.dp.toPx()
-                                    fun indexAt(y: Float): Int {
-                                        val items = listState.layoutInfo.visibleItemsInfo
-                                        if (items.isEmpty()) return -1
-                                        for (v in items) if (y >= v.offset && y < v.offset + v.size) return v.index
-                                        return if (y < items.first().offset) items.first().index else items.last().index
-                                    }
-                                    awaitEachGesture {
-                                        val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-                                        var dx = 0f
-                                        var dy = 0f
-                                        var active = false
-                                        var anchor = -1
-                                        var deselect = false
-                                        while (true) {
-                                            val e = awaitPointerEvent(PointerEventPass.Initial)
-                                            val c = e.changes.firstOrNull() ?: break
-                                            if (c.changedToUpIgnoreConsumed()) break
-                                            val d = c.positionChange()
-                                            dx += d.x
-                                            dy += d.y
-                                            if (!active && kotlin.math.abs(dx) > threshold &&
-                                                kotlin.math.abs(dx) > kotlin.math.abs(dy) * 1.3f
-                                            ) {
-                                                val pos = indexAt(down.position.y)
-                                                if (pos >= 0) {
-                                                    active = true
-                                                    anchor = pos
-                                                    deselect = pane.entries.getOrNull(pos)?.let { pane.selected.contains(it.path) } == true
-                                                    if (!deselect) onQuickSelect(pos)
-                                                }
-                                            }
-                                            if (active) {
-                                                c.consume()
-                                                val cur = indexAt(c.position.y)
-                                                if (cur >= 0 && anchor >= 0) onDragSelect(anchor, cur, deselect)
-                                            }
+                        // 左右滑动进入多选：只在横向位移明显大于纵向时才接管，
+                        // 不消费按下事件，因此轻点、长按、纵向滚动都不受影响
+                        .pointerInput(pane.path, pane.entries.size) {
+                            val threshold = 26.dp.toPx()
+                            fun indexAt(y: Float): Int {
+                                val items = listState.layoutInfo.visibleItemsInfo
+                                if (items.isEmpty()) return -1
+                                for (v in items) if (y >= v.offset && y < v.offset + v.size) return v.index
+                                return if (y < items.first().offset) items.first().index else items.last().index
+                            }
+                            awaitEachGesture {
+                                val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                                var dx = 0f
+                                var dy = 0f
+                                var active = false
+                                var anchor = -1
+                                // 从已选中的行起手 => 这次拖动是「取消选择」
+                                var deselect = false
+                                while (true) {
+                                    val e = awaitPointerEvent(PointerEventPass.Initial)
+                                    val c = e.changes.firstOrNull() ?: break
+                                    if (c.changedToUpIgnoreConsumed()) break
+                                    val d = c.positionChange()
+                                    dx += d.x
+                                    dy += d.y
+                                    if (!active && kotlin.math.abs(dx) > threshold &&
+                                        kotlin.math.abs(dx) > kotlin.math.abs(dy) * 1.3f
+                                    ) {
+                                        val pos = indexAt(down.position.y)
+                                        if (pos >= 0) {
+                                            active = true
+                                            anchor = pos
+                                            deselect = pane.entries.getOrNull(pos)
+                                                ?.let { pane.selected.contains(it.path) } == true
+                                            if (!deselect) onQuickSelect(pos)
                                         }
                                     }
+                                    if (active) {
+                                        c.consume()
+                                        val cur = indexAt(c.position.y)
+                                        if (cur >= 0 && anchor >= 0) onDragSelect(anchor, cur, deselect)
+                                    }
                                 }
-                        ) {
-                            items(pane.entries, key = { it.path }) { entry ->
-                                FileRow(
-                                    modifier = Modifier.animateItemPlacement(),
-                                    entry = entry,
-                                    selected = pane.selected.contains(entry.path),
-                                    selectionMode = pane.selectionMode,
-                                    alpha = alpha,
-                                    onClick = { origin -> if (pane.selectionMode) onToggle(entry) else onOpen(entry, origin) },
-                                    onLongClick = { origin -> onLongPress(entry, origin) }
-                                )
                             }
                         }
-
-                        // 渲染水滴
-                        WaterDropIndicator(pullDistance = pullDistance, isRefreshing = isRefreshing)
+                ) {
+                    items(pane.entries, key = { it.path }) { entry ->
+                        FileRow(
+                            modifier = Modifier.animateItemPlacement(),
+                            entry = entry,
+                            selected = pane.selected.contains(entry.path),
+                            selectionMode = pane.selectionMode,
+                            alpha = alpha,
+                            onClick = { origin ->
+                                if (pane.selectionMode) onToggle(entry) else onOpen(entry, origin)
+                            },
+                            onLongClick = { origin -> onLongPress(entry, origin) }
+                        )
                     }
                 }
-                // 👆 结束 else
+                
+                // 👇 渲染水滴
+                WaterDropIndicator(pullDistance = pullDistance, isRefreshing = isRefreshing)
             }
+        }
         }
     }
 }
@@ -3606,62 +3663,69 @@ fun WangJiCreateDialog(
     }
 }
 @Composable
-fun WaterDropIndicator(pullDistance: Float, isRefreshing: Boolean, color: Color = Color(0xFF8E7CC3)) {
+fun WaterDropIndicator(
+    pullDistance: Float,
+    isRefreshing: Boolean,
+    modifier: Modifier = Modifier
+) {
+    // 只在拉动或刷新时渲染，平时不占用性能
     if (pullDistance <= 0f && !isRefreshing) return
-    val currentY = if (isRefreshing) 100f else pullDistance
-    val radius = 22.dp.toPx()
-    val startY = 0f
 
-    androidx.compose.foundation.Canvas(modifier = Modifier.fillMaxWidth().height(150.dp)) {
-        val centerX = size.width / 2f
-        val path = androidx.compose.ui.graphics.Path()
-
-        if (currentY > startY + radius) {
-            val neckWidth = (radius * 0.5f).coerceAtLeast(4f)
-            path.moveTo(centerX - neckWidth, startY)
-            path.cubicTo(centerX - neckWidth, (startY + currentY) / 2, centerX - radius, currentY - radius, centerX - radius, currentY)
-            path.arcTo(
-                rect = androidx.compose.ui.geometry.Rect(centerX - radius, currentY - radius, centerX + radius, currentY + radius),
-                startAngleDegrees = 180f, sweepAngleDegrees = -180f, forceMoveTo = false
-            )
-            path.cubicTo(centerX + radius, currentY - radius, centerX + neckWidth, (startY + currentY) / 2, centerX + neckWidth, startY)
-            path.close()
-            drawPath(path, color)
+    // 阻尼计算：让水滴拉伸有弹力感
+    val dropHeight = if (isRefreshing) 100f else pullDistance
+    val scaleY by animateFloatAsState(
+        targetValue = if (isRefreshing) 1f else (dropHeight / 200f).coerceIn(0.3f, 1.2f),
+        animationSpec = spring(dampingRatio = 0.6f, stiffness = Spring.StiffnessLow),
+        label = "dropScaleY"
+    )
+    val scaleX by animateFloatAsState(
+        targetValue = if (isRefreshing) 1f else (dropHeight / 200f).coerceIn(0.3f, 1f),
+        animationSpec = spring(dampingRatio = 0.7f, stiffness = Spring.StiffnessMediumLow),
+        label = "dropScaleX"
+    )
+    
+    // 旋转角度 (赛博感)
+    val rotation by animateFloatAsState(
+        targetValue = if (isRefreshing) 360f else dropHeight * 1.5f,
+        animationSpec = if (isRefreshing) {
+            infiniteRepeatable(tween(1000, easing = LinearEasing))
         } else {
-            drawCircle(color, radius = radius, center = androidx.compose.ui.geometry.Offset(centerX, currentY))
-        }
+            spring(dampingRatio = 0.5f)
+        },
+        label = "dropRotation"
+    )
 
-        if (isRefreshing) {
-            val infiniteTransition = androidx.compose.animation.core.rememberInfiniteTransition(label = "spin")
-            val rotation by infiniteTransition.animateFloat(
-                initialValue = 0f, targetValue = 360f,
-                animationSpec = androidx.compose.animation.core.infiniteRepeatable(
-                    animation = androidx.compose.animation.core.tween(800, easing = androidx.compose.animation.core.LinearEasing)
-                ), label = "rotation"
+    androidx.compose.foundation.layout.Box(
+        modifier = modifier
+            .offset(y = (dropHeight * 0.6f).dp)
+            .size(36.dp) // 水滴基础大小
+            .graphicsLayer {
+                this.scaleX = scaleX
+                this.scaleY = scaleY
+                this.rotationZ = rotation
+                this.alpha = (dropHeight / 100f).coerceIn(0f, 1f) // 拉动越远越明显
+            },
+        contentAlignment = Alignment.Center
+    ) {
+        // 这里画一个赛博感的水滴：高光核心 + 发光边缘
+        androidx.compose.foundation.Canvas(modifier = Modifier.fillMaxSize()) {
+            // 发光底
+            drawCircle(
+                color = Color.Cyan.copy(alpha = 0.2f),
+                radius = size.minDimension / 2f * 1.5f,
             )
-            drawArc(
-                color = Color.White, startAngle = rotation, sweepAngle = 270f, useCenter = false,
-                topLeft = androidx.compose.ui.geometry.Offset(centerX - radius * 0.5f, currentY - radius * 0.5f),
-                size = androidx.compose.ui.geometry.Size(radius, radius),
-                style = androidx.compose.ui.graphics.drawscope.Stroke(width = 2.5.dp.toPx(), cap = androidx.compose.ui.graphics.StrokeCap.Round)
+            // 水滴主体
+            drawCircle(
+                color = Color.White,
+                radius = size.minDimension / 2f * 0.6f,
             )
-        } else {
-            val arrowRotation = (currentY / 150f * 180f).coerceIn(0f, 180f)
-            val paint = android.graphics.Paint().apply {
-                this.color = android.graphics.Color.WHITE
-                style = android.graphics.Paint.Style.STROKE
-                strokeWidth = 2.5.dp.toPx()
-                strokeCap = android.graphics.Paint.Cap.ROUND
-            }
-            drawContext.canvas.nativeCanvas.save()
-            drawContext.canvas.nativeCanvas.rotate(arrowRotation, centerX, currentY)
-            val arrowPath = android.graphics.Path().apply {
-                moveTo(centerX - 6.dp.toPx(), currentY - 3.dp.toPx())
-                lineTo(centerX, currentY + 3.dp.toPx())
-                lineTo(centerX + 6.dp.toPx(), currentY - 3.dp.toPx())
-            }
-            drawContext.canvas.nativeCanvas.drawPath(arrowPath, paint)
-            drawContext.canvas.nativeCanvas.restore()
+            // 尾部拉伸（用水滴形状或简单线条替代）
+            drawLine(
+                color = Color.Cyan.copy(alpha = 0.5f),
+                start = Offset(size.width / 2, 0f),
+                end = Offset(size.width / 2, size.height / 2),
+                strokeWidth = 4f
+            )
         }
     }
 }
