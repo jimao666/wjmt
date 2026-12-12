@@ -2802,18 +2802,22 @@ private fun PaneList(
 
     // 每个路径独立记住滚动位置：从子目录返回、从编辑器返回都停在原处
     val listState = remember(pane.path) { androidx.compose.foundation.lazy.LazyListState() }
+    
+    // 👇 下拉刷新状态（直接用顶部的 scope，不重新声明了）
+    var isRefreshing by remember { mutableStateOf(false) }
+
     // 👇 监听新建的文件，自动平滑滚动过去
-androidx.compose.runtime.LaunchedEffect(WangJiScrollTarget.path, pane.entries) {
-    val target = WangJiScrollTarget.path
-    if (target != null) {
-        val index = pane.entries.indexOfFirst { it.path == target }
-        if (index != -1) {
-            listState.animateScrollToItem(index) // 像 MT 一样滑过去
-   kotlinx.coroutines.delay(10000) 
-            WangJiScrollTarget.path = null // 滚完清空标记
+    androidx.compose.runtime.LaunchedEffect(WangJiScrollTarget.path, pane.entries) {
+        val target = WangJiScrollTarget.path
+        if (target != null) {
+            val index = pane.entries.indexOfFirst { it.path == target }
+            if (index != -1) {
+                listState.animateScrollToItem(index) // 像 MT 一样滑过去
+                kotlinx.coroutines.delay(2000) // ⚠️ 我把 10000 改成 2000 了，10秒太长了
+                WangJiScrollTarget.path = null // 滚完清空标记
+            }
         }
     }
-}
     var restored by remember(pane.path) { mutableStateOf(false) }
     LaunchedEffect(pane.path, pane.entries.size) {
         if (!restored && pane.entries.isNotEmpty()) {
@@ -2957,24 +2961,21 @@ androidx.compose.runtime.LaunchedEffect(WangJiScrollTarget.path, pane.entries) {
                 )
             }
 
+            // 👇👇👇 核心修改区域从这里开始 👇👇👇
             else -> {
-                // 👇 纯手工下拉刷新状态
-                var isRefreshing by remember { mutableStateOf(false) }
-                val refreshScope = rememberCoroutineScope()
-
-                // 监听列表的滚动，当在顶部下拉时触发（简单的物理判定）
+                // 监听下拉手势触发刷新
                 androidx.compose.runtime.LaunchedEffect(listState.isScrollInProgress) {
-                    if (listState.isScrollInProgress && !listState.canScrollBackward) {
+                    if (listState.isScrollInProgress && !listState.canScrollBackward && !isRefreshing) {
                         isRefreshing = true
-                        onRetry() // 调用原版刷新
-                        refreshScope.launch {
-                            kotlinx.coroutines.delay(1000) // 转1秒
+                        onRetry()
+                        scope.launch {
+                            kotlinx.coroutines.delay(1000)
                             isRefreshing = false
                         }
                     }
                 }
 
-                Box(Modifier.fillMaxSize()) {
+                androidx.compose.foundation.layout.Box(modifier = Modifier.fillMaxSize()) {
                     LazyColumn(
                         state = listState,
                         contentPadding = PaddingValues(bottom = 8.dp),
@@ -3068,10 +3069,12 @@ androidx.compose.runtime.LaunchedEffect(WangJiScrollTarget.path, pane.entries) {
                         }
                     }
                 }
-            } // 👈 这里是 else 分支的结束
-        } // 👈 这里是 when 分支的结束
-    } // 👈 这里是外层组件的结束
-} // 👈 这是文件结束
+            } // 闭合 else 分支
+            // 👆👆👆 核心修改区域到这里结束 👆👆👆
+        }
+        }
+    }
+}
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
