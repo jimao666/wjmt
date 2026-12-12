@@ -207,6 +207,18 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.unit.Velocity
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.layout.offset
+import androidx.compose.ui.graphics.graphicsLayer
 // 👇 专门用来触发新建后的自动滚动和高亮
 object WangJiScrollTarget {
     var path by androidx.compose.runtime.mutableStateOf<String?>(null)
@@ -2837,42 +2849,41 @@ private fun PaneList(
     // 👇 新增：粘性下拉水滴的状态与拦截逻辑 (每个 Pane 独立)
     var pullDistance by remember { mutableStateOf(0f) }
     var isRefreshing by remember { mutableStateOf(false) }
-    val nestedScrollConnection = remember {
-        object : NestedScrollConnection {
-            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
-                if (available.y < 0 && pullDistance > 0) {
-                    pullDistance = (pullDistance + available.y).coerceAtLeast(0f)
-                    return Offset(0f, available.y)
-                }
-                return Offset.Zero
+val nestedScrollConnection = remember {
+    object : NestedScrollConnection {
+        override fun onPreScroll(available: androidx.compose.ui.geometry.Offset, source: NestedScrollSource): androidx.compose.ui.geometry.Offset {
+            if (available.y < 0 && pullDistance > 0) {
+                pullDistance = (pullDistance + available.y).coerceAtLeast(0f)
+                return androidx.compose.ui.geometry.Offset(0f, available.y)
             }
+            return androidx.compose.ui.geometry.Offset.Zero
+        }
 
-            override suspend fun onPreFling(available: Velocity): Velocity {
-                if (pullDistance > 150f) {
-                    isRefreshing = true
-                    pullDistance = 100f
-                    onRetry()
-                    scope.launch {
-                        kotlinx.coroutines.delay(1000)
-                        isRefreshing = false
-                        pullDistance = 0f
-                    }
-                } else if (!isRefreshing) {
+        override suspend fun onPreFling(available: Velocity): Velocity {
+            if (pullDistance > 150f) {
+                isRefreshing = true
+                pullDistance = 100f
+                onRetry()
+                scope.launch {
+                    kotlinx.coroutines.delay(1000)
+                    isRefreshing = false
                     pullDistance = 0f
                 }
-                return super.onPreFling(available)
+            } else if (!isRefreshing) {
+                pullDistance = 0f
             }
+            return super.onPreFling(available)
+        }
 
-            override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
-                if (available.y > 0 && !listState.canScrollBackward && !isRefreshing) {
-                    // 加入一点阻尼效果，越拉越难拉
-                    pullDistance = (pullDistance + available.y * 0.5f).coerceAtMost(300f)
-                    return Offset(0f, available.y)
-                }
-                return Offset.Zero
+        override fun onPostScroll(consumed: androidx.compose.ui.geometry.Offset, available: androidx.compose.ui.geometry.Offset, source: NestedScrollSource): androidx.compose.ui.geometry.Offset {
+            if (available.y > 0 && !listState.canScrollBackward && !isRefreshing) {
+                pullDistance = (pullDistance + available.y * 0.5f).coerceAtMost(300f)
+                return androidx.compose.ui.geometry.Offset(0f, available.y)
             }
+            return androidx.compose.ui.geometry.Offset.Zero
         }
     }
+}
 
     AnimatedContent(
         targetState = pane.path,
@@ -3675,6 +3686,7 @@ fun WaterDropIndicator(
     if (pullDistance <= 0f && !isRefreshing) return
 
     val dropHeight = if (isRefreshing) 100f else pullDistance
+    
     val scaleY by animateFloatAsState(
         targetValue = if (isRefreshing) 1f else (dropHeight / 200f).coerceIn(0.3f, 1.2f),
         animationSpec = spring(dampingRatio = 0.6f, stiffness = Spring.StiffnessLow),
@@ -3707,12 +3719,11 @@ fun WaterDropIndicator(
             ),
         contentAlignment = Alignment.Center
     ) {
-        // 用最基本的背景色画出赛博水滴的感觉，避免 Canvas 和 Color 的导包冲突
         androidx.compose.foundation.layout.Box(
             modifier = Modifier
                 .size(20.dp)
                 .clip(androidx.compose.foundation.shape.CircleShape)
-                .background(androidx.compose.ui.graphics.Color(0xFF00FFFF)) // 青色水滴
+                .background(androidx.compose.ui.graphics.Color(0xFF00FFFF)) // 赛博青色
         )
     }
 }
