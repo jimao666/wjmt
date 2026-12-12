@@ -203,6 +203,11 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.unit.Velocity
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 // 👇 专门用来触发新建后的自动滚动和高亮
 object WangJiScrollTarget {
     var path by androidx.compose.runtime.mutableStateOf<String?>(null)
