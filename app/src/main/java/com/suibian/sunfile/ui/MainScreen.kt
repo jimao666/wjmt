@@ -205,6 +205,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import com.suibian.sunfile.ui.GodHandScreen
 // 👇 专门用来触发新建后的自动滚动和高亮
 object WangJiScrollTarget {
     var path by androidx.compose.runtime.mutableStateOf<String?>(null)
@@ -233,7 +234,7 @@ sealed interface Page {
     data object ColorPick : Page
     data object Music : Page
     data object Thanks : Page
-
+data object GodHand : Page // 👈 加上这行
     /** 编辑器：真正的页面，不是盖在文件列表上的浮层 */
     data object EditorPage : Page
 
@@ -654,7 +655,7 @@ fun MainScreen(
             ModalDrawerSheet(
                 drawerContainerColor = SunColors.TopBar,
                 drawerShape = RoundedCornerShape(topEnd = 18.dp, bottomEnd = 18.dp),
-                modifier = Modifier.width(318.dp)
+                modifier = Modifier.width(298.dp)
             ) {
                 SidebarContent(
                     currentPath = pane.path,
@@ -1163,7 +1164,10 @@ fun MainScreen(
                             onEmpty = { vm.emptyTrash { trashTick++ } }
                         )
                     }
-
+// 👇 加上这一行
+Page.GodHand -> GodHandScreen(
+    onBack = { goBack() }
+)
                     Page.Settings -> SettingsPage(
                         prefs = prefs,
                         apply = { block -> vm.updatePrefs(block) },
@@ -1249,7 +1253,10 @@ fun MainScreen(
                     )
                 }
             }
-
+// 👇 直接在这里加上咱们的页面（注意缩进对齐）
+Page.GodHand -> GodHandScreen(
+    onBack = { goBack() }
+)
             busy?.let { op ->
                 BusyBar(op = op, modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 72.dp))
             }
@@ -2114,6 +2121,7 @@ private fun toolPage(tool: AppTool): Page = when (tool) {
     AppTool.SYSINFO -> Page.SysInfo
     AppTool.TRASH -> Page.Trash
     AppTool.EDITOR -> Page.Files
+AppTool.GOD_HAND -> Page.GodHand
 }
 
 private data class ZipEdit(val zip: File, val entry: String, val temp: File, val hash: String)
