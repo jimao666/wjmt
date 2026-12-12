@@ -112,6 +112,7 @@ enum class AppTool(
     EDITOR("editor", "文本编辑器", Icons.Outlined.Description),
     MCP("mcp", "MCP 服务", Icons.Outlined.Dns, network = true),
     COLOR("color", "取色器", Icons.Outlined.Palette),
+GOD_HAND("god_hand", "上帝之手", Icons.Outlined.Security),
     SIGN("sign", "签名密钥", Icons.Outlined.Fingerprint),
     SMALI("smali", "Smali 指令", Icons.Outlined.Code),
     PASSWORD("password", "常用密码", Icons.Outlined.Key),
@@ -123,7 +124,7 @@ enum class AppTool(
 
     companion object {
         /** 首次安装默认露出的几个，其余在「管理工具」里开 */
-        val DEFAULTS = listOf(PLUGINS, TERMINAL, REMOTE, APPS, EDITOR, MCP, SYSINFO)
+        val DEFAULTS = listOf(PLUGINS, TERMINAL, REMOTE, APPS, EDITOR, MCP, GOD_HAND,SYSINFO)
 
         fun byId(id: String): AppTool? = entries.firstOrNull { it.id == id }
 
@@ -234,7 +235,7 @@ fun SidebarContent(
             }
             Spacer(Modifier.width(10.dp))
             Text(
-                "SunDocument",
+                "WJ管理器",
                 color = SunColors.OnTopBar,
                 fontSize = 15.sp,
                 fontWeight = FontWeight.Medium,
