@@ -3687,43 +3687,59 @@ fun WaterDropIndicator(
 
     val dropHeight = if (isRefreshing) 100f else pullDistance
     
-    val scaleY by animateFloatAsState(
-        targetValue = if (isRefreshing) 1f else (dropHeight / 200f).coerceIn(0.3f, 1.2f),
-        animationSpec = spring(dampingRatio = 0.6f, stiffness = Spring.StiffnessLow),
-        label = "dropScaleY"
+    // 动画参数
+    val scaleY by androidx.compose.animation.core.animateFloatAsState(
+        targetValue = if (isRefreshing) 1f else (dropHeight / 200f).coerceIn(0.2f, 1.5f),
+        animationSpec = androidx.compose.animation.core.spring(
+            dampingRatio = androidx.compose.animation.core.Spring.DampingRatioMediumBouncy,
+            stiffness = androidx.compose.animation.core.Spring.StiffnessLow
+        ),
+        label = "scaleY"
     )
-    val scaleX by animateFloatAsState(
-        targetValue = if (isRefreshing) 1f else (dropHeight / 200f).coerceIn(0.3f, 1f),
-        animationSpec = spring(dampingRatio = 0.7f, stiffness = Spring.StiffnessMediumLow),
-        label = "dropScaleX"
-    )
-    val rotation by animateFloatAsState(
-        targetValue = if (isRefreshing) 360f else dropHeight * 1.5f,
-        animationSpec = if (isRefreshing) {
-            infiniteRepeatable(tween(1000, easing = LinearEasing))
-        } else {
-            spring(dampingRatio = 0.5f)
-        },
-        label = "dropRotation"
+    val scaleX by androidx.compose.animation.core.animateFloatAsState(
+        targetValue = if (isRefreshing) 1f else (dropHeight / 200f).coerceIn(0.2f, 0.8f),
+        animationSpec = androidx.compose.animation.core.spring(
+            dampingRatio = androidx.compose.animation.core.Spring.DampingRatioMediumBouncy,
+            stiffness = androidx.compose.animation.core.Spring.StiffnessLow
+        ),
+        label = "scaleX"
     )
 
     androidx.compose.foundation.layout.Box(
         modifier = modifier
-            .offset(y = (dropHeight * 0.6f).dp)
-            .size(36.dp)
+            // 关键：让它随着下拉距离往下走，并且保持居中
+            .offset(y = (dropHeight * 0.7f).dp)
+            .size(40.dp)
             .graphicsLayer(
                 scaleX = scaleX,
                 scaleY = scaleY,
-                rotationZ = rotation,
-                alpha = (dropHeight / 100f).coerceIn(0f, 1f)
+                alpha = (dropHeight / 80f).coerceIn(0f, 1f)
             ),
         contentAlignment = Alignment.Center
     ) {
-        androidx.compose.foundation.layout.Box(
-            modifier = Modifier
-                .size(20.dp)
-                .clip(androidx.compose.foundation.shape.CircleShape)
-                .background(androidx.compose.ui.graphics.Color(0xFF00FFFF)) // 赛博青色
-        )
+        androidx.compose.foundation.Canvas(modifier = Modifier.fillMaxSize()) {
+            val centerX = size.width / 2f
+            val centerY = size.height / 2f
+
+            // 1. 绘制水滴尾巴（一条连接顶部的线，模拟粘性）
+            drawLine(
+                color = androidx.compose.ui.graphics.Color(0xFF00FFFF).copy(alpha = 0.5f),
+                start = androidx.compose.ui.geometry.Offset(centerX, 0f),
+                end = androidx.compose.ui.geometry.Offset(centerX, centerY),
+                strokeWidth = 6f
+            )
+
+            // 2. 绘制水滴主体（带发光效果）
+            drawCircle(
+                color = androidx.compose.ui.graphics.Color(0xFF00FFFF).copy(alpha = 0.2f), // 外发光
+                radius = size.minDimension / 2f * 1.2f,
+                center = androidx.compose.ui.geometry.Offset(centerX, centerY)
+            )
+            drawCircle(
+                color = androidx.compose.ui.graphics.Color(0xFFFFFFFF), // 主体白青色
+                radius = size.minDimension / 2f * 0.6f,
+                center = androidx.compose.ui.geometry.Offset(centerX, centerY)
+            )
+        }
     }
 }
