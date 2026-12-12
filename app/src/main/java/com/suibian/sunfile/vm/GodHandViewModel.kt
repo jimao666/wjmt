@@ -8,6 +8,7 @@ import android.graphics.drawable.Drawable
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.suibian.sunfile.data.Shell
+import com.suibian.sunfile.data.ShizukuBridge
 import com.suibian.sunfile.data.ShellEngine
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -15,6 +16,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
 
 data class AppInfoWrapper(
     val name: String,
@@ -27,6 +30,14 @@ data class AppInfoWrapper(
     val isProtected: Boolean,
     val apkPath: String,
     val uid: Int
+)
+
+// 👇 用于保存当前应用的权限开关状态
+data class AppOpsState(
+    val isClipboardBlocked: Boolean = false,
+    val isScreenshotBlocked: Boolean = false,
+    val isNetworkBlocked: Boolean = false,
+    val isMockLocationAllowed: Boolean = false
 )
 
 class GodHandViewModel : ViewModel() {
@@ -62,13 +73,10 @@ class GodHandViewModel : ViewModel() {
             withContext(Dispatchers.IO) {
                 val pm = context.packageManager
                 val frozenPackages = mutableSetOf<String>()
-                // 只有拿到高级权限，才能查出被冻结或隐藏的应用
                 if (hasAdvancedPermission()) {
-                    // 查冻结
                     Shell.sh("pm list packages -d").out.lines().forEach { 
                         if (it.startsWith("package:")) frozenPackages.add(it.replace("package:", "").trim()) 
                     }
-                    // 查隐藏（pm hide 隐藏的应用也会不出现在普通列表里，但这里咱们不做深度过滤，保持原样）
                 }
 
                 val list = pm.getInstalledApplications(PackageManager.GET_META_DATA).mapNotNull { appInfo ->
@@ -110,17 +118,6 @@ class GodHandViewModel : ViewModel() {
         try { context.packageManager.getLaunchIntentForPackage(pkg)?.let { context.startActivity(it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) } } catch (e: Exception) {}
     }
 
-    // ============== 核心极客功能 ==============
-
-    fun toggleAppOp(pkg: String, opName: String, block: Boolean, context: Context, onComplete: (String) -> Unit) {
-        if (!hasAdvancedPermission()) return
-        viewModelScope.launch(Dispatchers.IO) {
-            val action = if (block) "ignore" else "allow"
-            val res = Shell.sh("appops set $pkg $opName $action")
-            withContext(Dispatchers.Main) { onComplete(if (res.ok) "执行成功" else "执行失败") }
-        }
-    }
-
     fun toggleFreeze(pkg: String, freeze: Boolean, context: Context, onComplete: () -> Unit) {
         if (!hasAdvancedPermission()) return
         viewModelScope.launch(Dispatchers.IO) {
@@ -129,61 +126,86 @@ class GodHandViewModel : ViewModel() {
         }
     }
 
-    // 隐藏桌面图标
     fun toggleHideApp(pkg: String, hide: Boolean, context: Context, onComplete: (String) -> Unit) {
         if (!hasAdvancedPermission()) return
         viewModelScope.launch(Dispatchers.IO) {
             val cmd = if (hide) "pm hide $pkg" else "pm unhide $pkg"
             val res = Shell.sh(cmd)
-            withContext(Dispatchers.Main) { onComplete(if (res.ok) "已${if(hide) "隐藏" else "恢复"}图标，重启桌面生效" else "操作失败") }
+            withContext(Dispatchers.Main) { onComplete(if (res.ok) "已${if(hide) "隐藏" else "恢复"}图标" else "操作失败") }
         }
     }
 
-    // 伪装定位 (允许应用使用模拟定位)
+    // 👇 核心：获取 AppOps 权限状态
+    fun getAppOpsState(pkg: String, uid: Int, onComplete: (AppOpsState) -> Unit) {
+        if (!hasAdvancedPermission()) { onComplete(AppOpsState()); return }
+        viewModelScope.launch(Dispatchers.IO) {
+            // 查剪贴板
+            val clipOut = Shell.sh("appops get $pkg READ_CLIPBOARD").out
+            val isClipBlocked = clipOut.contains("ignore")
+            
+            // 查截屏
+            val ssOut = Shell.sh("appops get $pkg PROJECT_MEDIA").out
+            val isSsBlocked = ssOut.contains("ignore")
+
+            // 查伪装定位
+            val locOut = Shell.sh("appops get $pkg android:mock_location").out
+            val isLocAllowed = locOut.contains("allow")
+
+            // 查网络 (iptables -C 检测规则是否存在，存在返回0)
+            val netOut = Shell.sh("iptables -C OUTPUT -m owner --uid-owner $uid -j DROP 2>/dev/null")
+            val isNetBlocked = netOut.ok
+
+            withContext(Dispatchers.Main) {
+                onComplete(AppOpsState(isClipBlocked, isSsBlocked, isNetBlocked, isLocAllowed))
+            }
+        }
+    }
+
+    // 👇 核心：双向切换 AppOps
+    fun toggleAppOp(pkg: String, opName: String, enable: Boolean, context: Context, onComplete: (String) -> Unit) {
+        if (!hasAdvancedPermission()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            val action = if (enable) "ignore" else "allow"
+            val res = Shell.sh("appops set $pkg $opName $action")
+            withContext(Dispatchers.Main) { onComplete(if (res.ok) "执行成功" else "执行失败") }
+        }
+    }
+
     fun toggleMockLocation(pkg: String, enable: Boolean, context: Context, onComplete: (String) -> Unit) {
         if (!hasAdvancedPermission()) return
-        toggleAppOp(pkg, "android:mock_location", enable, context) { msg ->
-            onComplete(if(msg == "执行成功") (if(enable) "已开启模拟定位权限" else "已关闭") else msg)
+        viewModelScope.launch(Dispatchers.IO) {
+            val action = if (enable) "allow" else "ignore" // 定位是 allow 代表允许
+            val res = Shell.sh("appops set $pkg android:mock_location $action")
+            withContext(Dispatchers.Main) { onComplete(if (res.ok) "执行成功" else "执行失败") }
         }
     }
 
-    // 阻断网络
-    fun blockNetwork(pkg: String, uid: Int, block: Boolean, context: Context, onComplete: (String) -> Unit) {
+    // 👇 核心：双向切换网络
+    fun toggleNetwork(pkg: String, uid: Int, block: Boolean, context: Context, onComplete: (String) -> Unit) {
         if (!hasAdvancedPermission()) return
         viewModelScope.launch(Dispatchers.IO) {
             val action = if (block) "-I" else "-D"
-            val res = Shell.sh("iptables $action OUTPUT -m owner --uid-owner $uid -j DROP")
+            val res = Shell.sh("iptables $action OUTPUT -m owner --uid-owner $uid -j DROP 2>/dev/null")
             withContext(Dispatchers.Main) { onComplete(if(res.ok) "已${if(block) "断网" else "恢复网络"}" else "失败(内核拒绝)") }
         }
     }
 
-    // 禁用组件(防唤醒)
     fun disableWakeups(pkg: String, context: Context, onComplete: (String) -> Unit) {
         if (!hasAdvancedPermission()) return
         viewModelScope.launch(Dispatchers.IO) {
-            // 这里简化处理，直接禁用所有广播接收器，专治流氓唤醒
-            val res = Shell.sh("pm disable $pkg/*BroadcastReceiver*") // 粗略匹配，实际需要解析 dumpsys
-            withContext(Dispatchers.Main) { onComplete("已执行防唤醒(部分机型可能需重启)") }
+            Shell.sh("pm disable $pkg/*BroadcastReceiver*")
+            withContext(Dispatchers.Main) { onComplete("已执行防唤醒") }
         }
     }
 
-    // 沙盒克隆 (创建多用户并安装)
     fun createSandboxClone(app: AppInfoWrapper, context: Context, onComplete: (String) -> Unit) {
         if (!hasAdvancedPermission()) return
         viewModelScope.launch(Dispatchers.IO) {
-            withContext(Dispatchers.Main) { onComplete("正在创建沙盒并安装，请稍候...") }
-            // 1. 检查是否有多用户，如果没有则创建 (用户 ID 10)
+            withContext(Dispatchers.Main) { onComplete("正在创建沙盒...") }
             val userCheck = Shell.sh("pm list users").out
-            if (!userCheck.contains("UserInfo{10:")) {
-                Shell.sh("pm create-user Sandbox")
-            }
-            // 2. 将APK安装到用户 10
-            val apkPath = app.apkPath
-            val installRes = Shell.sh("pm install --user 10 '$apkPath'")
-            
-            withContext(Dispatchers.Main) { 
-                onComplete(if (installRes.ok) "沙盒克隆成功！请在系统设置->多用户中切换" else "克隆失败，部分系统限制了多用户创建")
-            }
+            if (!userCheck.contains("UserInfo{10:")) Shell.sh("pm create-user Sandbox")
+            val installRes = Shell.sh("pm install --user 10 '${app.apkPath}'")
+            withContext(Dispatchers.Main) { onComplete(if (installRes.ok) "沙盒克隆成功！" else "克隆失败(系统限制)") }
         }
     }
 
@@ -197,17 +219,40 @@ class GodHandViewModel : ViewModel() {
         }
     }
 
-    fun extractApk(pkg: String, apkPath: String, context: Context, onComplete: (String) -> Unit) {
-        if (apkPath.isEmpty()) { onComplete("找不到路径"); return }
+    fun extractApk(app: AppInfoWrapper, context: Context, onComplete: (String) -> Unit) {
         viewModelScope.launch(Dispatchers.IO) {
-            val destDir = "/sdcard/SunDocument/APK"
-            Shell.sh("mkdir -p $destDir")
-            val res = Shell.sh("cp '$apkPath' '$destDir/$pkg.apk'")
-            withContext(Dispatchers.Main) { onComplete(if (res.ok) "已提取: $destDir/$pkg.apk" else "提取失败") }
+            try {
+                val destDir = File("/sdcard/SunDocument/APK")
+                if (!destDir.exists()) destDir.mkdirs()
+                val destFile = File(destDir, "${app.packageName}.apk")
+                var sourceFile = File(app.apkPath)
+                if (!sourceFile.exists() || !sourceFile.canRead()) {
+                    val pmPathOut = Shell.sh("pm path ${app.packageName}").out
+                    val realPath = pmPathOut.replace("package:", "").trim()
+                    if (realPath.isNotEmpty()) sourceFile = File(realPath)
+                }
+                if (!sourceFile.exists()) { withContext(Dispatchers.Main) { onComplete("找不到源文件") }; return@launch }
+                FileInputStream(sourceFile).use { input -> FileOutputStream(destFile).use { output -> input.copyTo(output) } }
+                withContext(Dispatchers.Main) { onComplete("提取成功: ${destFile.absolutePath}") }
+            } catch (e: Exception) {
+                val res = Shell.sh("cp -f '${app.apkPath}' '/sdcard/SunDocument/APK/${app.packageName}.apk'")
+                withContext(Dispatchers.Main) { 
+                    onComplete(if (res.ok) "提取成功(特权)" else "提取失败: ${e.message}")
+                }
+            }
         }
     }
 
-    fun requestPermission() {
-        Shell.requestAuto()
+    fun requestPermission(context: Context) {
+        if (ShizukuBridge.installed(context)) {
+            if (ShizukuBridge.running()) {
+                if (!ShizukuBridge.permitted()) ShizukuBridge.requestPermission()
+                else Shell.requestShizuku()
+            } else {
+                android.widget.Toast.makeText(context, "请先启动 Shizuku 服务", android.widget.Toast.LENGTH_SHORT).show()
+            }
+        } else {
+            Shell.requestSu()
+        }
     }
 }
