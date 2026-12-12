@@ -2957,7 +2957,64 @@ androidx.compose.runtime.LaunchedEffect(WangJiScrollTarget.path, pane.entries) {
                 )
             }
 
-            else -> LazyColumn(
+else -> {
+                var isRefreshing by remember { mutableStateOf(false) }
+                val scope = rememberCoroutineScope()
+
+                androidx.compose.material3.pulltorefresh.PullToRefreshBox(
+                    isRefreshing = isRefreshing,
+                    onRefresh = {
+                        isRefreshing = true
+                        onRetry()
+                        scope.launch {
+                            kotlinx.coroutines.delay(1000)
+                            isRefreshing = false
+                        }
+                    },
+                    modifier = Modifier.fillMaxSize(),
+                    // 👇 就是这段！赛博渐变水滴指示器！
+                    indicator = {
+                        androidx.compose.material3.pulltorefresh.PullToRefreshDefaults.Indicator(
+                            state = it,
+                            isRefreshing = isRefreshing,
+                            modifier = Modifier.align(Alignment.TopCenter),
+                            containerColor = Color.Transparent, 
+                            color = Color(0xFF4A90E2) 
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(36.dp)
+                                    .graphicsLayer {
+                                        alpha = it.progress.coerceIn(0f, 1f)
+                                        scaleX = it.progress.coerceIn(0.5f, 1f)
+                                        scaleY = it.progress.coerceIn(0.5f, 1f)
+                                    }
+                                    .background(
+                                        brush = androidx.compose.ui.graphics.Brush.verticalGradient(
+                                            listOf(Color(0xFF64B5F6), Color(0xFF1976D2))
+                                        ),
+                                        shape = RoundedCornerShape(50)
+                                    ),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                if (isRefreshing) {
+                                    androidx.compose.material3.CircularProgressIndicator(
+                                        modifier = Modifier.size(20.dp),
+                                        color = Color.White,
+                                        strokeWidth = 2.dp
+                                    )
+                                } else {
+                                    Icon(
+                                        imageVector = Icons.Default.KeyboardArrowDown,
+                                        contentDescription = "下拉刷新",
+                                        tint = Color.White,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                ) {LazyColumn(
                 state = listState,
                 contentPadding = PaddingValues(bottom = 8.dp),
                 modifier = Modifier
