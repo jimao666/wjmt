@@ -32,7 +32,6 @@ data class AppInfoWrapper(
     val uid: Int
 )
 
-// 👇 用于保存当前应用的权限开关状态
 data class AppOpsState(
     val isClipboardBlocked: Boolean = false,
     val isScreenshotBlocked: Boolean = false,
@@ -135,23 +134,18 @@ class GodHandViewModel : ViewModel() {
         }
     }
 
-    // 👇 核心：获取 AppOps 权限状态
     fun getAppOpsState(pkg: String, uid: Int, onComplete: (AppOpsState) -> Unit) {
         if (!hasAdvancedPermission()) { onComplete(AppOpsState()); return }
         viewModelScope.launch(Dispatchers.IO) {
-            // 查剪贴板
             val clipOut = Shell.sh("appops get $pkg READ_CLIPBOARD").out
             val isClipBlocked = clipOut.contains("ignore")
             
-            // 查截屏
             val ssOut = Shell.sh("appops get $pkg PROJECT_MEDIA").out
             val isSsBlocked = ssOut.contains("ignore")
 
-            // 查伪装定位
             val locOut = Shell.sh("appops get $pkg android:mock_location").out
             val isLocAllowed = locOut.contains("allow")
 
-            // 查网络 (iptables -C 检测规则是否存在，存在返回0)
             val netOut = Shell.sh("iptables -C OUTPUT -m owner --uid-owner $uid -j DROP 2>/dev/null")
             val isNetBlocked = netOut.ok
 
@@ -161,7 +155,6 @@ class GodHandViewModel : ViewModel() {
         }
     }
 
-    // 👇 核心：双向切换 AppOps
     fun toggleAppOp(pkg: String, opName: String, enable: Boolean, context: Context, onComplete: (String) -> Unit) {
         if (!hasAdvancedPermission()) return
         viewModelScope.launch(Dispatchers.IO) {
@@ -174,13 +167,13 @@ class GodHandViewModel : ViewModel() {
     fun toggleMockLocation(pkg: String, enable: Boolean, context: Context, onComplete: (String) -> Unit) {
         if (!hasAdvancedPermission()) return
         viewModelScope.launch(Dispatchers.IO) {
-            val action = if (enable) "allow" else "ignore" // 定位是 allow 代表允许
+            val action = if (enable) "allow" else "ignore"
             val res = Shell.sh("appops set $pkg android:mock_location $action")
             withContext(Dispatchers.Main) { onComplete(if (res.ok) "执行成功" else "执行失败") }
         }
     }
 
-    // 👇 核心：双向切换网络
+    // 👇 统一命名为 toggleNetwork
     fun toggleNetwork(pkg: String, uid: Int, block: Boolean, context: Context, onComplete: (String) -> Unit) {
         if (!hasAdvancedPermission()) return
         viewModelScope.launch(Dispatchers.IO) {
@@ -219,10 +212,11 @@ class GodHandViewModel : ViewModel() {
         }
     }
 
+    // 👇 统一 extractApk 参数：传入整个 app 对象
     fun extractApk(app: AppInfoWrapper, context: Context, onComplete: (String) -> Unit) {
         viewModelScope.launch(Dispatchers.IO) {
             try {
-                val destDir = File("/sdcard/SunDocument/APK")
+                val destDir = File("/sdcard/WJ/APK")
                 if (!destDir.exists()) destDir.mkdirs()
                 val destFile = File(destDir, "${app.packageName}.apk")
                 var sourceFile = File(app.apkPath)
@@ -235,7 +229,7 @@ class GodHandViewModel : ViewModel() {
                 FileInputStream(sourceFile).use { input -> FileOutputStream(destFile).use { output -> input.copyTo(output) } }
                 withContext(Dispatchers.Main) { onComplete("提取成功: ${destFile.absolutePath}") }
             } catch (e: Exception) {
-                val res = Shell.sh("cp -f '${app.apkPath}' '/sdcard/SunDocument/APK/${app.packageName}.apk'")
+                val res = Shell.sh("cp -f '${app.apkPath}' '/sdcard/WJ/APK/${app.packageName}.apk'")
                 withContext(Dispatchers.Main) { 
                     onComplete(if (res.ok) "提取成功(特权)" else "提取失败: ${e.message}")
                 }
