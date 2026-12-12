@@ -203,6 +203,16 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.animation.core.*
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.gestures.nestedScroll
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.Velocity
+import androidx.compose.foundation.layout.offset
 // 👇 专门用来触发新建后的自动滚动和高亮
 object WangJiScrollTarget {
     var path by androidx.compose.runtime.mutableStateOf<String?>(null)
@@ -3668,10 +3678,8 @@ fun WaterDropIndicator(
     isRefreshing: Boolean,
     modifier: Modifier = Modifier
 ) {
-    // 只在拉动或刷新时渲染，平时不占用性能
     if (pullDistance <= 0f && !isRefreshing) return
 
-    // 阻尼计算：让水滴拉伸有弹力感
     val dropHeight = if (isRefreshing) 100f else pullDistance
     val scaleY by animateFloatAsState(
         targetValue = if (isRefreshing) 1f else (dropHeight / 200f).coerceIn(0.3f, 1.2f),
@@ -3683,8 +3691,6 @@ fun WaterDropIndicator(
         animationSpec = spring(dampingRatio = 0.7f, stiffness = Spring.StiffnessMediumLow),
         label = "dropScaleX"
     )
-    
-    // 旋转角度 (赛博感)
     val rotation by animateFloatAsState(
         targetValue = if (isRefreshing) 360f else dropHeight * 1.5f,
         animationSpec = if (isRefreshing) {
@@ -3698,28 +3704,24 @@ fun WaterDropIndicator(
     androidx.compose.foundation.layout.Box(
         modifier = modifier
             .offset(y = (dropHeight * 0.6f).dp)
-            .size(36.dp) // 水滴基础大小
-            .graphicsLayer {
-                this.scaleX = scaleX
-                this.scaleY = scaleY
-                this.rotationZ = rotation
-                this.alpha = (dropHeight / 100f).coerceIn(0f, 1f) // 拉动越远越明显
-            },
+            .size(36.dp)
+            .graphicsLayer(
+                scaleX = scaleX,
+                scaleY = scaleY,
+                rotationZ = rotation,
+                alpha = (dropHeight / 100f).coerceIn(0f, 1f)
+            ),
         contentAlignment = Alignment.Center
     ) {
-        // 这里画一个赛博感的水滴：高光核心 + 发光边缘
         androidx.compose.foundation.Canvas(modifier = Modifier.fillMaxSize()) {
-            // 发光底
             drawCircle(
                 color = Color.Cyan.copy(alpha = 0.2f),
                 radius = size.minDimension / 2f * 1.5f,
             )
-            // 水滴主体
             drawCircle(
                 color = Color.White,
                 radius = size.minDimension / 2f * 0.6f,
             )
-            // 尾部拉伸（用水滴形状或简单线条替代）
             drawLine(
                 color = Color.Cyan.copy(alpha = 0.5f),
                 start = Offset(size.width / 2, 0f),
