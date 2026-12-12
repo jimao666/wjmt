@@ -203,16 +203,10 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.animation.core.*
-import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.gestures.nestedScroll
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
-import androidx.compose.ui.input.nestedscroll.NestedScrollSource
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.Velocity
-import androidx.compose.foundation.layout.offset
+// 加上这一行：
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 // 👇 专门用来触发新建后的自动滚动和高亮
 object WangJiScrollTarget {
     var path by androidx.compose.runtime.mutableStateOf<String?>(null)
@@ -2841,7 +2835,7 @@ private fun PaneList(
     }
 
     // 👇 新增：粘性下拉水滴的状态与拦截逻辑 (每个 Pane 独立)
-    var pullDistance by remember { mutableFloatStateOf(0f) }
+    var pullDistance by remember { mutableStateOf(0f) }
     var isRefreshing by remember { mutableStateOf(false) }
     val nestedScrollConnection = remember {
         object : NestedScrollConnection {
@@ -3713,21 +3707,12 @@ fun WaterDropIndicator(
             ),
         contentAlignment = Alignment.Center
     ) {
-        androidx.compose.foundation.Canvas(modifier = Modifier.fillMaxSize()) {
-            drawCircle(
-                color = Color.Cyan.copy(alpha = 0.2f),
-                radius = size.minDimension / 2f * 1.5f,
-            )
-            drawCircle(
-                color = Color.White,
-                radius = size.minDimension / 2f * 0.6f,
-            )
-            drawLine(
-                color = Color.Cyan.copy(alpha = 0.5f),
-                start = Offset(size.width / 2, 0f),
-                end = Offset(size.width / 2, size.height / 2),
-                strokeWidth = 4f
-            )
-        }
+        // 用最基本的背景色画出赛博水滴的感觉，避免 Canvas 和 Color 的导包冲突
+        androidx.compose.foundation.layout.Box(
+            modifier = Modifier
+                .size(20.dp)
+                .clip(androidx.compose.foundation.shape.CircleShape)
+                .background(androidx.compose.ui.graphics.Color(0xFF00FFFF)) // 青色水滴
+        )
     }
 }
