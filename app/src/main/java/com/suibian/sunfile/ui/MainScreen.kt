@@ -203,11 +203,8 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.unit.Velocity
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
-import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 // 👇 专门用来触发新建后的自动滚动和高亮
 object WangJiScrollTarget {
     var path by androidx.compose.runtime.mutableStateOf<String?>(null)
@@ -2842,44 +2839,42 @@ private fun PaneList(
     var isRefreshing by remember { mutableStateOf(false) }
     
     val nestedScrollConnection = remember {
-        object : androidx.compose.ui.input.nestedscroll.NestedScrollConnection {
-            override fun onPreScroll(available: androidx.compose.ui.geometry.Offset, source: androidx.compose.ui.input.nestedscroll.NestedScrollSource): androidx.compose.ui.geometry.Offset {
-                // 向上滑动时，优先消耗掉当前的下拉距离实现回弹
-                if (available.y < 0 && pullDistance > 0) {
-                    val newDistance = (pullDistance + available.y).coerceAtLeast(0f)
-                    val consumed = newDistance - pullDistance
-                    pullDistance = newDistance
-                    return androidx.compose.ui.geometry.Offset(0f, consumed)
-                }
-                return androidx.compose.ui.geometry.Offset.Zero
+    object : androidx.compose.ui.input.nestedscroll.NestedScrollConnection {
+        override fun onPreScroll(available: androidx.compose.ui.geometry.Offset, source: androidx.compose.ui.input.nestedscroll.NestedScrollSource): androidx.compose.ui.geometry.Offset {
+            if (available.y < 0 && pullDistance > 0) {
+                val newDistance = (pullDistance + available.y).coerceAtLeast(0f)
+                val consumed = newDistance - pullDistance
+                pullDistance = newDistance
+                return androidx.compose.ui.geometry.Offset(0f, consumed)
             }
+            return androidx.compose.ui.geometry.Offset.Zero
+        }
 
-            override suspend fun onPreFling(available: androidx.compose.ui.geometry.Velocity): androidx.compose.ui.geometry.Velocity {
-                if (pullDistance > 150f && !isRefreshing) {
-                    isRefreshing = true
-                    pullDistance = 100f
-                    onRetry()
-                    scope.launch {
-                        kotlinx.coroutines.delay(1000)
-                        isRefreshing = false
-                        pullDistance = 0f
-                    }
-                } else if (!isRefreshing) {
+        override suspend fun onPreFling(available: Velocity): Velocity {
+            if (pullDistance > 150f && !isRefreshing) {
+                isRefreshing = true
+                pullDistance = 100f
+                onRetry()
+                scope.launch {
+                    kotlinx.coroutines.delay(1000)
+                    isRefreshing = false
                     pullDistance = 0f
                 }
-                return super.onPreFling(available)
+            } else if (!isRefreshing) {
+                pullDistance = 0f
             }
+            return super.onPreFling(available)
+        }
 
-            override fun onPostScroll(consumed: androidx.compose.ui.geometry.Offset, available: androidx.compose.ui.geometry.Offset, source: androidx.compose.ui.input.nestedscroll.NestedScrollSource): androidx.compose.ui.geometry.Offset {
-                // 只有当列表在顶部（无法向上滚）且用户正在下拉时，才累加距离
-                if (available.y > 0 && !listState.canScrollBackward && !isRefreshing) {
-                    pullDistance = (pullDistance + available.y * 0.5f).coerceAtMost(250f)
-                    return androidx.compose.ui.geometry.Offset(0f, available.y)
-                }
-                return androidx.compose.ui.geometry.Offset.Zero
+        override fun onPostScroll(consumed: androidx.compose.ui.geometry.Offset, available: androidx.compose.ui.geometry.Offset, source: androidx.compose.ui.input.nestedscroll.NestedScrollSource): androidx.compose.ui.geometry.Offset {
+            if (available.y > 0 && !listState.canScrollBackward && !isRefreshing) {
+                pullDistance = (pullDistance + available.y * 0.5f).coerceAtMost(250f)
+                return androidx.compose.ui.geometry.Offset(0f, available.y)
             }
+            return androidx.compose.ui.geometry.Offset.Zero
         }
     }
+}
 
     AnimatedContent(
         targetState = pane.path,
