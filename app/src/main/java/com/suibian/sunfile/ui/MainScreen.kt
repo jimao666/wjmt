@@ -1164,10 +1164,6 @@ fun MainScreen(
                             onEmpty = { vm.emptyTrash { trashTick++ } }
                         )
                     }
-// 👇 加上这一行
-Page.GodHand -> GodHandScreen(
-    onBack = { goBack() }
-)
                     Page.Settings -> SettingsPage(
                         prefs = prefs,
                         apply = { block -> vm.updatePrefs(block) },
@@ -1251,12 +1247,13 @@ Page.GodHand -> GodHandScreen(
                                 .getOrDefault("")
                         }
                     )
-                }
-            }
-// 👇 直接在这里加上咱们的页面（注意缩进对齐）
+                    // 👇 直接在这里加上咱们的页面（注意缩进对齐）
 Page.GodHand -> GodHandScreen(
     onBack = { goBack() }
 )
+                }
+            }
+
             busy?.let { op ->
                 BusyBar(op = op, modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 72.dp))
             }
