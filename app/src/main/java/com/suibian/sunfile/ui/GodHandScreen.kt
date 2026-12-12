@@ -37,7 +37,7 @@ import com.suibian.sunfile.util.Fmt
 import com.suibian.sunfile.vm.AppInfoWrapper
 import com.suibian.sunfile.vm.GodHandViewModel
 import java.util.Locale
-
+import androidx.compose.material3.TabRowDefaults.tabIndicatorOffset
 @OptIn(ExperimentalMaterial3Api::class, androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 fun GodHandScreen(
