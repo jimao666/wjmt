@@ -2802,10 +2802,8 @@ private fun PaneList(
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
 
-    // 每个路径独立记住滚动位置
     val listState = remember(pane.path) { androidx.compose.foundation.lazy.LazyListState() }
     
-    // 👇 监听新建的文件，自动平滑滚动过去
     androidx.compose.runtime.LaunchedEffect(WangJiScrollTarget.path, pane.entries) {
         val target = WangJiScrollTarget.path
         if (target != null) {
@@ -2834,47 +2832,9 @@ private fun PaneList(
         }
     }
 
-    // 👇 核心状态与下拉拦截逻辑 (左右栏独立)
+    // 👇 核心状态
     var pullDistance by remember { mutableStateOf(0f) }
     var isRefreshing by remember { mutableStateOf(false) }
-    
-    val nestedScrollConnection = remember {
-    object : androidx.compose.ui.input.nestedscroll.NestedScrollConnection {
-        override fun onPreScroll(available: androidx.compose.ui.geometry.Offset, source: androidx.compose.ui.input.nestedscroll.NestedScrollSource): androidx.compose.ui.geometry.Offset {
-            if (available.y < 0 && pullDistance > 0) {
-                val newDistance = (pullDistance + available.y).coerceAtLeast(0f)
-                val consumed = newDistance - pullDistance
-                pullDistance = newDistance
-                return androidx.compose.ui.geometry.Offset(0f, consumed)
-            }
-            return androidx.compose.ui.geometry.Offset.Zero
-        }
-
-        override suspend fun onPreFling(available: Velocity): Velocity {
-            if (pullDistance > 150f && !isRefreshing) {
-                isRefreshing = true
-                pullDistance = 100f
-                onRetry()
-                scope.launch {
-                    kotlinx.coroutines.delay(1000)
-                    isRefreshing = false
-                    pullDistance = 0f
-                }
-            } else if (!isRefreshing) {
-                pullDistance = 0f
-            }
-            return super.onPreFling(available)
-        }
-
-        override fun onPostScroll(consumed: androidx.compose.ui.geometry.Offset, available: androidx.compose.ui.geometry.Offset, source: androidx.compose.ui.input.nestedscroll.NestedScrollSource): androidx.compose.ui.geometry.Offset {
-            if (available.y > 0 && !listState.canScrollBackward && !isRefreshing) {
-                pullDistance = (pullDistance + available.y * 0.5f).coerceAtMost(250f)
-                return androidx.compose.ui.geometry.Offset(0f, available.y)
-            }
-            return androidx.compose.ui.geometry.Offset.Zero
-        }
-    }
-}
 
     AnimatedContent(
         targetState = pane.path,
@@ -3002,94 +2962,129 @@ private fun PaneList(
                 }
 
                 else -> {
-                    // 👇 核心包裹层：用 NestedScroll 接管下拉，Column 来物理推开列表
+                    // 👇 核心外层：接管所有触摸手势
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
-                            .nestedScroll(nestedScrollConnection)
-                    ) {
-                        Column(modifier = Modifier.fillMaxSize()) {
-                            
-                            // 1. 顶部下拉刷新区
-                            if (pullDistance > 0f || isRefreshing) {
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(pullDistance.dp),
-                                    contentAlignment = Alignment.BottomCenter
-                                ) {
-                                    WaterDropIndicator(
-                                        pullDistance = pullDistance,
-                                        isRefreshing = isRefreshing,
-                                        modifier = Modifier.padding(bottom = 8.dp)
-                                    )
+                            .pointerInput(pane.path, pane.entries.size) {
+                                val threshold = 26.dp.toPx()
+                                fun indexAt(y: Float): Int {
+                                    val items = listState.layoutInfo.visibleItemsInfo
+                                    if (items.isEmpty()) return -1
+                                    for (v in items) if (y >= v.offset && y < v.offset + v.size) return v.index
+                                    return if (y < items.first().offset) items.first().index else items.last().index
                                 }
-                            }
+                                awaitEachGesture {
+                                    val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                                    var dx = 0f
+                                    var dy = 0f
+                                    var active = false
+                                    var anchor = -1
+                                    var deselect = false
+                                    
+                                    // 用于下拉刷新的变量
+                                    var isDragRefresh = false
 
-                            // 2. 文件列表
-                            LazyColumn(
-                                state = listState,
-                                contentPadding = PaddingValues(bottom = 8.dp),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .weight(1f)
-                                    // 左右滑动进入多选逻辑完全保持原样
-                                    .pointerInput(pane.path, pane.entries.size) {
-                                        val threshold = 26.dp.toPx()
-                                        fun indexAt(y: Float): Int {
-                                            val items = listState.layoutInfo.visibleItemsInfo
-                                            if (items.isEmpty()) return -1
-                                            for (v in items) if (y >= v.offset && y < v.offset + v.size) return v.index
-                                            return if (y < items.first().offset) items.first().index else items.last().index
-                                        }
-                                        awaitEachGesture {
-                                            val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-                                            var dx = 0f
-                                            var dy = 0f
-                                            var active = false
-                                            var anchor = -1
-                                            var deselect = false
-                                            while (true) {
-                                                val e = awaitPointerEvent(PointerEventPass.Initial)
-                                                val c = e.changes.firstOrNull() ?: break
-                                                if (c.changedToUpIgnoreConsumed()) break
-                                                val d = c.positionChange()
-                                                dx += d.x
-                                                dy += d.y
-                                                if (!active && kotlin.math.abs(dx) > threshold &&
-                                                    kotlin.math.abs(dx) > kotlin.math.abs(dy) * 1.3f
-                                                ) {
-                                                    val pos = indexAt(down.position.y)
-                                                    if (pos >= 0) {
-                                                        active = true
-                                                        anchor = pos
-                                                        deselect = pane.entries.getOrNull(pos)
-                                                            ?.let { pane.selected.contains(it.path) } == true
-                                                        if (!deselect) onQuickSelect(pos)
-                                                    }
+                                    while (true) {
+                                        val e = awaitPointerEvent(PointerEventPass.Initial)
+                                        val c = e.changes.firstOrNull() ?: break
+                                        if (c.changedToUpIgnoreConsumed()) break
+                                        val d = c.positionChange()
+                                        
+                                        // 1. 如果已经触发多选，拦截
+                                        if (!active) {
+                                            dx += d.x
+                                            dy += d.y
+                                            if (kotlin.math.abs(dx) > threshold &&
+                                                kotlin.math.abs(dx) > kotlin.math.abs(dy) * 1.3f
+                                            ) {
+                                                val pos = indexAt(down.position.y)
+                                                if (pos >= 0) {
+                                                    active = true
+                                                    anchor = pos
+                                                    deselect = pane.entries.getOrNull(pos)
+                                                        ?.let { pane.selected.contains(it.path) } == true
+                                                    if (!deselect) onQuickSelect(pos)
                                                 }
-                                                if (active) {
-                                                    c.consume()
-                                                    val cur = indexAt(c.position.y)
-                                                    if (cur >= 0 && anchor >= 0) onDragSelect(anchor, cur, deselect)
+                                            }
+                                        }
+                                        
+                                        if (active) {
+                                            c.consume()
+                                            val cur = indexAt(c.position.y)
+                                            if (cur >= 0 && anchor >= 0) onDragSelect(anchor, cur, deselect)
+                                        } else {
+                                            // 2. 如果没触发多选，判断是否在下拉刷新
+                                            // 只有当手指从顶部（比如 100dp 以内）开始，且列表在最顶时，才允许下拉
+                                            if (down.position.y < 120.dp.toPx() && !listState.canScrollBackward && !isRefreshing) {
+                                                if (d.y > 0 || pullDistance > 0) {
+                                                    isDragRefresh = true
+                                                    pullDistance = (pullDistance + d.y * 0.5f).coerceAtLeast(0f)
+                                                    c.consume() // 吃掉手势，不让列表滚
                                                 }
                                             }
                                         }
                                     }
-                            ) {
-                                items(pane.entries, key = { it.path }) { entry ->
-                                    FileRow(
-                                        modifier = Modifier.animateItemPlacement(),
-                                        entry = entry,
-                                        selected = pane.selected.contains(entry.path),
-                                        selectionMode = pane.selectionMode,
-                                        alpha = alpha,
-                                        onClick = { origin ->
-                                            if (pane.selectionMode) onToggle(entry) else onOpen(entry, origin)
-                                        },
-                                        onLongClick = { origin -> onLongPress(entry, origin) }
-                                    )
+                                    
+                                    // 👇 松手后的逻辑（彻底解决卡住不回弹）
+                                    if (isDragRefresh || pullDistance > 0f) {
+                                        if (pullDistance > 100f && !isRefreshing) {
+                                            isRefreshing = true
+                                            pullDistance = 60f
+                                            onRetry()
+                                            scope.launch {
+                                                kotlinx.coroutines.delay(1000)
+                                                isRefreshing = false
+                                                pullDistance = 0f // 回弹
+                                            }
+                                        } else {
+                                            pullDistance = 0f // 回弹
+                                        }
+                                    }
                                 }
+                            }
+                    ) {
+                        LazyColumn(
+                            state = listState,
+                            contentPadding = PaddingValues(bottom = 8.dp),
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .graphicsLayer {
+                                    translationY = pullDistance
+                                }
+                        ) {
+                            items(pane.entries, key = { it.path }) { entry ->
+                                FileRow(
+                                    modifier = Modifier.animateItemPlacement(),
+                                    entry = entry,
+                                    selected = pane.selected.contains(entry.path),
+                                    selectionMode = pane.selectionMode,
+                                    alpha = alpha,
+                                    onClick = { origin ->
+                                        if (pane.selectionMode) onToggle(entry) else onOpen(entry, origin)
+                                    },
+                                    onLongClick = { origin -> onLongPress(entry, origin) }
+                                )
+                            }
+                        }
+
+                        // 3. 水滴层
+                        if (pullDistance > 0f || isRefreshing) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(100.dp)
+                                    .align(Alignment.TopCenter)
+                                    .graphicsLayer {
+                                        translationY = pullDistance - 40f
+                                    },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                WaterDropIndicator(
+                                    pullDistance = pullDistance,
+                                    isRefreshing = isRefreshing,
+                                    dropColor = SunColors.Accent // 使用您的主题色
+                                )
                             }
                         }
                     }
@@ -3685,13 +3680,13 @@ fun WangJiCreateDialog(
 fun WaterDropIndicator(
     pullDistance: Float,
     isRefreshing: Boolean,
+    dropColor: androidx.compose.ui.graphics.Color,
     modifier: Modifier = Modifier
 ) {
     if (pullDistance <= 0f && !isRefreshing) return
 
-    // 水滴缩放动画
     val scale by androidx.compose.animation.core.animateFloatAsState(
-        targetValue = if (isRefreshing) 1.2f else (pullDistance / 150f).coerceIn(0.5f, 1.2f),
+        targetValue = if (isRefreshing) 1f else (pullDistance / 150f).coerceIn(0.2f, 1f),
         animationSpec = androidx.compose.animation.core.spring(
             dampingRatio = androidx.compose.animation.core.Spring.DampingRatioMediumBouncy,
             stiffness = androidx.compose.animation.core.Spring.StiffnessLow
@@ -3699,36 +3694,66 @@ fun WaterDropIndicator(
         label = "dropScale"
     )
 
+    // 刷新时旋转
+    val rotation by androidx.compose.animation.core.animateFloatAsState(
+        targetValue = if (isRefreshing) 360f else 0f,
+        animationSpec = if (isRefreshing) {
+            androidx.compose.animation.core.infiniteRepeatable(
+                androidx.compose.animation.core.tween(1000, easing = androidx.compose.animation.core.LinearEasing)
+            )
+        } else {
+            androidx.compose.animation.core.tween(0)
+        },
+        label = "dropRotation"
+    )
+
     Box(
         modifier = modifier
-            .size(36.dp)
+            .size(40.dp)
             .graphicsLayer {
                 scaleX = scale
                 scaleY = scale
+                rotationZ = rotation
             },
         contentAlignment = Alignment.Center
     ) {
         androidx.compose.foundation.Canvas(modifier = Modifier.fillMaxSize()) {
             val cx = size.width / 2f
             val cy = size.height / 2f
+            val radius = size.minDimension / 2.5f
+
+            // 1. 水滴形状：用 Path 画一个上面尖、下面圆的形状
+            val path = androidx.compose.ui.graphics.Path().apply {
+                moveTo(cx, 0f) // 尖顶
+                quadraticBezierTo(cx - radius, cy, cx - radius, cy + radius * 0.5f) // 左侧曲线
+                arcTo(
+                    rect = androidx.compose.ui.geometry.Rect(cx - radius, cy, cx + radius, cy + radius * 2),
+                    startAngleDegrees = 180f,
+                    sweepAngleDegrees = 180f,
+                    forceMoveTo = false
+                )
+                quadraticBezierTo(cx + radius, cy, cx, 0f) // 右侧曲线
+                close()
+            }
+
+            // 绘制水滴
+            drawPath(
+                path = path,
+                color = dropColor
+            )
             
-            // 外发光圈 (青色)
-            drawCircle(
-                color = androidx.compose.ui.graphics.Color(0xFF00FFFF).copy(alpha = 0.3f),
-                radius = size.minDimension / 2f * 1.3f,
-                center = androidx.compose.ui.geometry.Offset(cx, cy)
+            // 发光效果
+            drawPath(
+                path = path,
+                color = dropColor.copy(alpha = 0.3f),
+                style = androidx.compose.ui.graphics.drawscope.Stroke(width = 4f)
             )
-            // 主水滴 (青色)
+
+            // 高光点
             drawCircle(
-                color = androidx.compose.ui.graphics.Color(0xFF00FFFF),
-                radius = size.minDimension / 2.5f,
-                center = androidx.compose.ui.geometry.Offset(cx, cy)
-            )
-            // 高光 (白色点缀)
-            drawCircle(
-                color = androidx.compose.ui.graphics.Color.White,
-                radius = size.minDimension / 6f,
-                center = androidx.compose.ui.geometry.Offset(cx * 0.8f, cy * 0.8f)
+                color = androidx.compose.ui.graphics.Color.White.copy(alpha = 0.8f),
+                radius = radius * 0.25f,
+                center = androidx.compose.ui.geometry.Offset(cx - radius * 0.2f, cy + radius * 0.3f)
             )
         }
     }
