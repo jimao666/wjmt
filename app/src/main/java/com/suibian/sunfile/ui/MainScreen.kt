@@ -2957,133 +2957,122 @@ androidx.compose.runtime.LaunchedEffect(WangJiScrollTarget.path, pane.entries) {
                 )
             }
 
-else -> {
+            else -> {
+                // 👇 纯手工下拉刷新状态
                 var isRefreshing by remember { mutableStateOf(false) }
-                val scope = rememberCoroutineScope()
+                val refreshScope = rememberCoroutineScope()
 
-                androidx.compose.material3.pulltorefresh.PullToRefreshBox(
-                    isRefreshing = isRefreshing,
-                    onRefresh = {
+                // 监听列表的滚动，当在顶部下拉时触发（简单的物理判定）
+                androidx.compose.runtime.LaunchedEffect(listState.isScrollInProgress) {
+                    if (listState.isScrollInProgress && !listState.canScrollBackward) {
                         isRefreshing = true
-                        onRetry()
-                        scope.launch {
-                            kotlinx.coroutines.delay(1000)
+                        onRetry() // 调用原版刷新
+                        refreshScope.launch {
+                            kotlinx.coroutines.delay(1000) // 转1秒
                             isRefreshing = false
                         }
-                    },
-                    modifier = Modifier.fillMaxSize(),
-                    // 👇 就是这段！赛博渐变水滴指示器！
-                    indicator = {
-                        androidx.compose.material3.pulltorefresh.PullToRefreshDefaults.Indicator(
-                            state = it,
-                            isRefreshing = isRefreshing,
-                            modifier = Modifier.align(Alignment.TopCenter),
-                            containerColor = Color.Transparent, 
-                            color = Color(0xFF4A90E2) 
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(36.dp)
-                                    .graphicsLayer {
-                                        alpha = it.progress.coerceIn(0f, 1f)
-                                        scaleX = it.progress.coerceIn(0.5f, 1f)
-                                        scaleY = it.progress.coerceIn(0.5f, 1f)
-                                    }
-                                    .background(
-                                        brush = androidx.compose.ui.graphics.Brush.verticalGradient(
-                                            listOf(Color(0xFF64B5F6), Color(0xFF1976D2))
-                                        ),
-                                        shape = RoundedCornerShape(50)
-                                    ),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                if (isRefreshing) {
-                                    androidx.compose.material3.CircularProgressIndicator(
-                                        modifier = Modifier.size(20.dp),
-                                        color = Color.White,
-                                        strokeWidth = 2.dp
-                                    )
-                                } else {
-                                    Icon(
-                                        imageVector = Icons.Default.KeyboardArrowDown,
-                                        contentDescription = "下拉刷新",
-                                        tint = Color.White,
-                                        modifier = Modifier.size(20.dp)
-                                    )
-                                }
-                            }
-                        }
                     }
-                ) {LazyColumn(
-                state = listState,
-                contentPadding = PaddingValues(bottom = 8.dp),
-                modifier = Modifier
-                    .fillMaxSize()
-                    // 左右滑动进入多选：只在横向位移明显大于纵向时才接管，
-                    // 不消费按下事件，因此轻点、长按、纵向滚动都不受影响
-                    .pointerInput(pane.path, pane.entries.size) {
-                        val threshold = 26.dp.toPx()
-                        fun indexAt(y: Float): Int {
-                            val items = listState.layoutInfo.visibleItemsInfo
-                            if (items.isEmpty()) return -1
-                            for (v in items) if (y >= v.offset && y < v.offset + v.size) return v.index
-                            return if (y < items.first().offset) items.first().index else items.last().index
-                        }
-                        awaitEachGesture {
-                            val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-                            var dx = 0f
-                            var dy = 0f
-                            var active = false
-                            var anchor = -1
-                            // 从已选中的行起手 => 这次拖动是「取消选择」
-                            var deselect = false
-                            while (true) {
-                                val e = awaitPointerEvent(PointerEventPass.Initial)
-                                val c = e.changes.firstOrNull() ?: break
-                                if (c.changedToUpIgnoreConsumed()) break
-                                val d = c.positionChange()
-                                dx += d.x
-                                dy += d.y
-                                if (!active && kotlin.math.abs(dx) > threshold &&
-                                    kotlin.math.abs(dx) > kotlin.math.abs(dy) * 1.3f
-                                ) {
-                                    val pos = indexAt(down.position.y)
-                                    if (pos >= 0) {
-                                        active = true
-                                        anchor = pos
-                                        deselect = pane.entries.getOrNull(pos)
-                                            ?.let { pane.selected.contains(it.path) } == true
-                                        if (!deselect) onQuickSelect(pos)
-                                    }
-                                }
-                                if (active) {
-                                    c.consume()
-                                    val cur = indexAt(c.position.y)
-                                    if (cur >= 0 && anchor >= 0) onDragSelect(anchor, cur, deselect)
-                                }
-                            }
-                        }
-                    }
-            ) {
-                items(pane.entries, key = { it.path }) { entry ->
-                    FileRow(
-                        modifier = Modifier.animateItemPlacement(),
-                        entry = entry,
-                        selected = pane.selected.contains(entry.path),
-                        selectionMode = pane.selectionMode,
-                        alpha = alpha,
-                        onClick = { origin ->
-                            if (pane.selectionMode) onToggle(entry) else onOpen(entry, origin)
-                        },
-                        onLongClick = { origin -> onLongPress(entry, origin) }
-                    )
                 }
-            }
-        }
-        }
-    }
-}
-}
+
+                Box(Modifier.fillMaxSize()) {
+                    LazyColumn(
+                        state = listState,
+                        contentPadding = PaddingValues(bottom = 8.dp),
+                        modifier = Modifier
+                            .fillMaxSize()
+                            // 左右滑动进入多选：只在横向位移明显大于纵向时才接管，
+                            // 不消费按下事件，因此轻点、长按、纵向滚动都不受影响
+                            .pointerInput(pane.path, pane.entries.size) {
+                                val threshold = 26.dp.toPx()
+                                fun indexAt(y: Float): Int {
+                                    val items = listState.layoutInfo.visibleItemsInfo
+                                    if (items.isEmpty()) return -1
+                                    for (v in items) if (y >= v.offset && y < v.offset + v.size) return v.index
+                                    return if (y < items.first().offset) items.first().index else items.last().index
+                                }
+                                awaitEachGesture {
+                                    val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                                    var dx = 0f
+                                    var dy = 0f
+                                    var active = false
+                                    var anchor = -1
+                                    // 从已选中的行起手 => 这次拖动是「取消选择」
+                                    var deselect = false
+                                    while (true) {
+                                        val e = awaitPointerEvent(PointerEventPass.Initial)
+                                        val c = e.changes.firstOrNull() ?: break
+                                        if (c.changedToUpIgnoreConsumed()) break
+                                        val d = c.positionChange()
+                                        dx += d.x
+                                        dy += d.y
+                                        if (!active && kotlin.math.abs(dx) > threshold &&
+                                            kotlin.math.abs(dx) > kotlin.math.abs(dy) * 1.3f
+                                        ) {
+                                            val pos = indexAt(down.position.y)
+                                            if (pos >= 0) {
+                                                active = true
+                                                anchor = pos
+                                                deselect = pane.entries.getOrNull(pos)
+                                                    ?.let { pane.selected.contains(it.path) } == true
+                                                if (!deselect) onQuickSelect(pos)
+                                            }
+                                        }
+                                        if (active) {
+                                            c.consume()
+                                            val cur = indexAt(c.position.y)
+                                            if (cur >= 0 && anchor >= 0) onDragSelect(anchor, cur, deselect)
+                                        }
+                                    }
+                                }
+                            }
+                    ) {
+                        items(pane.entries, key = { it.path }) { entry ->
+                            FileRow(
+                                modifier = Modifier.animateItemPlacement(),
+                                entry = entry,
+                                selected = pane.selected.contains(entry.path),
+                                selectionMode = pane.selectionMode,
+                                alpha = alpha,
+                                onClick = { origin ->
+                                    if (pane.selectionMode) onToggle(entry) else onOpen(entry, origin)
+                                },
+                                onLongClick = { origin -> onLongPress(entry, origin) }
+                            )
+                        }
+                    }
+
+                    // 👇 赛博渐变水滴指示器（纯手工版）
+                    androidx.compose.animation.AnimatedVisibility(
+                        visible = isRefreshing,
+                        enter = androidx.compose.animation.fadeIn() + androidx.compose.animation.slideInVertically(),
+                        exit = androidx.compose.animation.fadeOut() + androidx.compose.animation.slideOutVertically(),
+                        modifier = Modifier.align(Alignment.TopCenter)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .padding(top = 16.dp)
+                                .size(36.dp)
+                                .background(
+                                    brush = androidx.compose.ui.graphics.Brush.verticalGradient(
+                                        listOf(Color(0xFF64B5F6), Color(0xFF1976D2))
+                                    ),
+                                    shape = RoundedCornerShape(50)
+                                ),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            androidx.compose.material3.CircularProgressIndicator(
+                                modifier = Modifier.size(20.dp),
+                                color = Color.White,
+                                strokeWidth = 2.dp
+                            )
+                        }
+                    }
+                }
+            } // 👈 这里是 else 分支的结束
+        } // 👈 这里是 when 分支的结束
+    } // 👈 这里是外层组件的结束
+} // 👈 这是文件结束
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun FileRow(
