@@ -3,22 +3,27 @@ package com.suibian.sunfile.vm
 import android.content.Context
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
+import android.graphics.drawable.Drawable
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.suibian.sunfile.data.Shell
-import com.suibian.sunfile.data.ShellEngine
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
 
 data class AppInfoWrapper(
     val name: String,
     val packageName: String,
+    val versionName: String,
+    val size: Long,
+    val icon: Drawable?,
     val isSystem: Boolean,
     val isFrozen: Boolean,
-    val isProtected: Boolean
+    val isProtected: Boolean,
+    val uid: Int
 )
 
 class GodHandViewModel : ViewModel() {
@@ -28,61 +33,75 @@ class GodHandViewModel : ViewModel() {
     private val _isLoading = MutableStateFlow(false)
     val isLoading: StateFlow<Boolean> = _isLoading
 
-    // 获取当前 Shell 状态
     val shellEngine = Shell.engineState
     val isRootAvailable = Shell.rootAvailable
 
-    // 👇 强制白名单，绝不能冻（防变砖）
+    // 绝对不能碰的防变砖名单（系统核心、桌面、设置等）
     private val forcedWhitelist = listOf(
-        "com.suibian.sunfile", // 咱们自己
-        "com.android.systemui", 
-        "com.android.settings",
-        "android",
-        "com.miui.home", // 小米桌面
-        "com.android.launcher3" // 安卓原生桌面
+        "com.suibian.sunfile", "com.android.systemui", "com.android.settings", "android",
+        "com.miui.home", "com.android.launcher3", "com.huawei.android.launcher", "com.oppo.launcher", "com.vivo.launcher"
     )
     
-    // 👇 用户自定义白名单（实际开发可以存在 SharedPreferences 里）
+    // 用户自定义白名单
     private val userWhitelist = mutableSetOf<String>()
+    private val prefsName = "god_hand_prefs"
+    private val prefsKey = "user_whitelist"
+
+    fun initWhitelist(context: Context) {
+        val prefs = context.getSharedPreferences(prefsName, Context.MODE_PRIVATE)
+        val saved = prefs.getStringSet(prefsKey, emptySet()) ?: emptySet()
+        userWhitelist.clear()
+        userWhitelist.addAll(saved)
+    }
+
+    fun toggleUserWhitelist(context: Context, pkg: String) {
+        if (userWhitelist.contains(pkg)) userWhitelist.remove(pkg) else userWhitelist.add(pkg)
+        val prefs = context.getSharedPreferences(prefsName, Context.MODE_PRIVATE)
+        prefs.edit().putStringSet(prefsKey, userWhitelist).apply()
+        
+        _appList.value = _appList.value.map { 
+            if (it.packageName == pkg) it.copy(isProtected = userWhitelist.contains(pkg) || forcedWhitelist.contains(pkg)) else it 
+        }
+    }
 
     fun loadApps(context: Context) {
+        initWhitelist(context)
         viewModelScope.launch {
             _isLoading.value = true
             withContext(Dispatchers.IO) {
                 val pm = context.packageManager
                 
-                // 1. 用咱们的 Shell 拿已冻结的包名
                 val frozenPackages = mutableSetOf<String>()
                 if (Shell.shellReady) {
                     val result = Shell.sh("pm list packages -d")
                     if (result.ok) {
                         result.out.lines().forEach { line ->
-                            if (line.startsWith("package:")) {
-                                frozenPackages.add(line.replace("package:", "").trim())
-                            }
+                            if (line.startsWith("package:")) frozenPackages.add(line.replace("package:", "").trim())
                         }
                     }
                 }
 
-                // 2. 拿所有已安装的应用
                 val installedApps = pm.getInstalledApplications(PackageManager.GET_META_DATA)
                 val list = installedApps.mapNotNull { appInfo ->
                     val isSystem = (appInfo.flags and ApplicationInfo.FLAG_SYSTEM) != 0
                     val pkg = appInfo.packageName
-                    
-                    // 咱们只显示第三方应用，如果要显示系统应用可以去掉这一行
-                    if (isSystem && !forcedWhitelist.contains(pkg)) return@mapNotNull null
+                    if (pkg == "com.suibian.sunfile") return@mapNotNull null
 
                     val isProtected = forcedWhitelist.contains(pkg) || userWhitelist.contains(pkg)
-                    
+                    val size = try { File(appInfo.publicSourceDir).length() } catch (e: Exception) { 0L }
+
                     AppInfoWrapper(
                         name = pm.getApplicationLabel(appInfo).toString(),
                         packageName = pkg,
+                        versionName = try { pm.getPackageInfo(pkg, 0).versionName ?: "未知" } catch (e: Exception) { "未知" },
+                        size = size,
+                        icon = try { pm.getApplicationIcon(pkg) } catch (e: Exception) { null },
                         isSystem = isSystem,
                         isFrozen = frozenPackages.contains(pkg),
-                        isProtected = isProtected
+                        isProtected = isProtected,
+                        uid = appInfo.uid
                     )
-                }.sortedBy { it.name }
+                }.sortedWith(compareBy({ it.isSystem }, { it.name }))
 
                 _appList.value = list
                 _isLoading.value = false
@@ -90,68 +109,65 @@ class GodHandViewModel : ViewModel() {
         }
     }
 
-    // 👇 批量冻结 / 解冻
-    fun toggleFreeze(packages: List<String>, freeze: Boolean, context: Context, onComplete: () -> Unit) {
+    // 👇 精准卸载（处理系统预装）
+    fun uninstallApps(packages: List<String>, context: Context, onComplete: (String) -> Unit) {
         viewModelScope.launch(Dispatchers.IO) {
-            val validPackages = packages.filter { pkg ->
+            var successCount = 0
+            var blockedCount = 0
+            
+            packages.forEach { pkg ->
                 val app = _appList.value.find { it.packageName == pkg }
-                app != null && !app.isProtected // 安全拦截：白名单绝对不冻
+                if (app == null || app.isProtected) {
+                    blockedCount++
+                    return@forEach
+                }
+                
+                // 如果是系统应用，用 --user 0 伪装卸载；如果是用户应用，直接卸
+                val cmd = if (app.isSystem) "pm uninstall --user 0 $pkg" else "pm uninstall $pkg"
+                val result = Shell.sh(cmd)
+                if (result.ok) successCount++
             }
             
-            validPackages.forEach { pkg ->
-                val cmd = if (freeze) "pm disable-user --user 0 $pkg" else "pm enable $pkg"
-                Shell.sh(cmd)
+            val msg = if (blockedCount > 0) "成功卸载 $successCount 个，拦截保护 $blockedCount 个" else "成功卸载 $successCount 个应用"
+            withContext(Dispatchers.Main) { onComplete(msg) }
+        }
+    }
+
+    // 禁止/恢复读取剪贴板
+    fun toggleClipboard(packages: List<String>, block: Boolean, context: Context, onComplete: (String) -> Unit) {
+        viewModelScope.launch(Dispatchers.IO) {
+            if (!Shell.rootAvailable) {
+                withContext(Dispatchers.Main) { onComplete("权限不足") }
+                return@launch
             }
-            // 操作完刷新列表
+            val action = if (block) "ignore" else "allow"
+            packages.forEach { Shell.sh("appops set $it READ_CLIPBOARD $action") }
+            withContext(Dispatchers.Main) { onComplete(if (block) "已禁止读取剪贴板" else "已恢复剪贴板权限") }
+        }
+    }
+
+    // 原有的基础功能
+    fun toggleFreeze(packages: List<String>, freeze: Boolean, context: Context, onComplete: () -> Unit) {
+        viewModelScope.launch(Dispatchers.IO) {
+            if (!Shell.rootAvailable) { withContext(Dispatchers.Main) { onComplete() }; return@launch }
+            packages.filter { pkg -> _appList.value.find { it.packageName == pkg }?.isProtected == false }.forEach { pkg ->
+                Shell.sh(if (freeze) "pm disable-user --user 0 $pkg" else "pm enable $pkg")
+            }
             withContext(Dispatchers.Main) { onComplete() }
         }
     }
 
-    // 👇 清除数据 (恢复出厂，危险)
     fun clearData(packages: List<String>, context: Context, onComplete: () -> Unit) {
         viewModelScope.launch(Dispatchers.IO) {
-            packages.forEach { pkg -> Shell.sh("pm clear $pkg") }
+            packages.forEach { Shell.sh("pm clear $it") }
             withContext(Dispatchers.Main) { onComplete() }
         }
     }
 
-    // 👇 仅清理缓存 (保留数据)
-    fun clearCacheOnly(packages: List<String>, onComplete: () -> Unit) {
-        viewModelScope.launch(Dispatchers.IO) {
-            packages.forEach { pkg -> 
-                // 需要 Shizuku/Root 才有权限删除 data 目录
-                if (Shell.rootAvailable) {
-                    Shell.sh("rm -rf /data/data/$pkg/cache/*")
-                    Shell.sh("rm -rf /data/data/$pkg/code_cache/*")
-                }
-            }
-            withContext(Dispatchers.Main) { onComplete() }
-        }
-    }
-
-    // 👇 强制停止
-    fun forceStop(packages: List<String>, onComplete: () -> Unit) {
-        viewModelScope.launch(Dispatchers.IO) {
-            packages.forEach { pkg -> Shell.sh("am force-stop $pkg") }
-            withContext(Dispatchers.Main) { onComplete() }
-        }
-    }
-
-    // 👇 一键紧急恢复：解冻所有（怕把系统搞卡死用）
     fun emergencyUnfreezeAll(context: Context, onComplete: () -> Unit) {
         viewModelScope.launch(Dispatchers.IO) {
-            val frozen = _appList.value.filter { it.isFrozen }.map { it.packageName }
-            frozen.forEach { pkg -> Shell.sh("pm enable $pkg") }
+            _appList.value.filter { it.isFrozen }.forEach { Shell.sh("pm enable ${it.packageName}") }
             withContext(Dispatchers.Main) { onComplete() }
-        }
-    }
-    
-    // 切换白名单状态
-    fun toggleUserWhitelist(pkg: String) {
-        if (userWhitelist.contains(pkg)) userWhitelist.remove(pkg) else userWhitelist.add(pkg)
-        // 这里刷新一下列表更新UI
-        _appList.value = _appList.value.map { 
-            if (it.packageName == pkg) it.copy(isProtected = userWhitelist.contains(pkg) || forcedWhitelist.contains(pkg)) else it 
         }
     }
 }
