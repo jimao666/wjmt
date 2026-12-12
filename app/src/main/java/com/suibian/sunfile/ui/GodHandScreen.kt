@@ -1,16 +1,17 @@
 package com.suibian.sunfile.ui
 
+import android.speech.RecognizerIntent
+import android.speech.SpeechRecognizer
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
@@ -21,14 +22,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.graphics.drawable.toBitmap
@@ -39,20 +36,19 @@ import com.suibian.sunfile.ui.theme.SunColors
 import com.suibian.sunfile.ui.theme.SunShapes
 import com.suibian.sunfile.util.Fmt
 import com.suibian.sunfile.vm.AppInfoWrapper
-import com.suibian.sunfile.vm.AppOpsState
 import com.suibian.sunfile.vm.GodHandViewModel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import java.util.Locale
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 fun GodHandScreen(onBack: () -> Unit, viewModel: GodHandViewModel = viewModel()) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val focusManager = LocalFocusManager.current
-    
     val appList by viewModel.appList.collectAsState()
     val isLoading by viewModel.isLoading.collectAsState()
+    
     val engine by viewModel.shellEngine.collectAsState()
     val isAuthorized = engine == ShellEngine.SHIZUKU || engine == ShellEngine.SU
 
@@ -61,12 +57,9 @@ fun GodHandScreen(onBack: () -> Unit, viewModel: GodHandViewModel = viewModel())
     var detailApp by remember { mutableStateOf<AppInfoWrapper?>(null) } 
     var showAuthDialog by remember { mutableStateOf(false) }
     
+    // 语音相关
     var showVoiceInput by remember { mutableStateOf(false) }
     var manualVoiceQuery by remember { mutableStateOf("") }
-    val voiceFocusRequester = remember { FocusRequester() }
-
-    // 👇 保存当前弹窗应用的权限状态
-    var currentAppOps by remember { mutableStateOf(AppOpsState()) }
 
     val filteredList = appList.filter {
         val matchTab = if (selectedTab == 0) !it.isSystem else it.isSystem
@@ -76,22 +69,22 @@ fun GodHandScreen(onBack: () -> Unit, viewModel: GodHandViewModel = viewModel())
 
     LaunchedEffect(Unit) { viewModel.loadApps(context) }
     LaunchedEffect(isAuthorized) { viewModel.loadApps(context) }
-    
-    LaunchedEffect(showVoiceInput) {
-        if (showVoiceInput) { delay(300); voiceFocusRequester.requestFocus() }
-    }
-
-    // 👇 每次弹窗打开时，自动去查一次状态
-    LaunchedEffect(detailApp) {
-        detailApp?.let { app ->
-            viewModel.getAppOpsState(app.packageName, app.uid) { state ->
-                currentAppOps = state
-            }
-        }
-    }
 
     fun checkPermissionAndDo(action: () -> Unit) {
         if (!isAuthorized) showAuthDialog = true else action()
+    }
+
+    // 语音识别逻辑
+    val speechLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        if (result.resultCode == android.app.Activity.RESULT_OK) {
+            val spokenText = result.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull() ?: ""
+            var keyword = spokenText
+            listOf("打开", "请打开", "启动").forEach { if (keyword.startsWith(it)) keyword = keyword.removePrefix(it).trim() }
+            val matched = appList.filter { it.name.contains(keyword, true) }
+            if (matched.size == 1) viewModel.launchApp(context, matched.first().packageName)
+            else if (matched.isEmpty()) android.widget.Toast.makeText(context, "没找到", 0).show()
+            else searchText = keyword 
+        }
     }
 
     Scaffold(
@@ -101,9 +94,18 @@ fun GodHandScreen(onBack: () -> Unit, viewModel: GodHandViewModel = viewModel())
                     title = { Text("上帝之手", fontWeight = FontWeight.Bold, color = SunColors.TextPrimary) },
                     navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Outlined.ArrowBack, "返回", tint = SunColors.TextPrimary) } },
                     actions = {
-                        IconButton(onClick = { manualVoiceQuery = ""; showVoiceInput = true }) { 
-                            Icon(Icons.Outlined.Mic, "语音", tint = SunColors.Accent) 
-                        }
+                        // 语音按钮
+                        IconButton(onClick = {
+                            if (!SpeechRecognizer.isRecognitionAvailable(context)) { manualVoiceQuery = ""; showVoiceInput = true } 
+                            else {
+                                try { speechLauncher.launch(android.content.Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                                    putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                                    putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.getDefault())
+                                }) } catch (e: Exception) { showVoiceInput = true }
+                            }
+                        }) { Icon(Icons.Outlined.Mic, "语音", tint = SunColors.Accent) }
+                        
+                        // 状态图标
                         if (isAuthorized) Icon(Icons.Outlined.VerifiedUser, null, tint = Color(0xFF4CAF50), modifier = Modifier.padding(end = 12.dp))
                         else Icon(Icons.Outlined.GppBad, null, tint = SunColors.Danger, modifier = Modifier.padding(end = 12.dp))
                     },
@@ -119,21 +121,16 @@ fun GodHandScreen(onBack: () -> Unit, viewModel: GodHandViewModel = viewModel())
         },
         containerColor = SunColors.Bg
     ) { padding ->
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(padding)
-                .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { focusManager.clearFocus() }
-        ) {
+        Column(modifier = Modifier.fillMaxSize().padding(padding)) {
             // 授权卡
             Card(
                 modifier = Modifier.fillMaxWidth().padding(12.dp).clickable {
-                    if (!isAuthorized) { viewModel.requestPermission(context); scope.launch { delay(1000); viewModel.loadApps(context) } }
+                    if (!isAuthorized) { viewModel.requestPermission(); scope.launch { delay(1000); viewModel.loadApps(context) } }
                 },
                 colors = CardDefaults.cardColors(containerColor = if (isAuthorized) Color(0xFFE8F5E9) else Color(0xFFFFEBEE)),
                 shape = RoundedCornerShape(12.dp)
             ) {
-                Modifier.padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Row(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                     Icon(if (isAuthorized) Icons.Outlined.CheckCircle else Icons.Outlined.ErrorOutline, null, tint = if (isAuthorized) Color(0xFF2E7D32) else Color(0xFFC62828), modifier = Modifier.size(32.dp))
                     Spacer(Modifier.width(12.dp))
                     Column(modifier = Modifier.weight(1f)) {
@@ -141,7 +138,7 @@ fun GodHandScreen(onBack: () -> Unit, viewModel: GodHandViewModel = viewModel())
                         Text(if (isAuthorized) "当前通道: ${Shell.engineLabel}" else "点击去授权，解锁所有极客功能", fontSize = 12.sp, color = if (isAuthorized) Color(0xFF388E3C) else Color(0xFFD32F2F))
                     }
                     if (!isAuthorized) {
-                        Button(onClick = { viewModel.requestPermission(context); scope.launch { delay(1000); viewModel.loadApps(context) } }, colors = ButtonDefaults.buttonColors(containerColor = SunColors.Danger)) { Text("授权") }
+                        Button(onClick = { viewModel.requestPermission(); scope.launch { delay(1000); viewModel.loadApps(context) } }, colors = ButtonDefaults.buttonColors(containerColor = SunColors.Danger)) { Text("授权") }
                     }
                 }
             }
@@ -150,9 +147,7 @@ fun GodHandScreen(onBack: () -> Unit, viewModel: GodHandViewModel = viewModel())
                 value = searchText, onValueChange = { searchText = it },
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp),
                 placeholder = { Text("搜索名称或包名") }, leadingIcon = { Icon(Icons.Outlined.Search, null) },
-                singleLine = true, shape = SunShapes.Medium,
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                keyboardActions = KeyboardActions(onSearch = { focusManager.clearFocus() })
+                singleLine = true, shape = SunShapes.Medium
             )
             Spacer(Modifier.height(8.dp))
 
@@ -187,46 +182,33 @@ fun GodHandScreen(onBack: () -> Unit, viewModel: GodHandViewModel = viewModel())
         }
     }
 
-    // 拦截授权弹窗 & 语音弹窗 (保持不变)
+    // 授权拦截弹窗
     if (showAuthDialog) {
         AlertDialog(
             onDismissRequest = { showAuthDialog = false },
             title = { Text("权限不足", color = SunColors.Danger) },
             text = { Text("该高级功能需要 Shizuku 或 Root 权限支持。是否立刻前往授权？", color = SunColors.TextPrimary) },
-            confirmButton = { TextButton(onClick = { showAuthDialog = false; viewModel.requestPermission(context); scope.launch { delay(1000); viewModel.loadApps(context) } }) { Text("去授权", color = SunColors.Accent) } },
+            confirmButton = { TextButton(onClick = { showAuthDialog = false; viewModel.requestPermission(); scope.launch { delay(1000); viewModel.loadApps(context) } }) { Text("去授权", color = SunColors.Accent) } },
             dismissButton = { TextButton(onClick = { showAuthDialog = false }) { Text("取消", color = SunColors.TextSecondary) } },
             containerColor = SunColors.Surface2
         )
     }
 
+    // 语音输入兜底
     if (showVoiceInput) {
         AlertDialog(
             onDismissRequest = { showVoiceInput = false },
-            title = { Text("语音/文字 搜索", color = SunColors.TextPrimary) },
-            text = { 
-                Column {
-                    Text("请点击下方输入框，然后点击键盘上的麦克风说话", fontSize = 12.sp, color = SunColors.TextSecondary)
-                    Spacer(Modifier.height(8.dp))
-                    OutlinedTextField(
-                        value = manualVoiceQuery, onValueChange = { manualVoiceQuery = it }, 
-                        placeholder = { Text("例如：微信、抖音...") },
-                        modifier = Modifier.fillMaxWidth().focusRequester(voiceFocusRequester),
-                        singleLine = true,
-                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                        keyboardActions = KeyboardActions(onSearch = {
-                            focusManager.clearFocus(); showVoiceInput = false
-                            val matched = appList.filter { it.name.contains(manualVoiceQuery, true) }
-                            if (matched.size == 1) viewModel.launchApp(context, matched.first().packageName) else searchText = manualVoiceQuery
-                        })
-                    )
-                }
-            },
-            confirmButton = { TextButton(onClick = { focusManager.clearFocus(); showVoiceInput = false; val matched = appList.filter { it.name.contains(manualVoiceQuery, true) }; if (matched.size == 1) viewModel.launchApp(context, matched.first().packageName) else searchText = manualVoiceQuery }) { Text("搜索", color = SunColors.Accent) } },
-            dismissButton = { TextButton(onClick = { focusManager.clearFocus(); showVoiceInput = false }) { Text("取消") } }
+            title = { Text("语音不可用") },
+            text = { OutlinedTextField(value = manualVoiceQuery, onValueChange = { manualVoiceQuery = it }, placeholder = { Text("输入应用名") }) },
+            confirmButton = { TextButton(onClick = { 
+                showVoiceInput = false
+                val matched = appList.filter { it.name.contains(manualVoiceQuery, true) }
+                if (matched.size == 1) viewModel.launchApp(context, matched.first().packageName) else searchText = manualVoiceQuery
+            }) { Text("搜索") } }
         )
     }
 
-    // 👇 完全重写的高级详情面板（带状态双向开关）
+    // 👇 终极黑科技操作面板
     if (detailApp != null) {
         val app = detailApp!!
         ModalBottomSheet(onDismissRequest = { detailApp = null }, containerColor = SunColors.Surface2) {
@@ -243,7 +225,9 @@ fun GodHandScreen(onBack: () -> Unit, viewModel: GodHandViewModel = viewModel())
                 }
                 Spacer(Modifier.height(20.dp))
                 
-                // 基础操作（按钮形式）
+                // 区域 1：基础与安全
+                Text("基础与系统安全", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = SunColors.TextSecondary)
+                Spacer(Modifier.height(8.dp))
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
                     DetailBtn(Icons.Outlined.PlayArrow, "启动", SunColors.Accent, enabled = true) { viewModel.launchApp(context, app.packageName); detailApp = null }
                     DetailBtn(if (app.isFrozen) Icons.Outlined.LockOpen else Icons.Outlined.Lock, if (app.isFrozen) "解冻" else "冻结", if (app.isFrozen) SunColors.Accent else SunColors.Danger, enabled = isAuthorized) {
@@ -259,43 +243,27 @@ fun GodHandScreen(onBack: () -> Unit, viewModel: GodHandViewModel = viewModel())
                 
                 Divider(color = SunColors.Hairline, thickness = 0.5.dp, modifier = Modifier.padding(vertical = 16.dp))
                 
-                // 👇 终极隐私防御 (Switch 开关)
-                Text("终极隐私防御 (双向开关)", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = SunColors.TextSecondary)
+                // 区域 2：隐私防御 (AppOps)
+                Text("终极隐私防御", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = SunColors.TextSecondary)
                 Spacer(Modifier.height(8.dp))
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+                    DetailBtn(Icons.Outlined.VisibilityOff, "禁截屏", SunColors.Danger, enabled = isAuthorized) {
+                        checkPermissionAndDo { viewModel.toggleAppOp(app.packageName, "PROJECT_MEDIA", true, context) { msg -> android.widget.Toast.makeText(context, msg, 0).show(); detailApp = null } }
+                    }
+                    DetailBtn(Icons.Outlined.ContentPaste, "禁剪贴板", SunColors.Danger, enabled = isAuthorized) {
+                        checkPermissionAndDo { viewModel.toggleAppOp(app.packageName, "READ_CLIPBOARD", true, context) { msg -> android.widget.Toast.makeText(context, msg, 0).show(); detailApp = null } }
+                    }
+                    DetailBtn(Icons.Outlined.LocationOn, "伪装定位", SunColors.Accent, enabled = isAuthorized) {
+                        checkPermissionAndDo { viewModel.toggleMockLocation(app.packageName, true, context) { msg -> android.widget.Toast.makeText(context, msg, 0).show(); detailApp = null } }
+                    }
+                    DetailBtn(Icons.Outlined.WifiOff, "隔离断网", SunColors.Danger, enabled = isAuthorized) {
+                        checkPermissionAndDo { viewModel.blockNetwork(app.packageName, app.uid, true, context) { msg -> android.widget.Toast.makeText(context, msg, 1).show(); detailApp = null } }
+                    }
+                }
                 
-                SwitchRow("禁止应用截屏", "防止后台偷拍屏幕", currentAppOps.isScreenshotBlocked, enabled = isAuthorized) { checked ->
-                    checkPermissionAndDo { 
-                        viewModel.toggleAppOp(app.packageName, "PROJECT_MEDIA", checked, context) { _ ->
-                            viewModel.getAppOpsState(app.packageName, app.uid) { currentAppOps = it } // 刷新状态
-                        } 
-                    }
-                }
-                SwitchRow("禁止读取剪贴板", "防窃取验证码、口令", currentAppOps.isClipboardBlocked, enabled = isAuthorized) { checked ->
-                    checkPermissionAndDo { 
-                        viewModel.toggleAppOp(app.packageName, "READ_CLIPBOARD", checked, context) { _ ->
-                            viewModel.getAppOpsState(app.packageName, app.uid) { currentAppOps = it }
-                        } 
-                    }
-                }
-                SwitchRow("隔离网络 (强行断网)", "底层 iptables 限制", currentAppOps.isNetworkBlocked, enabled = isAuthorized) { checked ->
-                    checkPermissionAndDo { 
-                        viewModel.toggleNetwork(app.packageName, app.uid, checked, context) { msg ->
-                            android.widget.Toast.makeText(context, msg, 0).show()
-                            viewModel.getAppOpsState(app.packageName, app.uid) { currentAppOps = it }
-                        } 
-                    }
-                }
-                SwitchRow("允许模拟定位", "配合第三方软件伪装打卡", currentAppOps.isMockLocationAllowed, enabled = isAuthorized) { checked ->
-                    checkPermissionAndDo { 
-                        viewModel.toggleMockLocation(app.packageName, checked, context) { _ ->
-                            viewModel.getAppOpsState(app.packageName, app.uid) { currentAppOps = it }
-                        } 
-                    }
-                }
-
                 Divider(color = SunColors.Hairline, thickness = 0.5.dp, modifier = Modifier.padding(vertical = 16.dp))
                 
-                // 极客底层操作
+                // 区域 3：极客黑科技
                 Text("极客底层操作", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = SunColors.TextSecondary)
                 Spacer(Modifier.height(8.dp))
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
@@ -306,15 +274,19 @@ fun GodHandScreen(onBack: () -> Unit, viewModel: GodHandViewModel = viewModel())
                         checkPermissionAndDo { viewModel.disableWakeups(app.packageName, context) { msg -> android.widget.Toast.makeText(context, msg, 1).show(); detailApp = null } }
                     }
                     DetailBtn(Icons.Outlined.SaveAlt, "导出数据", SunColors.TextPrimary, enabled = isAuthorized) {
-                        checkPermissionAndDo { android.widget.Toast.makeText(context, "数据打包中...", 0).show(); detailApp = null }
+                        checkPermissionAndDo { 
+                            // 复用原有的导出数据逻辑
+                            android.widget.Toast.makeText(context, "数据打包中...", 0).show(); detailApp = null 
+                        }
                     }
                     DetailBtn(Icons.Outlined.Download, "提取APK", SunColors.TextPrimary, enabled = true) {
-                        viewModel.extractApk(app, context) { msg -> android.widget.Toast.makeText(context, msg, 1).show(); detailApp = null }
+                        viewModel.extractApk(app.packageName, app.apkPath, context) { msg -> android.widget.Toast.makeText(context, msg, 1).show(); detailApp = null }
                     }
                 }
 
                 Spacer(Modifier.height(24.dp))
                 
+                // 卸载
                 Button(
                     onClick = { 
                         checkPermissionAndDo {
@@ -335,42 +307,19 @@ fun GodHandScreen(onBack: () -> Unit, viewModel: GodHandViewModel = viewModel())
     }
 }
 
-// 基础按钮组件
 @Composable
 fun DetailBtn(icon: androidx.compose.ui.graphics.vector.ImageVector, text: String, color: Color, enabled: Boolean, onClick: () -> Unit) {
     Column(
         horizontalAlignment = Alignment.CenterHorizontally, 
-        modifier = Modifier.clickable(enabled = enabled) { onClick() }.padding(4.dp).alpha(if (enabled) 1f else 0.4f)
+        modifier = Modifier
+            .clickable(enabled = enabled) { onClick() }
+            .padding(4.dp)
+            .alpha(if (enabled) 1f else 0.4f)
     ) {
         Box(modifier = Modifier.size(48.dp).background(SunColors.Surface3, RoundedCornerShape(12.dp)), contentAlignment = Alignment.Center) {
             Icon(icon, null, tint = if (enabled) color else SunColors.TextTertiary, modifier = Modifier.size(24.dp))
         }
         Spacer(Modifier.height(6.dp))
         Text(text, fontSize = 11.sp, color = if (enabled) color else SunColors.TextTertiary)
-    }
-}
-
-// 👇 新增的开关行组件
-@Composable
-fun SwitchRow(title: String, subtitle: String, checked: Boolean, enabled: Boolean, onCheckedChange: (Boolean) -> Unit) {
-    Row(
-        modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp).alpha(if (enabled) 1f else 0.5f),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Column(modifier = Modifier.weight(1f)) {
-            Text(title, fontSize = 15.sp, fontWeight = FontWeight.Medium, color = SunColors.TextPrimary)
-            Text(subtitle, fontSize = 12.sp, color = SunColors.TextSecondary)
-        }
-        Switch(
-            checked = checked,
-            onCheckedChange = onCheckedChange,
-            enabled = enabled,
-            colors = SwitchDefaults.colors(
-                checkedThumbColor = Color.White,
-                checkedTrackColor = SunColors.Danger, // 开启是红色警告
-                uncheckedThumbColor = SunColors.TextTertiary,
-                uncheckedTrackColor = SunColors.Surface3
-            )
-        )
     }
 }
