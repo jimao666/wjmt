@@ -63,7 +63,7 @@ import com.suibian.sunfile.vm.ComponentInfoWrapper
 import com.suibian.sunfile.vm.GodHandViewModel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.debounce
-import kotlinx.coroutines.flow.snapshotFlow
+import androidx.compose.runtime.snapshotFlow
 import kotlinx.coroutines.launch
 import java.util.Locale
 
