@@ -262,37 +262,48 @@ class GodHandViewModel : ViewModel() {
 
 // 👇 完整版
 fun smartUninstall(app: AppInfoWrapper, context: Context, onComplete: (String) -> Unit) {
-    // 1. 拦截受保护应用
     if (app.isProtected) { 
         onComplete("受保护应用，禁止操作"); 
         return 
     }
 
-    // 2. 如果是系统应用，走 Shizuku
     if (app.isSystem) {
         if (!hasAdvancedPermission()) { 
-            onComplete("卸载系统预装需 Shizuku/Root 权限"); 
+            onComplete("系统预装需 Shizuku/Root 权限"); 
             return 
         }
         viewModelScope.launch(Dispatchers.IO) {
             val res = Shell.sh("pm uninstall --user 0 ${app.packageName}")
             withContext(Dispatchers.Main) { 
-                onComplete(if (res.ok) "系统预装已隐藏卸载" else "卸载失败") 
+                onComplete(if (res.ok) "卸载成功" else "卸载失败") 
                 loadApps(context)
             }
         }
         return
     }
+
+    // 👇 普通用户应用：暴力拉起系统卸载
     try {
         val uri = Uri.parse("package:${app.packageName}")
-        val intent = Intent(Intent.ACTION_DELETE, uri)
-        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) 
+        // 用 UNINSTALL_PACKAGE，比 DELETE 兼容性更好，很多国产 ROM 认这个
+        val intent = Intent(Intent.ACTION_UNINSTALL_PACKAGE, uri)
+        intent.putExtra(Intent.EXTRA_RETURN_RESULT, true)
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         context.startActivity(intent)
-        onComplete("拉起系统卸载") 
+        onComplete("") 
     } catch (e: Exception) {
-        onComplete("拉起系统卸载失败: ${e.message}")
+        // 如果 UNINSTALL_PACKAGE 被拦截，降级尝试 DELETE
+        try {
+            val uri = Uri.parse("package:${app.packageName}")
+            val intent = Intent(Intent.ACTION_DELETE, uri)
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            context.startActivity(intent)
+            onComplete("正在拉起系统卸载")
+        } catch (e2: Exception) {
+            onComplete("系统拒绝调起卸载: ${e2.message}")
+        }
     }
-} 
+}
     fun toggleHideApp(pkg: String, hide: Boolean, context: Context, onComplete: (String) -> Unit) {
         if (!hasAdvancedPermission()) return
         viewModelScope.launch(Dispatchers.IO) {
