@@ -18,6 +18,8 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.text.Collator
+import java.util.Locale
 
 data class AppInfoWrapper(
     val name: String,
@@ -28,10 +30,12 @@ data class AppInfoWrapper(
     val isSystem: Boolean,
     val isFrozen: Boolean,
     val isProtected: Boolean,
+    val isHidden: Boolean,
     val apkPath: String,
     val uid: Int,
     val permissions: List<String> = emptyList(),
-    val installerPackage: String? = null
+    val installerPackage: String? = null,
+    val initialLetter: Char = '#'
 )
 
 data class AppOpsState(
@@ -48,6 +52,9 @@ class GodHandViewModel : ViewModel() {
     private val _isLoading = MutableStateFlow(false)
     val isLoading: StateFlow<Boolean> = _isLoading
 
+    // 记录被隐藏的包名，方便找回
+    private val hiddenPackages = mutableSetOf<String>()
+    
     val shellEngine = Shell.engineState
 
     fun hasAdvancedPermission(): Boolean {
@@ -61,13 +68,14 @@ class GodHandViewModel : ViewModel() {
         "com.miui.home", "com.android.launcher3", "com.huawei.android.launcher", 
         "com.oppo.launcher", "com.vivo.launcher", "com.bbk.launcher2", "com.google.android.gms"
     )
-    
     private val userWhitelist = mutableSetOf<String>()
 
     fun loadApps(context: Context) {
         val prefs = context.getSharedPreferences("god_hand", Context.MODE_PRIVATE)
         userWhitelist.clear()
         userWhitelist.addAll(prefs.getStringSet("whitelist", emptySet()) ?: emptySet())
+        hiddenPackages.clear()
+        hiddenPackages.addAll(prefs.getStringSet("hidden_list", emptySet()) ?: emptySet())
 
         viewModelScope.launch {
             _isLoading.value = true
@@ -85,12 +93,18 @@ class GodHandViewModel : ViewModel() {
                     if (pkg == "com.suibian.sunfile") return@mapNotNull null
                     val isSystem = (appInfo.flags and ApplicationInfo.FLAG_SYSTEM) != 0
                     val isProtected = forcedWhitelist.contains(pkg) || userWhitelist.contains(pkg)
+                    val isHidden = hiddenPackages.contains(pkg)
                     
                     val pkgInfo = try { pm.getPackageInfo(pkg, PackageManager.GET_PERMISSIONS) } catch (e: Exception) { null }
                     val perms = pkgInfo?.requestedPermissions?.toList() ?: emptyList()
+                    val appName = pm.getApplicationLabel(appInfo).toString()
+                    
+                    // 提取首字母用于 A-Z 索引
+                    val firstChar = appName.firstOrNull()?.uppercaseChar() ?: '#'
+                    val initial = if (firstChar in 'A'..'Z') firstChar else '#'
 
                     AppInfoWrapper(
-                        name = pm.getApplicationLabel(appInfo).toString(),
+                        name = appName,
                         packageName = pkg,
                         versionName = pkgInfo?.versionName ?: "未知",
                         size = try { File(appInfo.publicSourceDir).length() } catch (e: Exception) { 0L },
@@ -98,19 +112,48 @@ class GodHandViewModel : ViewModel() {
                         isSystem = isSystem,
                         isFrozen = frozenPackages.contains(pkg),
                         isProtected = isProtected,
+                        isHidden = isHidden,
                         apkPath = appInfo.publicSourceDir ?: "",
                         uid = appInfo.uid,
                         permissions = perms,
                         installerPackage = try {
                             if (android.os.Build.VERSION.SDK_INT >= 30) pm.getInstallSourceInfo(pkg).installingPackageName
                             else pm.getInstallerPackageName(pkg)
-                        } catch (e: Exception) { null }
+                        } catch (e: Exception) { null },
+                        initialLetter = initial
                     )
-                }.sortedWith(compareBy({ it.isSystem }, { it.name }))
+                }.sortedWith(compareBy({ it.isSystem }, { it.initialLetter }, { Collator.getInstance(Locale.CHINA).getCollationKey(it.name) }))
 
                 _appList.value = list
                 _isLoading.value = false
             }
+        }
+    }
+
+    // 批量冻结/解冻
+    fun batchFreeze(pkgs: List<String>, freeze: Boolean, context: Context, onComplete: () -> Unit) {
+        if (!hasAdvancedPermission()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            pkgs.filter { pkg -> _appList.value.find { it.packageName == pkg }?.isProtected == false }.forEach { pkg ->
+                Shell.sh(if (freeze) "pm disable-user --user 0 $pkg" else "pm enable $pkg")
+            }
+            withContext(Dispatchers.Main) { onComplete() }
+        }
+    }
+
+    // 批量卸载
+    fun batchUninstall(pkgs: List<String>, context: Context, onComplete: (String) -> Unit) {
+        if (!hasAdvancedPermission()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            var count = 0
+            pkgs.forEach { pkg ->
+                val app = _appList.value.find { it.packageName == pkg }
+                if (app != null && !app.isProtected) {
+                    val cmd = if (app.isSystem) "pm uninstall --user 0 $pkg" else "pm uninstall $pkg"
+                    if (Shell.sh(cmd).ok) count++
+                }
+            }
+            withContext(Dispatchers.Main) { onComplete("成功卸载 $count 个应用") }
         }
     }
 
@@ -127,37 +170,39 @@ class GodHandViewModel : ViewModel() {
         try { context.packageManager.getLaunchIntentForPackage(pkg)?.let { context.startActivity(it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) } } catch (e: Exception) {}
     }
 
-    fun toggleFreeze(pkg: String, freeze: Boolean, context: Context, onComplete: () -> Unit) {
-        if (!hasAdvancedPermission()) return
-        viewModelScope.launch(Dispatchers.IO) {
-            Shell.sh(if (freeze) "pm disable-user --user 0 $pkg" else "pm enable $pkg")
-            withContext(Dispatchers.Main) { onComplete() }
-        }
-    }
-
+    // 隐藏与恢复
     fun toggleHideApp(pkg: String, hide: Boolean, context: Context, onComplete: (String) -> Unit) {
         if (!hasAdvancedPermission()) return
         viewModelScope.launch(Dispatchers.IO) {
             val cmd = if (hide) "pm hide $pkg" else "pm unhide $pkg"
             val res = Shell.sh(cmd)
-            withContext(Dispatchers.Main) { onComplete(if (res.ok) "已${if(hide) "隐藏" else "恢复"}图标" else "操作失败") }
+            if (res.ok) {
+                if (hide) hiddenPackages.add(pkg) else hiddenPackages.remove(pkg)
+                context.getSharedPreferences("god_hand", Context.MODE_PRIVATE).edit().putStringSet("hidden_list", hiddenPackages).apply()
+            }
+            withContext(Dispatchers.Main) { 
+                onComplete(if (res.ok) "已${if(hide) "隐藏" else "恢复"}图标，请重启桌面生效" else "操作失败") 
+                loadApps(context)
+            }
         }
     }
 
+    // 获取隐私状态
     fun getAppOpsState(pkg: String, uid: Int, onComplete: (AppOpsState) -> Unit) {
         if (!hasAdvancedPermission()) { onComplete(AppOpsState()); return }
         viewModelScope.launch(Dispatchers.IO) {
             val clipOut = Shell.sh("appops get $pkg READ_CLIPBOARD").out
-            val isClipBlocked = clipOut.contains("ignore")
             val ssOut = Shell.sh("appops get $pkg PROJECT_MEDIA").out
-            val isSsBlocked = ssOut.contains("ignore")
             val locOut = Shell.sh("appops get $pkg android:mock_location").out
-            val isLocAllowed = locOut.contains("allow")
             val netOut = Shell.sh("iptables -C OUTPUT -m owner --uid-owner $uid -j DROP 2>/dev/null")
-            val isNetBlocked = netOut.ok
 
             withContext(Dispatchers.Main) {
-                onComplete(AppOpsState(isClipBlocked, isSsBlocked, isNetBlocked, isLocAllowed))
+                onComplete(AppOpsState(
+                    isClipboardBlocked = clipOut.contains("ignore"),
+                    isScreenshotBlocked = ssOut.contains("ignore"),
+                    isMockLocationAllowed = locOut.contains("allow"),
+                    isNetworkBlocked = netOut.ok
+                ))
             }
         }
     }
@@ -186,25 +231,6 @@ class GodHandViewModel : ViewModel() {
             val action = if (block) "-I" else "-D"
             val res = Shell.sh("iptables $action OUTPUT -m owner --uid-owner $uid -j DROP 2>/dev/null")
             withContext(Dispatchers.Main) { onComplete(if(res.ok) "已${if(block) "断网" else "恢复网络"}" else "失败(内核拒绝)") }
-        }
-    }
-
-    fun disableWakeups(pkg: String, context: Context, onComplete: (String) -> Unit) {
-        if (!hasAdvancedPermission()) return
-        viewModelScope.launch(Dispatchers.IO) {
-            Shell.sh("pm disable $pkg/*BroadcastReceiver*")
-            withContext(Dispatchers.Main) { onComplete("已执行防唤醒") }
-        }
-    }
-
-    fun createSandboxClone(app: AppInfoWrapper, context: Context, onComplete: (String) -> Unit) {
-        if (!hasAdvancedPermission()) return
-        viewModelScope.launch(Dispatchers.IO) {
-            withContext(Dispatchers.Main) { onComplete("正在创建沙盒...") }
-            val userCheck = Shell.sh("pm list users").out
-            if (!userCheck.contains("UserInfo{10:")) Shell.sh("pm create-user Sandbox")
-            val installRes = Shell.sh("pm install --user 10 '${app.apkPath}'")
-            withContext(Dispatchers.Main) { onComplete(if (installRes.ok) "沙盒克隆成功！" else "克隆失败(系统限制)") }
         }
     }
 
@@ -259,24 +285,23 @@ class GodHandViewModel : ViewModel() {
         }
     }
 
-    fun exportPrivateData(pkg: String, context: Context, onComplete: (String) -> Unit) {
+    // 一键急救解冻
+    fun emergencyUnfreezeAll(context: Context, onComplete: (String) -> Unit) {
         if (!hasAdvancedPermission()) return
         viewModelScope.launch(Dispatchers.IO) {
-            val destDir = "/sdcard/WJ/Data"
-            Shell.sh("mkdir -p $destDir")
-            val res = Shell.sh("tar -czf $destDir/${pkg}.tar.gz /data/data/$pkg 2>/dev/null")
-            withContext(Dispatchers.Main) { onComplete(if(res.ok) "已导出到 $destDir" else "导出失败") }
+            var count = 0
+            _appList.value.filter { it.isFrozen }.forEach { 
+                if (Shell.sh("pm enable ${it.packageName}").ok) count++
+            }
+            withContext(Dispatchers.Main) { onComplete("急救完成，已解冻 $count 个应用") }
         }
     }
 
     fun requestPermission(context: Context) {
         if (ShizukuBridge.installed(context)) {
             if (ShizukuBridge.running()) {
-                if (!ShizukuBridge.permitted()) {
-                    ShizukuBridge.requestPermission() // 拉起弹窗
-                } else {
-                    Shell.requestShizuku()
-                }
+                if (!ShizukuBridge.permitted()) ShizukuBridge.requestPermission()
+                else Shell.requestShizuku()
             } else {
                 android.widget.Toast.makeText(context, "请先启动 Shizuku 服务", android.widget.Toast.LENGTH_SHORT).show()
                 try {
@@ -285,7 +310,7 @@ class GodHandViewModel : ViewModel() {
                 } catch (e: Exception) {}
             }
         } else {
-            android.widget.Toast.makeText(context, "检测到手机未安装 Shizuku 应用，请先去安装", android.widget.Toast.LENGTH_LONG).show()
+            android.widget.Toast.makeText(context, "检测到手机未安装 Shizuku，请先去安装", android.widget.Toast.LENGTH_LONG).show()
             try {
                 context.startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse("https://github.com/RikkaApps/Shizuku/releases")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
             } catch (e: Exception) {}
