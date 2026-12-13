@@ -1,16 +1,17 @@
 package com.suibian.sunfile.ui
 
 import android.app.Activity
+import android.content.Context
 import android.content.Intent
-import android.speech.RecognizerIntent
+import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.*
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
+import androidx.animation.slideInVertically
+import androidx.animation.slideOutVertically
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -30,6 +31,7 @@ import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -63,7 +65,6 @@ import com.suibian.sunfile.vm.ComponentInfoWrapper
 import com.suibian.sunfile.vm.GodHandViewModel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.debounce
-import androidx.compose.runtime.snapshotFlow
 import kotlinx.coroutines.launch
 import java.util.Locale
 
@@ -128,7 +129,7 @@ fun GodHandScreen(
     // 👇 终极语音防打断：snapshotFlow 只有文字静止 1.5 秒才触发
     LaunchedEffect(Unit) {
         snapshotFlow { searchText }
-            .debounce(1500) // 停顿 1.5 秒后才执行，期间有输入会重置
+            .debounce(1500) 
             .collect { text ->
                 if (text.isBlank()) return@collect
                 val cleanText = text.trim().replace(Regex("[\\s\\p{Punct}，。？！]"), "")
@@ -224,7 +225,7 @@ fun GodHandScreen(
 
     val speechLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         if (result.resultCode == Activity.RESULT_OK) {
-            val spokenText = result.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull() ?: ""
+            val spokenText = result.data?.getStringArrayListExtra(android.speech.RecognizerIntent.EXTRA_RESULTS)?.firstOrNull() ?: ""
             if (spokenText.isNotBlank()) {
                 searchText = spokenText
             }
@@ -277,7 +278,6 @@ fun GodHandScreen(
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
                             TextButton(onClick = { checkPermissionAndDo { viewModel.batchFreeze(selectedPackages.toList(), true, context) { viewModel.loadApps(context); isSelectionMode = false; selectedPackages = emptySet() } } }) { Text("批量冻结", color = SunColors.Danger) }
                             TextButton(onClick = { checkPermissionAndDo { viewModel.batchFreeze(selectedPackages.toList(), false, context) { viewModel.loadApps(context); isSelectionMode = false; selectedPackages = emptySet() } } }) { Text("批量解冻", color = SunColors.TextPrimary) }
-                            // 👇 批量卸载：去掉了外层权限拦截，由 ViewModel 内部判断
                             TextButton(onClick = { 
                                 viewModel.batchUninstall(selectedPackages.toList(), context) { msg -> 
                                     if (msg.isNotBlank()) android.widget.Toast.makeText(context, msg, 0).show()
@@ -423,9 +423,9 @@ fun GodHandScreen(
                             Row(modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
                                 Button(
                                     onClick = {
-                                        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-                                            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                                            putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.getDefault())
+                                        val intent = Intent(android.speech.RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                                            putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE_MODEL, android.speech.RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                                            putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE, Locale.getDefault())
                                         }
                                         try { speechLauncher.launch(intent) } catch (e: Exception) { searchFocusRequester.requestFocus() }
                                     },
@@ -617,17 +617,36 @@ fun GodHandScreen(
                     DetailBtn(Icons.Outlined.AspectRatio, "改DPI", SunColors.Danger, enabled = isRoot) { checkPermissionAndDo { viewModel.setDpi(400, context) { msg -> android.widget.Toast.makeText(context, msg, 0).show(); detailApp = null } } }
                     DetailBtn(Icons.Outlined.Restore, "恢复DPI", SunColors.Accent, enabled = isRoot) { checkPermissionAndDo { viewModel.resetDpi(context) { msg -> android.widget.Toast.makeText(context, msg, 0).show(); detailApp = null } } }
                 }
+
                 Spacer(Modifier.height(16.dp))
+                
+                // 👇 核心修改：完整修复的卸载按钮，不再有括号问题！
                 Button(onClick = { 
-    detailApp = null
-    scope.launch {
-        delay(300)
-        viewModel.smartUninstall(app, context) { msg -> 
-            if (msg.isNotBlank()) android.widget.Toast.makeText(context, msg, 0).show()
-            viewModel.loadApps(context) 
-        } 
-    }
-}, modifier = Modifier.fillMaxWidth().height(48.dp), colors = ButtonDefaults.buttonColors(containerColor = if (isAuthorized) SunColors.Danger.copy(alpha = 0.1f) else SunColors.Surface3)) {
+                    // 1. 关面板，交出焦点
+                    detailApp = null
+                    
+                    // 2. 延迟一下
+                    scope.launch {
+                        delay(200)
+                        
+                        // 3. 如果是普通应用，直接暴力拉起系统卸载
+                        if (!app.isSystem) {
+                            try {
+                                val intent = Intent(Intent.ACTION_DELETE, Uri.parse("package:${app.packageName}"))
+                                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) 
+                                context.startActivity(intent)
+                            } catch (e: Exception) {
+                                android.widget.Toast.makeText(context, "系统拒绝调起卸载", android.widget.Toast.LENGTH_SHORT).show()
+                            }
+                        } else {
+                            // 4. 系统应用走 Shizuku
+                            viewModel.smartUninstall(app, context) { msg -> 
+                                if (msg.isNotBlank()) android.widget.Toast.makeText(context, msg, 0).show()
+                                viewModel.loadApps(context) 
+                            } 
+                        }
+                    }
+                }, modifier = Modifier.fillMaxWidth().height(48.dp), colors = ButtonDefaults.buttonColors(containerColor = if (isAuthorized) SunColors.Danger.copy(alpha = 0.1f) else SunColors.Surface3)) {
                     Icon(Icons.Outlined.Delete, null, tint = if (isAuthorized) SunColors.Danger else SunColors.TextTertiary)
                     Spacer(Modifier.width(8.dp))
                     Text(if (app.isSystem) "卸载系统预装 (隐藏)" else "彻底卸载应用", color = if (isAuthorized) SunColors.Danger else SunColors.TextTertiary, fontWeight = FontWeight.Bold)
