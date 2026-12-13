@@ -5,6 +5,8 @@ import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.graphics.drawable.Drawable
+import android.net.Uri
+import android.provider.Settings
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.suibian.sunfile.data.Shell
@@ -42,7 +44,8 @@ data class AppOpsState(
     val isClipboardBlocked: Boolean = false,
     val isScreenshotBlocked: Boolean = false,
     val isNetworkBlocked: Boolean = false,
-    val isMockLocationAllowed: Boolean = false
+    val isMockLocationAllowed: Boolean = false,
+    val isNotificationBlocked: Boolean = false
 )
 
 class GodHandViewModel : ViewModel() {
@@ -52,15 +55,15 @@ class GodHandViewModel : ViewModel() {
     private val _isLoading = MutableStateFlow(false)
     val isLoading: StateFlow<Boolean> = _isLoading
 
-    // 记录被隐藏的包名，方便找回
-    private val hiddenPackages = mutableSetOf<String>()
-    
     val shellEngine = Shell.engineState
+    private val hiddenPackages = mutableSetOf<String>()
 
     fun hasAdvancedPermission(): Boolean {
         val engine = Shell.engineState.value
         return engine == ShellEngine.SHIZUKU || engine == ShellEngine.SU
     }
+
+    fun hasRoot(): Boolean = Shell.engineState.value == ShellEngine.SU
 
     private val forcedWhitelist = listOf(
         "com.suibian.sunfile", "android", "com.android.systemui", "com.android.settings",
@@ -93,16 +96,10 @@ class GodHandViewModel : ViewModel() {
                     if (pkg == "com.suibian.sunfile") return@mapNotNull null
                     val isSystem = (appInfo.flags and ApplicationInfo.FLAG_SYSTEM) != 0
                     val isProtected = forcedWhitelist.contains(pkg) || userWhitelist.contains(pkg)
-                    val isHidden = hiddenPackages.contains(pkg)
-                    
                     val pkgInfo = try { pm.getPackageInfo(pkg, PackageManager.GET_PERMISSIONS) } catch (e: Exception) { null }
-                    val perms = pkgInfo?.requestedPermissions?.toList() ?: emptyList()
                     val appName = pm.getApplicationLabel(appInfo).toString()
-                    
-                    // 提取首字母用于 A-Z 索引
                     val firstChar = appName.firstOrNull()?.uppercaseChar() ?: '#'
-                    val initial = if (firstChar in 'A'..'Z') firstChar else '#'
-
+                    
                     AppInfoWrapper(
                         name = appName,
                         packageName = pkg,
@@ -112,15 +109,15 @@ class GodHandViewModel : ViewModel() {
                         isSystem = isSystem,
                         isFrozen = frozenPackages.contains(pkg),
                         isProtected = isProtected,
-                        isHidden = isHidden,
+                        isHidden = hiddenPackages.contains(pkg),
                         apkPath = appInfo.publicSourceDir ?: "",
                         uid = appInfo.uid,
-                        permissions = perms,
+                        permissions = pkgInfo?.requestedPermissions?.toList() ?: emptyList(),
                         installerPackage = try {
                             if (android.os.Build.VERSION.SDK_INT >= 30) pm.getInstallSourceInfo(pkg).installingPackageName
                             else pm.getInstallerPackageName(pkg)
                         } catch (e: Exception) { null },
-                        initialLetter = initial
+                        initialLetter = if (firstChar in 'A'..'Z') firstChar else '#'
                     )
                 }.sortedWith(compareBy({ it.isSystem }, { it.initialLetter }, { Collator.getInstance(Locale.CHINA).getCollationKey(it.name) }))
 
@@ -130,7 +127,6 @@ class GodHandViewModel : ViewModel() {
         }
     }
 
-    // 批量冻结/解冻
     fun batchFreeze(pkgs: List<String>, freeze: Boolean, context: Context, onComplete: () -> Unit) {
         if (!hasAdvancedPermission()) return
         viewModelScope.launch(Dispatchers.IO) {
@@ -141,7 +137,6 @@ class GodHandViewModel : ViewModel() {
         }
     }
 
-    // 批量卸载
     fun batchUninstall(pkgs: List<String>, context: Context, onComplete: (String) -> Unit) {
         if (!hasAdvancedPermission()) return
         viewModelScope.launch(Dispatchers.IO) {
@@ -161,49 +156,68 @@ class GodHandViewModel : ViewModel() {
         if (forcedWhitelist.contains(pkg)) return
         if (userWhitelist.contains(pkg)) userWhitelist.remove(pkg) else userWhitelist.add(pkg)
         context.getSharedPreferences("god_hand", Context.MODE_PRIVATE).edit().putStringSet("whitelist", userWhitelist).apply()
-        _appList.value = _appList.value.map { 
-            if (it.packageName == pkg) it.copy(isProtected = userWhitelist.contains(pkg) || forcedWhitelist.contains(pkg)) else it 
-        }
+        _appList.value = _appList.value.map { if (it.packageName == pkg) it.copy(isProtected = userWhitelist.contains(pkg) || forcedWhitelist.contains(pkg)) else it }
     }
 
     fun launchApp(context: Context, pkg: String) {
         try { context.packageManager.getLaunchIntentForPackage(pkg)?.let { context.startActivity(it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) } } catch (e: Exception) {}
     }
 
-    // 隐藏与恢复
-    fun toggleHideApp(pkg: String, hide: Boolean, context: Context, onComplete: (String) -> Unit) {
-        if (!hasAdvancedPermission()) return
-        viewModelScope.launch(Dispatchers.IO) {
-            val cmd = if (hide) "pm hide $pkg" else "pm unhide $pkg"
-            val res = Shell.sh(cmd)
-            if (res.ok) {
-                if (hide) hiddenPackages.add(pkg) else hiddenPackages.remove(pkg)
-                context.getSharedPreferences("god_hand", Context.MODE_PRIVATE).edit().putStringSet("hidden_list", hiddenPackages).apply()
+    fun openAppSettings(context: Context, pkg: String) {
+        try {
+            val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                data = Uri.parse("package:$pkg")
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
-            withContext(Dispatchers.Main) { 
-                onComplete(if (res.ok) "已${if(hide) "隐藏" else "恢复"}图标，请重启桌面生效" else "操作失败") 
-                loadApps(context)
+            context.startActivity(intent)
+        } catch (e: Exception) {
+            android.widget.Toast.makeText(context, "无法打开系统设置", android.widget.Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    fun smartUninstall(app: AppInfoWrapper, context: Context, onComplete: (String) -> Unit) {
+        if (app.isProtected) { onComplete("受保护应用，禁止操作"); return }
+        if (app.isSystem) {
+            if (!hasAdvancedPermission()) { onComplete("卸载系统预装需 Shizuku/Root"); return }
+            viewModelScope.launch(Dispatchers.IO) {
+                val res = Shell.sh("pm uninstall --user 0 ${app.packageName}")
+                withContext(Dispatchers.Main) { onComplete(if (res.ok) "系统预装已隐藏卸载" else "卸载失败") }
+            }
+        } else {
+            try {
+                val intent = Intent(Intent.ACTION_DELETE).apply {
+                    data = Uri.parse("package:${app.packageName}")
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                context.startActivity(intent)
+                onComplete("") // UI 侧的 Toast 不弹
+            } catch (e: Exception) {
+                onComplete("无法调起系统卸载")
             }
         }
     }
 
-    // 获取隐私状态
+    fun toggleHideApp(pkg: String, hide: Boolean, context: Context, onComplete: (String) -> Unit) {
+        if (!hasAdvancedPermission()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            val res = Shell.sh(if (hide) "pm hide $pkg" else "pm unhide $pkg")
+            if (res.ok) {
+                if (hide) hiddenPackages.add(pkg) else hiddenPackages.remove(pkg)
+                context.getSharedPreferences("god_hand", Context.MODE_PRIVATE).edit().putStringSet("hidden_list", hiddenPackages).apply()
+            }
+            withContext(Dispatchers.Main) { onComplete(if (res.ok) "操作成功，桌面需重启" else "操作失败"); loadApps(context) }
+        }
+    }
+
     fun getAppOpsState(pkg: String, uid: Int, onComplete: (AppOpsState) -> Unit) {
         if (!hasAdvancedPermission()) { onComplete(AppOpsState()); return }
         viewModelScope.launch(Dispatchers.IO) {
-            val clipOut = Shell.sh("appops get $pkg READ_CLIPBOARD").out
-            val ssOut = Shell.sh("appops get $pkg PROJECT_MEDIA").out
-            val locOut = Shell.sh("appops get $pkg android:mock_location").out
-            val netOut = Shell.sh("iptables -C OUTPUT -m owner --uid-owner $uid -j DROP 2>/dev/null")
-
-            withContext(Dispatchers.Main) {
-                onComplete(AppOpsState(
-                    isClipboardBlocked = clipOut.contains("ignore"),
-                    isScreenshotBlocked = ssOut.contains("ignore"),
-                    isMockLocationAllowed = locOut.contains("allow"),
-                    isNetworkBlocked = netOut.ok
-                ))
-            }
+            val clip = Shell.sh("appops get $pkg READ_CLIPBOARD").out.contains("ignore")
+            val ss = Shell.sh("appops get $pkg PROJECT_MEDIA").out.contains("ignore")
+            val loc = Shell.sh("appops get $pkg android:mock_location").out.contains("allow")
+            val net = Shell.sh("iptables -C OUTPUT -m owner --uid-owner $uid -j DROP 2>/dev/null").ok
+            val notif = Shell.sh("appops get $pkg POST_NOTIFICATION").out.contains("ignore")
+            withContext(Dispatchers.Main) { onComplete(AppOpsState(clip, ss, net, loc, notif)) }
         }
     }
 
@@ -219,8 +233,7 @@ class GodHandViewModel : ViewModel() {
     fun toggleMockLocation(pkg: String, enable: Boolean, context: Context, onComplete: (String) -> Unit) {
         if (!hasAdvancedPermission()) return
         viewModelScope.launch(Dispatchers.IO) {
-            val action = if (enable) "allow" else "ignore"
-            val res = Shell.sh("appops set $pkg android:mock_location $action")
+            val res = Shell.sh("appops set $pkg android:mock_location ${if (enable) "allow" else "ignore"}")
             withContext(Dispatchers.Main) { onComplete(if (res.ok) "执行成功" else "执行失败") }
         }
     }
@@ -228,19 +241,8 @@ class GodHandViewModel : ViewModel() {
     fun toggleNetwork(pkg: String, uid: Int, block: Boolean, context: Context, onComplete: (String) -> Unit) {
         if (!hasAdvancedPermission()) return
         viewModelScope.launch(Dispatchers.IO) {
-            val action = if (block) "-I" else "-D"
-            val res = Shell.sh("iptables $action OUTPUT -m owner --uid-owner $uid -j DROP 2>/dev/null")
-            withContext(Dispatchers.Main) { onComplete(if(res.ok) "已${if(block) "断网" else "恢复网络"}" else "失败(内核拒绝)") }
-        }
-    }
-
-    fun uninstallApp(pkg: String, isSystem: Boolean, context: Context, onComplete: (String) -> Unit) {
-        if (!hasAdvancedPermission()) return
-        if (forcedWhitelist.contains(pkg)) { onComplete("禁止卸载系统核心"); return }
-        viewModelScope.launch(Dispatchers.IO) {
-            val cmd = if (isSystem) "pm uninstall --user 0 $pkg" else "pm uninstall $pkg"
-            val res = Shell.sh(cmd)
-            withContext(Dispatchers.Main) { onComplete(if (res.ok) "卸载成功" else "卸载失败") }
+            val res = Shell.sh("iptables ${if (block) "-I" else "-D"} OUTPUT -m owner --uid-owner $uid -j DROP 2>/dev/null")
+            withContext(Dispatchers.Main) { onComplete(if(res.ok) "已${if(block) "断网" else "恢复"}" else "失败(需内核支持)") }
         }
     }
 
@@ -278,21 +280,79 @@ class GodHandViewModel : ViewModel() {
                 withContext(Dispatchers.Main) { onComplete(destFile.absolutePath) }
             } catch (e: Exception) {
                 val res = Shell.sh("cp -f '${app.apkPath}' '/sdcard/WJ/APK/${app.packageName}.apk'")
-                withContext(Dispatchers.Main) { 
-                    onComplete(if (res.ok) "/sdcard/WJ/APK/${app.packageName}.apk" else "提取失败: ${e.message}")
-                }
+                withContext(Dispatchers.Main) { onComplete(if (res.ok) "/sdcard/WJ/APK/${app.packageName}.apk" else "提取失败: ${e.message}") }
             }
         }
     }
 
-    // 一键急救解冻
+    fun disableWakeups(pkg: String, context: Context, onComplete: (String) -> Unit) {
+        if (!hasAdvancedPermission()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            Shell.sh("pm disable $pkg/*BroadcastReceiver*")
+            withContext(Dispatchers.Main) { onComplete("已执行防唤醒") }
+        }
+    }
+
+    fun createSandboxClone(app: AppInfoWrapper, context: Context, onComplete: (String) -> Unit) {
+        if (!hasAdvancedPermission()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            withContext(Dispatchers.Main) { onComplete("正在创建沙盒...") }
+            val userCheck = Shell.sh("pm list users").out
+            if (!userCheck.contains("UserInfo{10:")) Shell.sh("pm create-user Sandbox")
+            val installRes = Shell.sh("pm install --user 10 '${app.apkPath}'")
+            withContext(Dispatchers.Main) { onComplete(if (installRes.ok) "沙盒克隆成功！" else "克隆失败(系统限制)") }
+        }
+    }
+
+    fun exportPrivateData(pkg: String, context: Context, onComplete: (String) -> Unit) {
+        if (!hasAdvancedPermission()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            val destDir = "/sdcard/WJ/Data"
+            Shell.sh("mkdir -p $destDir")
+            val res = Shell.sh("tar -czf $destDir/${pkg}.tar.gz /data/data/$pkg 2>/dev/null")
+            withContext(Dispatchers.Main) { onComplete(if(res.ok) "已导出到 $destDir" else "导出失败") }
+        }
+    }
+
+    fun deepCleanCache(context: Context, onComplete: (String) -> Unit) {
+        if (!hasRoot()) { onComplete("需 Root 权限"); return }
+        viewModelScope.launch(Dispatchers.IO) {
+            Shell.sh("rm -rf /data/dalvik-cache/*")
+            Shell.sh("sync")
+            withContext(Dispatchers.Main) { onComplete("Dalvik 深度缓存已清理") }
+        }
+    }
+
+    fun applyHostsAdBlock(context: Context, onComplete: (String) -> Unit) {
+        if (!hasRoot()) { onComplete("需 Root 权限"); return }
+        viewModelScope.launch(Dispatchers.IO) {
+            val hosts = "127.0.0.1 ad.doubleclick.net\n127.0.0.1 googleads.g.doubleclick.net"
+            val res = Shell.sh("echo '$hosts' >> /system/etc/hosts")
+            withContext(Dispatchers.Main) { onComplete(if(res.ok) "Hosts 广告拦截已应用" else "需要挂载系统可写") }
+        }
+    }
+
+    fun setDpi(dpi: Int, context: Context, onComplete: (String) -> Unit) {
+        if (!hasRoot()) { onComplete("需 Root 权限"); return }
+        viewModelScope.launch(Dispatchers.IO) {
+            val res = Shell.sh("wm density $dpi")
+            withContext(Dispatchers.Main) { onComplete(if(res.ok) "DPI 已修改为 $dpi" else "修改失败") }
+        }
+    }
+
+    fun resetDpi(context: Context, onComplete: (String) -> Unit) {
+        if (!hasRoot()) { onComplete("需 Root 权限"); return }
+        viewModelScope.launch(Dispatchers.IO) {
+            Shell.sh("wm density reset")
+            withContext(Dispatchers.Main) { onComplete("DPI 已恢复默认") }
+        }
+    }
+
     fun emergencyUnfreezeAll(context: Context, onComplete: (String) -> Unit) {
         if (!hasAdvancedPermission()) return
         viewModelScope.launch(Dispatchers.IO) {
             var count = 0
-            _appList.value.filter { it.isFrozen }.forEach { 
-                if (Shell.sh("pm enable ${it.packageName}").ok) count++
-            }
+            _appList.value.filter { it.isFrozen }.forEach { if (Shell.sh("pm enable ${it.packageName}").ok) count++ }
             withContext(Dispatchers.Main) { onComplete("急救完成，已解冻 $count 个应用") }
         }
     }
@@ -304,16 +364,11 @@ class GodHandViewModel : ViewModel() {
                 else Shell.requestShizuku()
             } else {
                 android.widget.Toast.makeText(context, "请先启动 Shizuku 服务", android.widget.Toast.LENGTH_SHORT).show()
-                try {
-                    val intent = context.packageManager.getLaunchIntentForPackage("moe.shizuku.privileged.api")
-                    if (intent != null) context.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-                } catch (e: Exception) {}
+                try { context.startActivity(context.packageManager.getLaunchIntentForPackage("moe.shizuku.privileged.api")?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) } catch (e: Exception) {}
             }
         } else {
-            android.widget.Toast.makeText(context, "检测到手机未安装 Shizuku，请先去安装", android.widget.Toast.LENGTH_LONG).show()
-            try {
-                context.startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse("https://github.com/RikkaApps/Shizuku/releases")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-            } catch (e: Exception) {}
+            android.widget.Toast.makeText(context, "未安装 Shizuku", android.widget.Toast.LENGTH_LONG).show()
+            try { context.startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse("https://github.com/RikkaApps/Shizuku/releases")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) } catch (e: Exception) {}
         }
     }
 }
