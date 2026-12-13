@@ -617,16 +617,17 @@ fun GodHandScreen(
                     DetailBtn(Icons.Outlined.AspectRatio, "改DPI", SunColors.Danger, enabled = isRoot) { checkPermissionAndDo { viewModel.setDpi(400, context) { msg -> android.widget.Toast.makeText(context, msg, 0).show(); detailApp = null } } }
                     DetailBtn(Icons.Outlined.Restore, "恢复DPI", SunColors.Accent, enabled = isRoot) { checkPermissionAndDo { viewModel.resetDpi(context) { msg -> android.widget.Toast.makeText(context, msg, 0).show(); detailApp = null } } }
                 }
-
                 Spacer(Modifier.height(16.dp))
-                
                 Button(onClick = { 
-                    viewModel.smartUninstall(app, context) { msg -> 
-                        if (msg.isNotBlank()) android.widget.Toast.makeText(context, msg, 0).show()
-                        detailApp = null
-                        viewModel.loadApps(context) 
-                    } 
-                }, modifier = Modifier.fillMaxWidth().height(48.dp), colors = ButtonDefaults.buttonColors(containerColor = if (isAuthorized) SunColors.Danger.copy(alpha = 0.1f) else SunColors.Surface3)) {
+    detailApp = null
+    scope.launch {
+        delay(300)
+        viewModel.smartUninstall(app, context) { msg -> 
+            if (msg.isNotBlank()) android.widget.Toast.makeText(context, msg, 0).show()
+            viewModel.loadApps(context) 
+        } 
+    }
+}, modifier = Modifier.fillMaxWidth().height(48.dp), colors = ButtonDefaults.buttonColors(containerColor = if (isAuthorized) SunColors.Danger.copy(alpha = 0.1f) else SunColors.Surface3)) {
                     Icon(Icons.Outlined.Delete, null, tint = if (isAuthorized) SunColors.Danger else SunColors.TextTertiary)
                     Spacer(Modifier.width(8.dp))
                     Text(if (app.isSystem) "卸载系统预装 (隐藏)" else "彻底卸载应用", color = if (isAuthorized) SunColors.Danger else SunColors.TextTertiary, fontWeight = FontWeight.Bold)
