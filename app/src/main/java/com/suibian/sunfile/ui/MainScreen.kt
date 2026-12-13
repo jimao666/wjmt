@@ -1225,7 +1225,7 @@ fun MainScreen(
                                 context.startActivity(
                                     Intent(
                                         Intent.ACTION_VIEW,
-                                        Uri.parse("https://github.com/suibian-sun/SunDocument")
+                                        Uri.parse("https://github.com/jimao666/wjmt")
                                     ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                                 )
                             }
@@ -1249,7 +1249,11 @@ fun MainScreen(
                     )
                     // 👇 直接在这里加上咱们的页面（注意缩进对齐）
 Page.GodHand -> GodHandScreen(
-    onBack = { goBack() }
+    onBack = { goBack() },
+    onOpenFolder = { path ->
+        vm.navigate(path) // 让底层的文件管理器跳转过去
+        go(Page.Files)    // 退出上帝之手，切回文件列表
+    }
 )
                 }
             }
