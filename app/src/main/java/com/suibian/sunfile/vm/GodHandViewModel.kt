@@ -1,5 +1,6 @@
 package com.suibian.sunfile.vm
 
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ApplicationInfo
@@ -46,6 +47,12 @@ data class AppOpsState(
     val isNetworkBlocked: Boolean = false,
     val isMockLocationAllowed: Boolean = false,
     val isNotificationBlocked: Boolean = false
+)
+
+data class ComponentInfoWrapper(
+    val name: String,
+    val type: String, // Activity, Service, Receiver
+    val isEnabled: Boolean
 )
 
 class GodHandViewModel : ViewModel() {
@@ -127,6 +134,39 @@ class GodHandViewModel : ViewModel() {
         }
     }
 
+    // 👇 获取组件列表
+    fun getComponents(pkg: String, context: Context, onComplete: (List<ComponentInfoWrapper>) -> Unit) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val pm = context.packageManager
+            val components = mutableListOf<ComponentInfoWrapper>()
+            try {
+                val pkgInfo = pm.getPackageInfo(pkg, PackageManager.GET_ACTIVITIES or PackageManager.GET_SERVICES or PackageManager.GET_RECEIVERS)
+                pkgInfo.activities?.forEach { 
+                    val state = pm.getComponentEnabledSetting(ComponentName(pkg, it.name))
+                    components.add(ComponentInfoWrapper(it.name, "Activity", state != PackageManager.COMPONENT_ENABLED_STATE_DISABLED))
+                }
+                pkgInfo.services?.forEach { 
+                    val state = pm.getComponentEnabledSetting(ComponentName(pkg, it.name))
+                    components.add(ComponentInfoWrapper(it.name, "Service", state != PackageManager.COMPONENT_ENABLED_STATE_DISABLED))
+                }
+                pkgInfo.receivers?.forEach { 
+                    val state = pm.getComponentEnabledSetting(ComponentName(pkg, it.name))
+                    components.add(ComponentInfoWrapper(it.name, "Receiver", state != PackageManager.COMPONENT_ENABLED_STATE_DISABLED))
+                }
+            } catch (e: Exception) {}
+            withContext(Dispatchers.Main) { onComplete(components) }
+        }
+    }
+
+    fun toggleComponent(pkg: String, compName: String, enable: Boolean, context: Context, onComplete: (String) -> Unit) {
+        if (!hasAdvancedPermission()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            val action = if (enable) "enable" else "disable"
+            val res = Shell.sh("pm $action $pkg/$compName")
+            withContext(Dispatchers.Main) { onComplete(if(res.ok) "操作成功" else "操作失败") }
+        }
+    }
+
     fun batchFreeze(pkgs: List<String>, freeze: Boolean, context: Context, onComplete: () -> Unit) {
         if (!hasAdvancedPermission()) return
         viewModelScope.launch(Dispatchers.IO) {
@@ -160,7 +200,16 @@ class GodHandViewModel : ViewModel() {
     }
 
     fun launchApp(context: Context, pkg: String) {
-        try { context.packageManager.getLaunchIntentForPackage(pkg)?.let { context.startActivity(it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) } } catch (e: Exception) {}
+        try { 
+            val intent = context.packageManager.getLaunchIntentForPackage(pkg)
+            if (intent != null) {
+                context.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            } else {
+                android.widget.Toast.makeText(context, "该应用无启动界面", android.widget.Toast.LENGTH_SHORT).show()
+            }
+        } catch (e: Exception) {
+            android.widget.Toast.makeText(context, "启动失败: ${e.message}", android.widget.Toast.LENGTH_SHORT).show()
+        }
     }
 
     fun openAppSettings(context: Context, pkg: String) {
@@ -175,6 +224,7 @@ class GodHandViewModel : ViewModel() {
         }
     }
 
+    // 👇 智能卸载（不走 Shizuku 的普通应用）
     fun smartUninstall(app: AppInfoWrapper, context: Context, onComplete: (String) -> Unit) {
         if (app.isProtected) { onComplete("受保护应用，禁止操作"); return }
         if (app.isSystem) {
@@ -190,7 +240,7 @@ class GodHandViewModel : ViewModel() {
                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 }
                 context.startActivity(intent)
-                onComplete("") // UI 侧的 Toast 不弹
+                onComplete("") 
             } catch (e: Exception) {
                 onComplete("无法调起系统卸载")
             }
