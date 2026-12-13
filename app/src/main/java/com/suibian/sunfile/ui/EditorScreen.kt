@@ -2,8 +2,6 @@ package com.suibian.sunfile.ui
 
 import android.graphics.Paint
 import android.graphics.Typeface
-import android.webkit.WebView
-import android.webkit.WebViewClient
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
@@ -27,7 +25,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -47,7 +44,6 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.nativeCanvas
@@ -56,7 +52,12 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.relocation.BringIntoViewResponder
 import androidx.compose.foundation.relocation.bringIntoViewResponder
-import androidx.compose.ui.platform.*
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalTextToolbar
+import androidx.compose.ui.platform.TextToolbar
+import androidx.compose.ui.platform.TextToolbarStatus
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
@@ -70,7 +71,7 @@ import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.unit.toDp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.suibian.sunfile.data.AppPrefs
 import com.suibian.sunfile.data.FileRepo
@@ -108,6 +109,20 @@ private fun lineEndOffset(text: String, line: Int): Int {
     val start = offsetOfLine(text, line)
     val idx = text.indexOf('\n', start)
     return if (idx < 0) text.length else idx
+}
+
+private fun offsetOfLine(text: String, line: Int): Int {
+    if (line <= 1) return 0
+    var current = 1
+    var i = 0
+    while (i < text.length) {
+        if (text[i] == '\n') {
+            current++
+            if (current == line) return i + 1
+        }
+        i++
+    }
+    return text.length
 }
 
 private fun commentPrefix(lang: Lang): String = when (lang) {
@@ -200,8 +215,16 @@ fun EditorOverlay(
     var pluginInfo by remember { mutableStateOf(false) }
     var exitConfirm by remember { mutableStateOf(false) }
     var lineAnchor by remember { mutableIntStateOf(-1) }
+    var previewOpen by remember { mutableStateOf(false) }
+    var encodingMenu by remember { mutableStateOf(false) }
+    
+    var burstKey by remember { mutableIntStateOf(0) }
+    var completion by remember { mutableStateOf<CompletionResult?>(null) }
+    var completionIndex by remember { mutableIntStateOf(0) }
+    var snippetStops by remember { mutableStateOf<List<IntRange>>(emptyList()) }
+    var snippetIndex by remember { mutableIntStateOf(0) }
+    var zoomAnchor by remember { mutableStateOf<Pair<Float, Float>?>(null) }
 
-    // 长按菜单接管
     var showCustomMenu by remember { mutableStateOf(false) }
     var customMenuOffset by remember { mutableStateOf(Offset.Zero) }
     val customTextToolbar = remember {
@@ -226,14 +249,6 @@ fun EditorOverlay(
                 value = value.copy(selection = TextRange(offsetOfLine(t, line), lineEndOffset(t, line)))
             }
         }
-        var burstKey by remember { mutableIntStateOf(0) }
-        var completion by remember { mutableStateOf<CompletionResult?>(null) }
-        var completionIndex by remember { mutableIntStateOf(0) }
-        var snippetStops by remember { mutableStateOf<List<IntRange>>(emptyList()) }
-        var snippetIndex by remember { mutableIntStateOf(0) }
-        var zoomAnchor by remember { mutableStateOf<Pair<Float, Float>?>(null) }
-        var encodingMenu by remember { mutableStateOf(false) }
-        var previewOpen by remember { mutableStateOf(false) }
 
         LaunchedEffect(file) {
             visible = true
@@ -676,7 +691,7 @@ fun EditorOverlay(
                     }
 
                     val comp = completion
-                    AnimatedVisibility(
+                    androidx.compose.animation.AnimatedVisibility(
                         visible = comp != null, modifier = Modifier.align(Alignment.BottomCenter).padding(horizontal = 6.dp, vertical = 4.dp),
                         enter = fadeIn(tween(Motion.Fast)) + androidx.compose.animation.scaleIn(tween(Motion.Base, easing = Motion.EaseOut), initialScale = 0.97f), exit = fadeOut(tween(Motion.Fast))
                     ) {
@@ -724,7 +739,7 @@ fun EditorOverlay(
                         DropdownMenu(
                             expanded = showCustomMenu,
                             onDismissRequest = { showCustomMenu = false },
-                            offset = androidx.compose.ui.unit.DpOffset(customMenuOffset.x.toDp(), customMenuOffset.y.toDp()),
+                            offset = androidx.compose.ui.unit.DpOffset(with(density) { customMenuOffset.x.toDp() }, with(density) { customMenuOffset.y.toDp() }),
                             modifier = Modifier.background(SunColors.Surface4, SunShapes.Medium)
                         ) {
                             val selection = value.selection
@@ -770,13 +785,13 @@ fun EditorOverlay(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column(Modifier.weight(1f)) {
-                            SunTextField(
+                            com.suibian.sunfile.ui.SunTextField(
                                 value = findQuery, onValueChange = { findQuery = it; findIndex = 0 }, label = "查找", modifier = Modifier.fillMaxWidth(), imeAction = ImeAction.Search,
                                 onDone = { if (matches.isNotEmpty()) jumpTo(0) }
                             )
                             if (replaceOpen) {
                                 Spacer(Modifier.height(4.dp))
-                                SunTextField(
+                                com.suibian.sunfile.ui.SunTextField(
                                     value = replaceQuery, onValueChange = { replaceQuery = it }, label = "替换为", modifier = Modifier.fillMaxWidth()
                                 )
                             }
@@ -935,22 +950,8 @@ fun EditorOverlay(
     }
 
     if (previewOpen) {
-        PreviewOverlay(file = state.file ?: file, content = value.text, markdown = state.lang == Lang.MARKDOWN, onClose = { previewOpen = false })
+        com.suibian.sunfile.ui.PreviewOverlay(file = state.file ?: file, content = value.text, markdown = state.lang == Lang.MARKDOWN, onClose = { previewOpen = false })
     }
-}
-
-private fun offsetOfLine(text: String, line: Int): Int {
-    if (line <= 1) return 0
-    var current = 1
-    var i = 0
-    while (i < text.length) {
-        if (text[i] == '\n') {
-            current++
-            if (current == line) return i + 1
-        }
-        i++
-    }
-    return text.length
 }
 
 @Composable
@@ -1206,108 +1207,5 @@ private fun shiftStops(old: String, new: String, stops: List<IntRange>): List<In
         val a = map(r.first)
         val b = map(r.last)
         a..b.coerceAtLeast(a)
-    }
-}
-
-// ========== 基础组件补全 ==========
-
-@Composable
-fun SunTextField(
-    value: String, onValueChange: (String) -> Unit, label: String, modifier: Modifier = Modifier,
-    imeAction: ImeAction = ImeAction.Done, onDone: () -> Unit = {}
-) {
-    OutlinedTextField(
-        value = value, onValueChange = onValueChange, label = { Text(label, fontSize = 12.sp) }, modifier = modifier, singleLine = true,
-        textStyle = TextStyle(fontSize = 13.sp, color = SunColors.TextPrimary), shape = SunShapes.Medium,
-        colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = SunColors.Accent, unfocusedBorderColor = SunColors.Hairline, focusedLabelColor = SunColors.Accent, unfocusedLabelColor = SunColors.TextTertiary),
-        keyboardOptions = KeyboardOptions(imeAction = imeAction), keyboardActions = androidx.compose.foundation.text.KeyboardActions(onDone = { onDone() })
-    )
-}
-
-@Composable
-fun InputDialog(title: String, label: String, initial: String, confirmText: String, onDismiss: () -> Unit, onConfirm: (String) -> Unit) {
-    var text by remember { mutableStateOf(initial) }
-    AlertDialog(
-        onDismissRequest = onDismiss, containerColor = SunColors.Surface4, shape = SunShapes.Dialog,
-        title = { Text(title, color = SunColors.TextPrimary, fontSize = 17.sp, fontWeight = FontWeight.Medium) },
-        text = { SunTextField(value = text, onValueChange = { text = it }, label = label, modifier = Modifier.fillMaxWidth()) },
-        confirmButton = { TextButton(onClick = { onConfirm(text) }) { Text(confirmText, color = SunColors.Accent, fontSize = 13.sp) } },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("取消", color = SunColors.TextSecondary, fontSize = 13.sp) } }
-    )
-}
-
-@Composable
-fun PreviewOverlay(file: File, content: String, markdown: Boolean, onClose: () -> Unit) {
-    val htmlContent = remember(content, markdown) {
-        if (markdown) {
-            val htmlBody = content
-                .replace(Regex("(?m)^# (.*)$"), "<h1>$1</h1>")
-                .replace(Regex("(?m)^## (.*)$"), "<h2>$1</h2>")
-                .replace(Regex("(?m)^### (.*)$"), "<h3>$1</h3>")
-                .replace(Regex("(?m)^- (.*)$"), "<li>$1</li>")
-                .replace(Regex("(?m)^> (.*)$"), "<blockquote>$1</blockquote>")
-                .replace(Regex("`([^`]+)`"), "<code>$1</code>")
-                .replace(Regex("\\*\\*([^*]+)\\*\\*"), "<b>$1</b>")
-                .replace(Regex("\\n"), "<br/>")
-            """
-            <!DOCTYPE html>
-            <html>
-            <head>
-            <meta name="viewport" content="width=device-width, initial-scale=1.0">
-            <style>
-                body { font-family: sans-serif; padding: 16px; line-height: 1.6; color: #333; background-color: #fff; }
-                h1, h2, h3 { color: #000; border-bottom: 1px solid #eee; padding-bottom: 4px; }
-                blockquote { border-left: 4px solid #ccc; padding-left: 10px; color: #666; margin-left: 0; background: #f9f9f9; }
-                code { background-color: #f4f4f4; padding: 2px 4px; border-radius: 4px; font-family: monospace; }
-                pre { background-color: #f4f4f4; padding: 10px; border-radius: 6px; overflow-x: auto; }
-                img { max-width: 100%; height: auto; }
-            </style>
-            </head>
-            <body>$htmlBody</body>
-            </html>
-            """.trimIndent()
-        } else content
-    }
-
-    Dialog(
-        onDismissRequest = onClose,
-        properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false)
-    ) {
-        Column(Modifier.fillMaxSize().background(SunColors.Bg).navigationBarsPadding().statusBarsPadding()) {
-            Row(Modifier.fillMaxWidth().height(56.dp).topBarBackground().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = onClose, modifier = Modifier.size(40.dp)) { Icon(Icons.Default.Close, "关闭", tint = SunColors.TextPrimary) }
-                Column(Modifier.weight(1f).padding(horizontal = 8.dp)) {
-                    Text(if (markdown) "Markdown 预览" else "网页预览", color = SunColors.TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text(file.name, color = SunColors.TextTertiary, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                }
-            }
-
-            AndroidView(
-                factory = { context ->
-                    WebView(context).apply {
-                        webViewClient = WebViewClient()
-                        settings.apply {
-                            javaScriptEnabled = true
-                            domStorageEnabled = true
-                            loadWithOverviewMode = true
-                            useWideViewPort = true
-                            builtInZoomControls = true
-                            displayZoomControls = false
-                            allowFileAccess = true
-                            allowContentAccess = true
-                        }
-                        setBackgroundColor(android.graphics.Color.WHITE)
-                    }
-                },
-                update = { webView ->
-                    if (markdown) {
-                        webView.loadDataWithBaseURL("file://${file.parentFile?.absolutePath}/", htmlContent, "text/html", "UTF-8", null)
-                    } else {
-                        webView.loadUrl("file://${file.absolutePath}")
-                    }
-                },
-                modifier = Modifier.fillMaxSize()
-            )
-        }
     }
 }
