@@ -37,10 +37,20 @@ import com.suibian.sunfile.ui.theme.Mt
 import com.suibian.sunfile.ui.theme.topBarBackground
 import com.suibian.sunfile.ui.theme.SunColors
 import com.suibian.sunfile.ui.theme.pageBackground
+import androidx.compose.foundation.clickable
 
 /** 设置 → 历史更新：每个版本一屏可读的改动清单 */
 @Composable
 fun ChangelogPage(onBack: () -> Unit) {
+    // entries[0] 是列表第一条 = 最新版本，页面打开默认展开它
+    val expandStateMap = remember {
+        val map = mutableStateMapOf<String, Boolean>()
+        Changelog.entries.firstOrNull()?.version?.let { latestVer ->
+            map[latestVer] = true
+        }
+        map
+    }
+
     Column(
         Modifier
             .fillMaxSize()
@@ -66,20 +76,35 @@ fun ChangelogPage(onBack: () -> Unit) {
             }
             Text("历史更新", color = SunColors.OnTopBar, fontSize = 17.sp, fontWeight = FontWeight.Medium)
         }
-
         LazyColumn(contentPadding = PaddingValues(top = 6.dp, bottom = 24.dp)) {
             items(Changelog.entries, key = { it.version }) { entry ->
-                VersionBlock(entry)
+                VersionBlock(
+                    entry = entry,
+                    isExpanded = expandStateMap.getOrDefault(entry.version, false),
+                    onToggle = { expandStateMap[entry.version] = !expandStateMap.getOrDefault(entry.version, false) }
+                )
             }
         }
     }
 }
 
 @Composable
-private fun VersionBlock(entry: ChangeEntry) {
+private fun VersionBlock(
+    entry: ChangeEntry,
+    isExpanded: Boolean,
+    onToggle: () -> Unit
+) {
     val current = entry.version == BuildConfig.VERSION_NAME
-    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 8.dp)
+    ) {
+        // 点击整行切换展开收起
+        Row(
+            modifier = Modifier.clickable { onToggle() },
+            verticalAlignment = Alignment.CenterVertically
+        ) {
             Text(
                 "v${entry.version}",
                 color = SunColors.TextPrimary,
@@ -90,7 +115,7 @@ private fun VersionBlock(entry: ChangeEntry) {
             if (current) {
                 Spacer(Modifier.width(7.dp))
                 Text(
-                    "当前",
+                    "最新版本",
                     color = SunColors.Accent,
                     fontSize = 9.sp,
                     modifier = Modifier
@@ -100,34 +125,43 @@ private fun VersionBlock(entry: ChangeEntry) {
                 )
             }
             Spacer(Modifier.weight(1f))
+            Text(
+                if (isExpanded) "▲" else "▼",
+                fontSize = 11.sp,
+                color = SunColors.TextTertiary
+            )
+            Spacer(Modifier.width(8.dp))
             Text(entry.date, color = SunColors.TextTertiary, fontSize = 9.5.sp)
         }
         Spacer(Modifier.height(3.dp))
         Text(entry.title, color = SunColors.TextSecondary, fontSize = 11.5.sp)
-        Spacer(Modifier.height(8.dp))
-        Column(
-            Modifier
-                .fillMaxWidth()
-                .clip(com.suibian.sunfile.ui.theme.SunShapes.Small)
-                .background(SunColors.Surface1)
-                .padding(horizontal = 12.dp, vertical = 10.dp)
-        ) {
-            entry.items.forEach { item ->
-                Row(Modifier.padding(vertical = 3.dp)) {
-                    Box(
-                        Modifier
-                            .padding(top = 6.dp)
-                            .size(4.dp)
-                            .clip(CircleShape)
-                            .background(SunColors.Accent)
-                    )
-                    Spacer(Modifier.width(9.dp))
-                    Text(
-                        item,
-                        color = SunColors.TextSecondary,
-                        fontSize = 11.5.sp,
-                        lineHeight = 17.sp
-                    )
+
+        if (isExpanded) {
+            Spacer(Modifier.height(8.dp))
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(com.suibian.sunfile.ui.theme.SunShapes.Small)
+                    .background(SunColors.Surface1)
+                    .padding(horizontal = 12.dp, vertical = 10.dp)
+            ) {
+                entry.items.forEach { item ->
+                    Row(Modifier.padding(vertical = 3.dp)) {
+                        Box(
+                            Modifier
+                                .padding(top = 6.dp)
+                                .size(4.dp)
+                                .clip(CircleShape)
+                                .background(SunColors.Accent)
+                        )
+                        Spacer(Modifier.width(9.dp))
+                        Text(
+                            item,
+                            color = SunColors.TextSecondary,
+                            fontSize = 11.5.sp,
+                            lineHeight = 17.sp
+                        )
+                    }
                 }
             }
         }
