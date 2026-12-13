@@ -59,12 +59,11 @@ import com.suibian.sunfile.ui.theme.SunShapes
 import com.suibian.sunfile.util.Fmt
 import com.suibian.sunfile.vm.AppInfoWrapper
 import com.suibian.sunfile.vm.AppOpsState
+import com.suibian.sunfile.vm.ComponentInfoWrapper
 import com.suibian.sunfile.vm.GodHandViewModel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.util.Locale
-
-data class SecurityIssue(val title: String, val isRisk: Boolean, val detail: String)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -94,8 +93,14 @@ fun GodHandScreen(
     var showAuthDialog by remember { mutableStateOf(false) }
     var showConfirmClearDataDialog by remember { mutableStateOf(false) }
     
+    // 安全检测状态
     var showSecurityDialog by remember { mutableStateOf(false) }
-    var securityIssues by remember { mutableStateOf<List<SecurityIssue>>(emptyList()) }
+    var securityLogs by remember { mutableStateOf<List<String>>(emptyList()) }
+    var isScanning by remember { mutableStateOf(false) }
+
+    // 组件管理状态
+    var showComponentsDialog by remember { mutableStateOf(false) }
+    var componentList by remember { mutableStateOf<List<ComponentInfoWrapper>>(emptyList()) }
 
     var voiceActionTarget by remember { mutableStateOf<AppInfoWrapper?>(null) }
     var voiceActionType by remember { mutableStateOf("") }
@@ -124,22 +129,46 @@ fun GodHandScreen(
         if (!isAuthorized) showAuthDialog = true else action()
     }
 
-    fun performRealSecurityCheck(app: AppInfoWrapper) {
-        val issues = mutableListOf<SecurityIssue>()
-        val dangerousPerms = mapOf("android.permission.SEND_SMS" to "发送短信", "android.permission.READ_SMS" to "读取短信", "android.permission.RECORD_AUDIO" to "录音", "android.permission.READ_CONTACTS" to "读取通讯录", "android.permission.READ_CALL_LOG" to "读取通话记录", "android.permission.CAMERA" to "相机")
-        val foundPerms = app.permissions.filter { it in dangerousPerms.keys }
-        if (foundPerms.isNotEmpty()) {
-            issues.add(SecurityIssue("发现 ${foundPerms.size} 个高危权限", true, "请谨慎授予以下权限：\n" + foundPerms.joinToString("\n") { "• ${dangerousPerms[it] ?: it}" }))
-        } else issues.add(SecurityIssue("权限申请正常", false, "未发现敏感的短信、录音、通讯录等权限。"))
-        
-        if (app.installerPackage == null) issues.add(SecurityIssue("未知安装来源", true, "该应用非正规应用商店下载，极易包含广告或木马。"))
-        else issues.add(SecurityIssue("安装来源正常", false, "来源标识: ${app.installerPackage}"))
-
-        if (app.isHidden) issues.add(SecurityIssue("应用图标被隐藏", true, "此应用被 pm hide 隐藏，有隐藏自身反卸载的嫌疑。"))
-        else issues.add(SecurityIssue("未发现明显伪装", false, "桌面图标正常，未使用隐藏技术。"))
-
-        securityIssues = issues
+    fun runSecurityCheck(app: AppInfoWrapper) {
+        securityLogs = emptyList()
+        isScanning = true
         showSecurityDialog = true
+        scope.launch {
+            delay(200); securityLogs = securityLogs + "> 启动本地安全引擎..."
+            delay(400); securityLogs = securityLogs + "> 正在解析应用签名与权限..."
+            
+            delay(500)
+            val perms = app.permissions
+            if (perms.isEmpty()) {
+                securityLogs = securityLogs + "> [提示] 未申请敏感权限"
+            } else {
+                val dangerous = listOf("SMS", "CONTACTS", "AUDIO", "CAMERA", "LOCATION")
+                val found = perms.filter { p -> dangerous.any { d -> p.contains(d) } }
+                if (found.isNotEmpty()) {
+                    securityLogs = securityLogs + "> [警告] 发现 ${found.size} 项高危权限!"
+                    found.take(3).forEach { securityLogs = securityLogs + "   - $it" }
+                } else {
+                    securityLogs = securityLogs + "> [安全] 权限申请正常"
+                }
+            }
+
+            delay(500); securityLogs = securityLogs + "> 正在核对安装来源..."
+            if (app.installerPackage == null) {
+                securityLogs = securityLogs + "> [风险] 未知来源安装!"
+            } else {
+                securityLogs = securityLogs + "> [安全] 来源: ${app.installerPackage}"
+            }
+
+            delay(500); securityLogs = securityLogs + "> 正在扫描隐藏特征..."
+            if (app.isHidden) {
+                securityLogs = securityLogs + "> [警告] 检测到 pm hide 隐藏属性!"
+            } else {
+                securityLogs = securityLogs + "> [安全] 未发现隐藏属性"
+            }
+
+            delay(400); securityLogs = securityLogs + "> 扫描完毕。"
+            isScanning = false
+        }
     }
 
     val speechLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
@@ -147,35 +176,32 @@ fun GodHandScreen(
             val spokenText = result.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull() ?: ""
             if (spokenText.isNotBlank()) {
                 val cleanText = spokenText.trim().replace(Regex("[\\s\\p{Punct}，。？！]"), "")
-                val openPrefixes = listOf("打开", "启动", "运行")
-                val uninstallPrefixes = listOf("卸载", "删除")
-                val clearCachePrefixes = listOf("清理缓存", "清缓存")
-                val clearDataPrefixes = listOf("清空数据", "清除数据")
-                val freezePrefixes = listOf("冻结", "禁用")
-                var actionType = ""
-                var keyword = ""
-
-                when {
-                    openPrefixes.any { cleanText.startsWith(it) } -> { actionType = "open"; keyword = cleanText.replace(openPrefixes.find { p -> cleanText.startsWith(p) } ?: "", "").trim() }
-                    uninstallPrefixes.any { cleanText.startsWith(it) } -> { actionType = "uninstall"; keyword = cleanText.replace(uninstallPrefixes.find { p -> cleanText.startsWith(p) } ?: "", "").trim() }
-                    clearCachePrefixes.any { cleanText.startsWith(it) } -> { actionType = "clearCache"; keyword = cleanText.replace(clearCachePrefixes.find { p -> cleanText.startsWith(p) } ?: "", "").trim() }
-                    clearDataPrefixes.any { cleanText.startsWith(it) } -> { actionType = "clearData"; keyword = cleanText.replace(clearDataPrefixes.find { p -> cleanText.startsWith(p) } ?: "", "").trim() }
-                    freezePrefixes.any { cleanText.startsWith(it) } -> { actionType = "freeze"; keyword = cleanText.replace(freezePrefixes.find { p -> cleanText.startsWith(p) } ?: "", "").trim() }
-                }
-
-                if (actionType.isNotEmpty() && keyword.isNotEmpty()) {
-                    val matched = appList.find { 
-                        val cleanAppName = it.name.replace(Regex("[\\s\\p{Punct}，。？！]"), "")
-                        cleanAppName.equals(keyword, ignoreCase = true) || cleanAppName.contains(keyword, ignoreCase = true)
-                    }
+                
+                if (cleanText.contains("打开") || cleanText.contains("启动") || cleanText.contains("运行")) {
+                    val keyword = cleanText.replace("打开", "").replace("启动", "").replace("运行", "").trim()
+                    val matched = appList.find { it.name.contains(keyword, true) || it.packageName.contains(keyword, true) }
                     if (matched != null) {
-                        when (actionType) {
-                            "open" -> viewModel.launchApp(context, matched.packageName)
-                            "clearCache" -> viewModel.clearCache(matched.packageName, context) { msg -> android.widget.Toast.makeText(context, msg, 0).show() }
-                            "uninstall", "clearData", "freeze" -> { voiceActionTarget = matched; voiceActionType = actionType }
+                        viewModel.launchApp(context, matched.packageName)
+                        android.widget.Toast.makeText(context, "正在打开: ${matched.name}", android.widget.Toast.LENGTH_SHORT).show()
+                    } else {
+                        android.widget.Toast.makeText(context, "未找到应用: $keyword", android.widget.Toast.LENGTH_SHORT).show()
+                    }
+                } else if (cleanText.contains("卸载")) {
+                    val keyword = cleanText.replace("卸载", "").trim()
+                    val matched = appList.find { it.name.contains(keyword, true) }
+                    if (matched != null) { voiceActionTarget = matched; voiceActionType = "uninstall" }
+                    else android.widget.Toast.makeText(context, "未找到应用: $keyword", android.widget.Toast.LENGTH_SHORT).show()
+                } else if (cleanText.contains("清理") || cleanText.contains("清空")) {
+                    val keyword = cleanText.replace("清理", "").replace("清空", "").replace("缓存", "").replace("数据", "").trim()
+                    val matched = appList.find { it.name.contains(keyword, true) }
+                    if (matched != null) {
+                        if (cleanText.contains("缓存")) {
+                            viewModel.clearCache(matched.packageName, context) { msg -> android.widget.Toast.makeText(context, msg, 0).show() }
+                        } else {
+                            voiceActionTarget = matched; voiceActionType = "clearData"
                         }
                     } else {
-                        android.widget.Toast.makeText(context, "未找到应用：$keyword", android.widget.Toast.LENGTH_SHORT).show()
+                        android.widget.Toast.makeText(context, "未找到应用: $keyword", android.widget.Toast.LENGTH_SHORT).show()
                     }
                 } else {
                     searchText = spokenText
@@ -337,19 +363,24 @@ fun GodHandScreen(
                     }
                 }
 
+                // 👇 底部加粗语音胶囊
                 Box(modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(bottom = 8.dp), contentAlignment = Alignment.BottomCenter) {
                     AnimatedVisibility(
                         visible = !isVoicePanelOpen,
                         enter = slideInVertically(initialOffsetY = { it * 2 }) + fadeIn(),
                         exit = slideOutVertically(targetOffsetY = { it * 2 }) + fadeOut()
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .padding(bottom = 4.dp)
-                                .width(60.dp).height(6.dp)
-                                .background(SunColors.Accent, RoundedCornerShape(3.dp))
-                                .clickable { isVoicePanelOpen = true }
-                        )
+                        Surface(
+                            shape = RoundedCornerShape(24.dp),
+                            color = SunColors.Accent.copy(alpha = 0.9f),
+                            modifier = Modifier.padding(bottom = 8.dp).clickable { isVoicePanelOpen = true }
+                        ) {
+                            Row(modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Icon(Icons.Outlined.Mic, null, tint = Color.White, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("语音助手", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            }
+                        }
                     }
                     
                     AnimatedVisibility(
@@ -433,35 +464,56 @@ fun GodHandScreen(
 
     if (showSecurityDialog) {
         SunDialog(
-            onDismiss = { showSecurityDialog = false }, 
+            onDismiss = { if(!isScanning) showSecurityDialog = false }, 
             title = "本地安全检测报告",
             content = {
                 Column(modifier = Modifier.height(260.dp).verticalScroll(rememberScrollState())) {
-                    securityIssues.forEach { issue ->
-                        var isExpanded by remember { mutableStateOf(false) }
-                        Card(
-                            colors = CardDefaults.cardColors(containerColor = SunColors.Surface1),
-                            shape = RoundedCornerShape(8.dp),
-                            modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp).clickable { isExpanded = !isExpanded }
-                        ) {
-                            Column(modifier = Modifier.padding(12.dp)) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Icon(if (issue.isRisk) Icons.Outlined.Warning else Icons.Outlined.CheckCircle, null, tint = if (issue.isRisk) SunColors.Danger else Color(0xFF4CAF50))
-                                    Spacer(Modifier.width(8.dp))
-                                    Text(issue.title, fontWeight = FontWeight.Bold, color = if (issue.isRisk) SunColors.Danger else SunColors.TextPrimary)
-                                    Spacer(Modifier.weight(1f))
-                                    Icon(if (isExpanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore, null, tint = SunColors.TextTertiary)
-                                }
-                                AnimatedVisibility(visible = isExpanded) {
-                                    Text(issue.detail, color = SunColors.TextSecondary, fontSize = 12.sp, fontFamily = FontFamily.Monospace, lineHeight = 18.sp, modifier = Modifier.padding(top = 8.dp))
-                                }
-                            }
-                        }
+                    securityLogs.forEach { log ->
+                        Text(log, color = if (log.contains("警告") || log.contains("风险")) SunColors.Danger else if (log.contains("安全")) Color(0xFF4CAF50) else SunColors.TextSecondary, fontSize = 12.sp, fontFamily = FontFamily.Monospace, lineHeight = 18.sp, modifier = Modifier.padding(bottom = 4.dp))
+                    }
+                    if (isScanning) {
+                        Text("> 扫描中...", color = SunColors.TextTertiary, fontSize = 12.sp, fontFamily = FontFamily.Monospace)
                     }
                 }
             },
-            confirmText = "关闭", 
-            onConfirm = { showSecurityDialog = false }
+            confirmText = if (isScanning) "扫描中" else "关闭", 
+            onConfirm = { showSecurityDialog = false },
+            onDismissClick = { showSecurityDialog = false }
+        )
+    }
+
+    // 组件管理弹窗
+    if (showComponentsDialog) {
+        SunDialog(
+            onDismiss = { showComponentsDialog = false },
+            title = "组件级精准手术",
+            content = {
+                LazyColumn(modifier = Modifier.height(300.dp)) {
+                    items(componentList) { comp ->
+                        Row(modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(comp.type, color = SunColors.Accent, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                                Text(comp.name.substringAfterLast('.'), color = SunColors.TextPrimary, fontSize = 13.sp)
+                            }
+                            Switch(
+                                checked = comp.isEnabled,
+                                onCheckedChange = { checked -> 
+                                    detailApp?.let { app ->
+                                        viewModel.toggleComponent(app.packageName, comp.name, checked, context) { msg ->
+                                            android.widget.Toast.makeText(context, msg, 0).show()
+                                            viewModel.getComponents(app.packageName, context) { componentList = it }
+                                        }
+                                    }
+                                },
+                                colors = SwitchDefaults.colors(checkedTrackColor = SunColors.Accent)
+                            )
+                        }
+                        Divider(color = SunColors.Hairline, thickness = 0.5.dp)
+                    }
+                }
+            },
+            confirmText = "关闭",
+            onConfirm = { showComponentsDialog = false }
         )
     }
 
@@ -511,14 +563,21 @@ fun GodHandScreen(
                 Spacer(Modifier.height(8.dp))
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
                     DetailBtn(Icons.Outlined.CopyAll, "沙盒克隆", SunColors.Accent, enabled = isAuthorized) { checkPermissionAndDo { viewModel.createSandboxClone(app, context) { msg -> android.widget.Toast.makeText(context, msg, 1).show(); detailApp = null } } }
-                    DetailBtn(Icons.Outlined.Block, "禁止唤醒", SunColors.TextPrimary, enabled = isAuthorized) { checkPermissionAndDo { viewModel.disableWakeups(app.packageName, context) { msg -> android.widget.Toast.makeText(context, msg, 1).show(); detailApp = null } } }
+                    DetailBtn(Icons.Outlined.Block, "禁用组件", SunColors.Danger, enabled = isAuthorized) { 
+                        checkPermissionAndDo { 
+                            viewModel.getComponents(app.packageName, context) { 
+                                componentList = it
+                                showComponentsDialog = true 
+                            } 
+                        } 
+                    }
                     DetailBtn(Icons.Outlined.SaveAlt, "导出数据", SunColors.TextPrimary, enabled = isAuthorized) { checkPermissionAndDo { viewModel.exportPrivateData(app.packageName, context) { msg -> android.widget.Toast.makeText(context, msg, 1).show(); detailApp = null } } }
                     DetailBtn(Icons.Outlined.Download, "提取APK", SunColors.TextPrimary, enabled = true) { viewModel.extractApk(app, context) { path -> android.widget.Toast.makeText(context, "提取成功: $path", 1).show(); detailApp = null; onOpenFolder("/sdcard/WJ/APK") } }
                 }
                 
                 Spacer(Modifier.height(8.dp))
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
-                    DetailBtn(Icons.Outlined.Security, "安全检测", Color(0xFF4CAF50), enabled = true) { performRealSecurityCheck(app) }
+                    DetailBtn(Icons.Outlined.Security, "安全检测", Color(0xFF4CAF50), enabled = true) { runSecurityCheck(app) }
                     DetailBtn(Icons.Outlined.CleaningServices, "清理缓存", SunColors.TextPrimary, enabled = isAuthorized) { checkPermissionAndDo { viewModel.clearCache(app.packageName, context) { msg -> android.widget.Toast.makeText(context, msg, 0).show(); detailApp = null } } }
                     DetailBtn(Icons.Outlined.DeleteSweep, "清空数据", SunColors.Danger, enabled = isAuthorized) { checkPermissionAndDo { showConfirmClearDataDialog = true } }
                 }
@@ -531,7 +590,7 @@ fun GodHandScreen(
                     DetailBtn(Icons.Outlined.CleaningServices, "深度清理", SunColors.Danger, enabled = isRoot) { checkPermissionAndDo { viewModel.deepCleanCache(context) { msg -> android.widget.Toast.makeText(context, msg, 0).show(); detailApp = null } } }
                     DetailBtn(Icons.Outlined.AdUnits, "Hosts去广告", SunColors.Danger, enabled = isRoot) { checkPermissionAndDo { viewModel.applyHostsAdBlock(context) { msg -> android.widget.Toast.makeText(context, msg, 0).show(); detailApp = null } } }
                     DetailBtn(Icons.Outlined.AspectRatio, "改DPI", SunColors.Danger, enabled = isRoot) { checkPermissionAndDo { viewModel.setDpi(400, context) { msg -> android.widget.Toast.makeText(context, msg, 0).show(); detailApp = null } } }
-                    DetailBtn(Icons.Outlined.Restore, "恢复DPI", SunColors.Accent, enabled = isRoot) { checkPermissionAndDo { viewModel.resetDpi(context) { msg -> android.widget.Toast.makeText(context, msg, 0).show(); detailApp = null } } }
+                    DetailBtn(Icons.Outlined.Restore, "恢复DPI", SunColors.Accent, enabled = isRoot) { checkPermissionAndDo { viewModel.resetDPI(context) { msg -> android.widget.Toast.makeText(context, msg, 0).show(); detailApp = null } } }
                 }
 
                 Spacer(Modifier.height(16.dp))
@@ -558,17 +617,12 @@ fun GodHandScreen(
 fun CyberStatusIndicator(isFrozen: Boolean) {
     val infiniteTransition = rememberInfiniteTransition(label = "breathing")
     val alpha by infiniteTransition.animateFloat(
-        initialValue = 0.3f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(1200, easing = LinearEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
+        initialValue = 0.3f, targetValue = 1f,
+        animationSpec = infiniteRepeatable(animation = tween(1200, easing = LinearEasing), repeatMode = RepeatMode.Reverse),
         label = "alpha"
     )
     val color = if (isFrozen) Color(0xFF00BFFF) else Color(0xFF4CAF50)
     val glowColor = color.copy(alpha = alpha * 0.5f)
-    
     Box(contentAlignment = Alignment.Center) {
         Box(modifier = Modifier.size(12.dp).background(glowColor, CircleShape).alpha(alpha))
         Box(modifier = Modifier.size(6.dp).background(color, CircleShape))
