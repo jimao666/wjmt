@@ -260,46 +260,39 @@ class GodHandViewModel : ViewModel() {
         }
     }
 
-    // 👇 修复：单应用卸载。绝对不碰 Shizuku（除非是系统应用）
+// 👇 完整版
 fun smartUninstall(app: AppInfoWrapper, context: Context, onComplete: (String) -> Unit) {
+    // 1. 拦截受保护应用
     if (app.isProtected) { 
         onComplete("受保护应用，禁止操作"); 
         return 
     }
 
-    // 👇 如果真的是系统应用，才走 Shizuku
-    // 如果你非常确定那个应用是普通应用，但这里偏要 Shizuku，可以临时把这段 if 注释掉测试
+    // 2. 如果是系统应用，走 Shizuku
     if (app.isSystem) {
         if (!hasAdvancedPermission()) { 
-            onComplete("系统预装需 Shizuku 权限"); 
+            onComplete("卸载系统预装需 Shizuku/Root 权限"); 
             return 
         }
         viewModelScope.launch(Dispatchers.IO) {
             val res = Shell.sh("pm uninstall --user 0 ${app.packageName}")
             withContext(Dispatchers.Main) { 
-                onComplete(if (res.ok) "卸载成功" else "卸载失败") 
+                onComplete(if (res.ok) "系统预装已隐藏卸载" else "卸载失败") 
                 loadApps(context)
             }
         }
         return
     }
-
-    // 👇 普通用户应用：直接暴力拉起系统卸载弹窗
     try {
         val uri = Uri.parse("package:${app.packageName}")
         val intent = Intent(Intent.ACTION_DELETE, uri)
-        // 核心：把 Context 强转为 Activity，如果没有强转，有些系统不认
-        if (context is Activity) {
-            context.startActivity(intent)
-        } else {
-            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            context.startActivity(intent)
-        }
-        onComplete("") 
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) 
+        context.startActivity(intent)
+        onComplete("拉起系统卸载") 
     } catch (e: Exception) {
         onComplete("拉起系统卸载失败: ${e.message}")
     }
-}
+} 
     fun toggleHideApp(pkg: String, hide: Boolean, context: Context, onComplete: (String) -> Unit) {
         if (!hasAdvancedPermission()) return
         viewModelScope.launch(Dispatchers.IO) {
