@@ -51,7 +51,7 @@ data class AppOpsState(
 
 data class ComponentInfoWrapper(
     val name: String,
-    val type: String, // Activity, Service, Receiver
+    val type: String,
     val isEnabled: Boolean
 )
 
@@ -134,7 +134,6 @@ class GodHandViewModel : ViewModel() {
         }
     }
 
-    // 👇 获取组件列表
     fun getComponents(pkg: String, context: Context, onComplete: (List<ComponentInfoWrapper>) -> Unit) {
         viewModelScope.launch(Dispatchers.IO) {
             val pm = context.packageManager
@@ -177,18 +176,55 @@ class GodHandViewModel : ViewModel() {
         }
     }
 
+    // 👇 修复：批量卸载不再无脑要 Shizuku
     fun batchUninstall(pkgs: List<String>, context: Context, onComplete: (String) -> Unit) {
-        if (!hasAdvancedPermission()) return
         viewModelScope.launch(Dispatchers.IO) {
-            var count = 0
+            var systemCount = 0
+            var userCount = 0
             pkgs.forEach { pkg ->
                 val app = _appList.value.find { it.packageName == pkg }
                 if (app != null && !app.isProtected) {
-                    val cmd = if (app.isSystem) "pm uninstall --user 0 $pkg" else "pm uninstall $pkg"
-                    if (Shell.sh(cmd).ok) count++
+                    if (app.isSystem) systemCount++ else userCount++
                 }
             }
-            withContext(Dispatchers.Main) { onComplete("成功卸载 $count 个应用") }
+            
+            // 如果全是普通应用，尝试逐个调起系统卸载（虽然会弹多次，但符合“不要Shizuku”的要求）
+            // 如果有系统应用，必须走底层
+            withContext(Dispatchers.Main) {
+                if (systemCount > 0) {
+                    if (!hasAdvancedPermission()) {
+                        onComplete("包含系统应用，需 Shizuku 权限才能批量卸载")
+                        return@withContext
+                    }
+                    // 走静默批量
+                    viewModelScope.launch(Dispatchers.IO) {
+                        var count = 0
+                        pkgs.forEach { pkg ->
+                            val app = _appList.value.find { it.packageName == pkg }
+                            if (app != null && !app.isProtected) {
+                                val cmd = if (app.isSystem) "pm uninstall --user 0 $pkg" else "pm uninstall $pkg"
+                                if (Shell.sh(cmd).ok) count++
+                            }
+                        }
+                        withContext(Dispatchers.Main) { onComplete("成功卸载 $count 个应用") }
+                    }
+                } else {
+                    // 全普通应用，直接发 Intent 触发系统 UI
+                    pkgs.forEach { pkg ->
+                        val app = _appList.value.find { it.packageName == pkg }
+                        if (app != null && !app.isProtected) {
+                            try {
+                                val intent = Intent(Intent.ACTION_DELETE).apply {
+                                    data = Uri.parse("package:${app.packageName}")
+                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                }
+                                context.startActivity(intent)
+                            } catch (e: Exception) {}
+                        }
+                    }
+                    onComplete("已发起系统卸载请求")
+                }
+            }
         }
     }
 
@@ -224,11 +260,11 @@ class GodHandViewModel : ViewModel() {
         }
     }
 
-    // 👇 智能卸载（不走 Shizuku 的普通应用）
+    // 👇 修复：单应用卸载。绝对不碰 Shizuku（除非是系统应用）
     fun smartUninstall(app: AppInfoWrapper, context: Context, onComplete: (String) -> Unit) {
         if (app.isProtected) { onComplete("受保护应用，禁止操作"); return }
         if (app.isSystem) {
-            if (!hasAdvancedPermission()) { onComplete("卸载系统预装需 Shizuku/Root"); return }
+            if (!hasAdvancedPermission()) { onComplete("卸载系统预装需 Shizuku/Root 权限"); return }
             viewModelScope.launch(Dispatchers.IO) {
                 val res = Shell.sh("pm uninstall --user 0 ${app.packageName}")
                 withContext(Dispatchers.Main) { onComplete(if (res.ok) "系统预装已隐藏卸载" else "卸载失败") }
