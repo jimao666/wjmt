@@ -1,6 +1,7 @@
 package com.suibian.sunfile.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -23,6 +24,8 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -30,20 +33,18 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.wj.app.BuildConfig
-import com.wj.app.data.ChangeEntry
-import com.wj.app.data.Changelog
-import com.wj.app.ui.theme.Mt
-import com.wj.app.ui.theme.topBarBackground
-import com.wj.app.ui.theme.SunColors
-import com.wj.app.ui.theme.pageBackground
-import androidx.compose.foundation.clickable
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.mutableStateMapOf
+import com.suibian.sunfile.BuildConfig
+import com.suibian.sunfile.data.ChangeEntry
+import com.suibian.sunfile.data.Changelog
+import com.suibian.sunfile.ui.theme.Mt
+import com.suibian.sunfile.ui.theme.topBarBackground
+import com.suibian.sunfile.ui.theme.SunColors
+import com.suibian.sunfile.ui.theme.pageBackground
+
 /** 设置 → 历史更新：每个版本一屏可读的改动清单 */
 @Composable
 fun ChangelogPage(onBack: () -> Unit) {
-    // entries[0] 是列表第一条 = 最新版本，页面打开默认展开它
+    // 👇 使用 Map 记录每个版本的折叠状态，默认最新版本展开
     val expandStateMap = remember {
         val map = mutableStateMapOf<String, Boolean>()
         Changelog.entries.firstOrNull()?.version?.let { latestVer ->
@@ -77,12 +78,16 @@ fun ChangelogPage(onBack: () -> Unit) {
             }
             Text("历史更新", color = SunColors.OnTopBar, fontSize = 17.sp, fontWeight = FontWeight.Medium)
         }
+
         LazyColumn(contentPadding = PaddingValues(top = 6.dp, bottom = 24.dp)) {
             items(Changelog.entries, key = { it.version }) { entry ->
+                // 👇 传入折叠状态和切换回调
                 VersionBlock(
                     entry = entry,
                     isExpanded = expandStateMap.getOrDefault(entry.version, false),
-                    onToggle = { expandStateMap[entry.version] = !expandStateMap.getOrDefault(entry.version, false) }
+                    onToggle = { 
+                        expandStateMap[entry.version] = !expandStateMap.getOrDefault(entry.version, false) 
+                    }
                 )
             }
         }
@@ -96,14 +101,10 @@ private fun VersionBlock(
     onToggle: () -> Unit
 ) {
     val current = entry.version == BuildConfig.VERSION_NAME
-    Column(
-        Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 8.dp)
-    ) {
-        // 点击整行切换展开收起
+    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
+        // 👇 给整行加点击事件，切换展开收起
         Row(
-            modifier = Modifier.clickable { onToggle() },
+            modifier = Modifier.fillMaxWidth().clickable { onToggle() },
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
@@ -116,7 +117,7 @@ private fun VersionBlock(
             if (current) {
                 Spacer(Modifier.width(7.dp))
                 Text(
-                    "最新版本",
+                    "最新版本", // 👈 标记改成最新版本
                     color = SunColors.Accent,
                     fontSize = 9.sp,
                     modifier = Modifier
@@ -126,27 +127,31 @@ private fun VersionBlock(
                 )
             }
             Spacer(Modifier.weight(1f))
+            
+            // 👇 增加一个展开/收起的指示箭头
             Text(
                 if (isExpanded) "▲" else "▼",
                 fontSize = 11.sp,
-                color = SunColors.TextTertiary
+                color = SunColors.TextTertiary,
+                modifier = Modifier.padding(horizontal = 6.dp)
             )
-            Spacer(Modifier.width(8.dp))
+            
             Text(entry.date, color = SunColors.TextTertiary, fontSize = 9.5.sp)
         }
         Spacer(Modifier.height(3.dp))
         Text(entry.title, color = SunColors.TextSecondary, fontSize = 11.5.sp)
-
+        
+        // 👇 只有展开时才显示具体内容，这里显式声明了 item 是 String，避免之前报错
         if (isExpanded) {
             Spacer(Modifier.height(8.dp))
             Column(
                 Modifier
                     .fillMaxWidth()
-                    .clip(com.wj.app.ui.theme.SunShapes.Small)
+                    .clip(com.suibian.sunfile.ui.theme.SunShapes.Small)
                     .background(SunColors.Surface1)
                     .padding(horizontal = 12.dp, vertical = 10.dp)
             ) {
-                entry.items.forEach { item ->
+                entry.items.forEach { item: String ->
                     Row(Modifier.padding(vertical = 3.dp)) {
                         Box(
                             Modifier
