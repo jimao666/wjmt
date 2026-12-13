@@ -85,15 +85,15 @@ class GodHandViewModel : ViewModel() {
                     if (pkg == "com.suibian.sunfile") return@mapNotNull null
                     val isSystem = (appInfo.flags and ApplicationInfo.FLAG_SYSTEM) != 0
                     val isProtected = forcedWhitelist.contains(pkg) || userWhitelist.contains(pkg)
-                    val installer = try {
-                        if (android.os.Build.VERSION.SDK_INT >= 30) pm.getInstallSourceInfo(pkg).installingPackageName
-                        else pm.getInstallerPackageName(pkg)
-                    } catch (e: Exception) { null }
+                    
+                    // 👇 这里使用了 PackageInfo.GET_PERMISSIONS 获取权限
+                    val pkgInfo = try { pm.getPackageInfo(pkg, PackageManager.GET_PERMISSIONS) } catch (e: Exception) { null }
+                    val perms = pkgInfo?.requestedPermissions?.toList() ?: emptyList()
 
                     AppInfoWrapper(
                         name = pm.getApplicationLabel(appInfo).toString(),
                         packageName = pkg,
-                        versionName = try { pm.getPackageInfo(pkg, 0).versionName ?: "未知" } catch (e: Exception) { "未知" },
+                        versionName = pkgInfo?.versionName ?: "未知",
                         size = try { File(appInfo.publicSourceDir).length() } catch (e: Exception) { 0L },
                         icon = try { pm.getApplicationIcon(pkg) } catch (e: Exception) { null },
                         isSystem = isSystem,
@@ -101,8 +101,11 @@ class GodHandViewModel : ViewModel() {
                         isProtected = isProtected,
                         apkPath = appInfo.publicSourceDir ?: "",
                         uid = appInfo.uid,
-                        permissions = appInfo.requestedPermissions?.toList() ?: emptyList(),
-                        installerPackage = installer
+                        permissions = perms,
+                        installerPackage = try {
+                            if (android.os.Build.VERSION.SDK_INT >= 30) pm.getInstallSourceInfo(pkg).installingPackageName
+                            else pm.getInstallerPackageName(pkg)
+                        } catch (e: Exception) { null }
                     )
                 }.sortedWith(compareBy({ it.isSystem }, { it.name }))
 
