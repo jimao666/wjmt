@@ -261,15 +261,38 @@ class GodHandViewModel : ViewModel() {
     }
 
     // 👇 修复：单应用卸载。绝对不碰 Shizuku（除非是系统应用）
-    fun smartUninstall(app: AppInfoWrapper, context: Context, onComplete: (String) -> Unit) {
-        if (app.isProtected) { onComplete("受保护应用，禁止操作"); return }
-        if (app.isSystem) {
-            if (!hasAdvancedPermission()) { onComplete("卸载系统预装需 Shizuku/Root 权限"); return }
-            viewModelScope.launch(Dispatchers.IO) {
-                val res = Shell.sh("pm uninstall --user 0 ${app.packageName}")
-                withContext(Dispatchers.Main) { onComplete(if (res.ok) "系统预装已隐藏卸载" else "卸载失败") }
+fun smartUninstall(app: AppInfoWrapper, context: Context, onComplete: (String) -> Unit) {
+    // 1. 检查是否被保护
+    if (app.isProtected) { 
+        onComplete("受保护应用，禁止操作"); 
+        return 
+    }
+    
+    // 2. 系统应用走 Shizuku 隐藏卸载
+    if (app.isSystem) {
+        if (!hasAdvancedPermission()) { 
+            onComplete("卸载系统预装需 Shizuku/Root 权限"); 
+            return 
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            val res = Shell.sh("pm uninstall --user 0 ${app.packageName}")
+            withContext(Dispatchers.Main) { 
+                onComplete(if (res.ok) "系统预装已隐藏卸载" else "卸载失败") 
+                loadApps(context)
             }
-        } else {
+        }
+    } else {
+        // 3. 普通用户应用：直接拉起系统卸载页面，绝对不走 Shizuku
+        try {
+            val intent = Intent(Intent.ACTION_UNINSTALL_PACKAGE).apply {
+                data = Uri.parse("package:${app.packageName}")
+                putExtra(Intent.EXTRA_RETURN_RESULT, true)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(intent)
+            onComplete("") // 成功拉起，清空 Toast
+        } catch (e: Exception) {
+            // 如果 ACTION_UNINSTALL_PACKAGE 失败，降级尝试 ACTION_DELETE
             try {
                 val intent = Intent(Intent.ACTION_DELETE).apply {
                     data = Uri.parse("package:${app.packageName}")
@@ -277,11 +300,12 @@ class GodHandViewModel : ViewModel() {
                 }
                 context.startActivity(intent)
                 onComplete("") 
-            } catch (e: Exception) {
-                onComplete("无法调起系统卸载")
+            } catch (e2: Exception) {
+                onComplete("系统拒绝调起卸载: ${e2.message}")
             }
         }
     }
+}
 
     fun toggleHideApp(pkg: String, hide: Boolean, context: Context, onComplete: (String) -> Unit) {
         if (!hasAdvancedPermission()) return
