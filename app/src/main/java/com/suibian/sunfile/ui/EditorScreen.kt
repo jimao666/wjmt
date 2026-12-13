@@ -71,7 +71,6 @@ import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.unit.toDp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.suibian.sunfile.data.AppPrefs
 import com.suibian.sunfile.data.FileRepo
@@ -739,7 +738,10 @@ fun EditorOverlay(
                         DropdownMenu(
                             expanded = showCustomMenu,
                             onDismissRequest = { showCustomMenu = false },
-                            offset = androidx.compose.ui.unit.DpOffset(with(density) { customMenuOffset.x.toDp() }, with(density) { customMenuOffset.y.toDp() }),
+offset = androidx.compose.ui.unit.DpOffset(
+    (customMenuOffset.x / androidx.compose.ui.platform.LocalDensity.current.density).dp,
+    (customMenuOffset.y / androidx.compose.ui.platform.LocalDensity.current.density).dp
+),
                             modifier = Modifier.background(SunColors.Surface4, SunShapes.Medium)
                         ) {
                             val selection = value.selection
