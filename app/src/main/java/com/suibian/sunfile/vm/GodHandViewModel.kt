@@ -86,7 +86,6 @@ class GodHandViewModel : ViewModel() {
                     val isSystem = (appInfo.flags and ApplicationInfo.FLAG_SYSTEM) != 0
                     val isProtected = forcedWhitelist.contains(pkg) || userWhitelist.contains(pkg)
                     
-                    // 👇 这里使用了 PackageInfo.GET_PERMISSIONS 获取权限
                     val pkgInfo = try { pm.getPackageInfo(pkg, PackageManager.GET_PERMISSIONS) } catch (e: Exception) { null }
                     val perms = pkgInfo?.requestedPermissions?.toList() ?: emptyList()
 
@@ -273,10 +272,17 @@ class GodHandViewModel : ViewModel() {
     fun requestPermission(context: Context) {
         if (ShizukuBridge.installed(context)) {
             if (ShizukuBridge.running()) {
-                if (!ShizukuBridge.permitted()) ShizukuBridge.requestPermission()
-                else Shell.requestShizuku()
+                if (!ShizukuBridge.permitted()) {
+                    ShizukuBridge.requestPermission() // 拉起弹窗
+                } else {
+                    Shell.requestShizuku()
+                }
             } else {
                 android.widget.Toast.makeText(context, "请先启动 Shizuku 服务", android.widget.Toast.LENGTH_SHORT).show()
+                try {
+                    val intent = context.packageManager.getLaunchIntentForPackage("moe.shizuku.privileged.api")
+                    if (intent != null) context.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                } catch (e: Exception) {}
             }
         } else {
             android.widget.Toast.makeText(context, "检测到手机未安装 Shizuku 应用，请先去安装", android.widget.Toast.LENGTH_LONG).show()
