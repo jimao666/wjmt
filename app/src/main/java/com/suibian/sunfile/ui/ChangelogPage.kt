@@ -30,15 +30,16 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.suibian.sunfile.BuildConfig
-import com.suibian.sunfile.data.ChangeEntry
-import com.suibian.sunfile.data.Changelog
-import com.suibian.sunfile.ui.theme.Mt
-import com.suibian.sunfile.ui.theme.topBarBackground
-import com.suibian.sunfile.ui.theme.SunColors
-import com.suibian.sunfile.ui.theme.pageBackground
+import com.wj.app.BuildConfig
+import com.wj.app.data.ChangeEntry
+import com.wj.app.data.Changelog
+import com.wj.app.ui.theme.Mt
+import com.wj.app.ui.theme.topBarBackground
+import com.wj.app.ui.theme.SunColors
+import com.wj.app.ui.theme.pageBackground
 import androidx.compose.foundation.clickable
-
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.mutableStateMapOf
 /** 设置 → 历史更新：每个版本一屏可读的改动清单 */
 @Composable
 fun ChangelogPage(onBack: () -> Unit) {
@@ -141,7 +142,7 @@ private fun VersionBlock(
             Column(
                 Modifier
                     .fillMaxWidth()
-                    .clip(com.suibian.sunfile.ui.theme.SunShapes.Small)
+                    .clip(com.wj.app.ui.theme.SunShapes.Small)
                     .background(SunColors.Surface1)
                     .padding(horizontal = 12.dp, vertical = 10.dp)
             ) {
