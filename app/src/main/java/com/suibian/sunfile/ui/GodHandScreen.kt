@@ -62,6 +62,8 @@ import com.suibian.sunfile.vm.AppOpsState
 import com.suibian.sunfile.vm.ComponentInfoWrapper
 import com.suibian.sunfile.vm.GodHandViewModel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.snapshotFlow
 import kotlinx.coroutines.launch
 import java.util.Locale
 
@@ -93,12 +95,10 @@ fun GodHandScreen(
     var showAuthDialog by remember { mutableStateOf(false) }
     var showConfirmClearDataDialog by remember { mutableStateOf(false) }
     
-    // 安全检测状态
     var showSecurityDialog by remember { mutableStateOf(false) }
     var securityLogs by remember { mutableStateOf<List<String>>(emptyList()) }
     var isScanning by remember { mutableStateOf(false) }
 
-    // 组件管理状态
     var showComponentsDialog by remember { mutableStateOf(false) }
     var componentList by remember { mutableStateOf<List<ComponentInfoWrapper>>(emptyList()) }
 
@@ -123,6 +123,57 @@ fun GodHandScreen(
 
     LaunchedEffect(detailApp) {
         detailApp?.let { app -> viewModel.getAppOpsState(app.packageName, app.uid) { state -> currentAppOps = state } }
+    }
+
+    // 👇 终极语音防打断：snapshotFlow 只有文字静止 1.5 秒才触发
+    LaunchedEffect(Unit) {
+        snapshotFlow { searchText }
+            .debounce(1500) // 停顿 1.5 秒后才执行，期间有输入会重置
+            .collect { text ->
+                if (text.isBlank()) return@collect
+                val cleanText = text.trim().replace(Regex("[\\s\\p{Punct}，。？！]"), "")
+                
+                if (cleanText.contains("打开") || cleanText.contains("启动") || cleanText.contains("运行")) {
+                    val keyword = cleanText.replace(Regex("打开|启动|运行"), "").trim()
+                    val matched = appList.find { it.name.contains(keyword, true) || it.packageName.contains(keyword, true) }
+                    if (matched != null) {
+                        viewModel.launchApp(context, matched.packageName)
+                        searchText = ""
+                        focusManager.clearFocus()
+                    } else {
+                        android.widget.Toast.makeText(context, "未找到: $keyword", 0).show()
+                        searchText = ""
+                    }
+                } else if (cleanText.contains("卸载")) {
+                    val keyword = cleanText.replace(Regex("卸载"), "").trim()
+                    val matched = appList.find { it.name.contains(keyword, true) }
+                    if (matched != null) {
+                        voiceActionTarget = matched
+                        voiceActionType = "uninstall"
+                        searchText = ""
+                        focusManager.clearFocus()
+                    } else {
+                        android.widget.Toast.makeText(context, "未找到: $keyword", 0).show()
+                        searchText = ""
+                    }
+                } else if (cleanText.contains("清空数据") || cleanText.contains("清理缓存") || cleanText.contains("清缓存")) {
+                    val keyword = cleanText.replace(Regex("清空数据|清理缓存|清缓存"), "").trim()
+                    val matched = appList.find { it.name.contains(keyword, true) }
+                    if (matched != null) {
+                        if (cleanText.contains("缓存")) {
+                            viewModel.clearCache(matched.packageName, context) { msg -> android.widget.Toast.makeText(context, msg, 0).show() }
+                        } else {
+                            voiceActionTarget = matched
+                            voiceActionType = "clearData"
+                        }
+                        searchText = ""
+                        focusManager.clearFocus()
+                    } else {
+                        android.widget.Toast.makeText(context, "未找到: $keyword", 0).show()
+                        searchText = ""
+                    }
+                }
+            }
     }
 
     fun checkPermissionAndDo(action: () -> Unit) {
@@ -175,37 +226,7 @@ fun GodHandScreen(
         if (result.resultCode == Activity.RESULT_OK) {
             val spokenText = result.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull() ?: ""
             if (spokenText.isNotBlank()) {
-                val cleanText = spokenText.trim().replace(Regex("[\\s\\p{Punct}，。？！]"), "")
-                
-                if (cleanText.contains("打开") || cleanText.contains("启动") || cleanText.contains("运行")) {
-                    val keyword = cleanText.replace("打开", "").replace("启动", "").replace("运行", "").trim()
-                    val matched = appList.find { it.name.contains(keyword, true) || it.packageName.contains(keyword, true) }
-                    if (matched != null) {
-                        viewModel.launchApp(context, matched.packageName)
-                        android.widget.Toast.makeText(context, "正在打开: ${matched.name}", android.widget.Toast.LENGTH_SHORT).show()
-                    } else {
-                        android.widget.Toast.makeText(context, "未找到应用: $keyword", android.widget.Toast.LENGTH_SHORT).show()
-                    }
-                } else if (cleanText.contains("卸载")) {
-                    val keyword = cleanText.replace("卸载", "").trim()
-                    val matched = appList.find { it.name.contains(keyword, true) }
-                    if (matched != null) { voiceActionTarget = matched; voiceActionType = "uninstall" }
-                    else android.widget.Toast.makeText(context, "未找到应用: $keyword", android.widget.Toast.LENGTH_SHORT).show()
-                } else if (cleanText.contains("清理") || cleanText.contains("清空")) {
-                    val keyword = cleanText.replace("清理", "").replace("清空", "").replace("缓存", "").replace("数据", "").trim()
-                    val matched = appList.find { it.name.contains(keyword, true) }
-                    if (matched != null) {
-                        if (cleanText.contains("缓存")) {
-                            viewModel.clearCache(matched.packageName, context) { msg -> android.widget.Toast.makeText(context, msg, 0).show() }
-                        } else {
-                            voiceActionTarget = matched; voiceActionType = "clearData"
-                        }
-                    } else {
-                        android.widget.Toast.makeText(context, "未找到应用: $keyword", android.widget.Toast.LENGTH_SHORT).show()
-                    }
-                } else {
-                    searchText = spokenText
-                }
+                searchText = spokenText
             }
         }
     }
@@ -256,7 +277,15 @@ fun GodHandScreen(
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
                             TextButton(onClick = { checkPermissionAndDo { viewModel.batchFreeze(selectedPackages.toList(), true, context) { viewModel.loadApps(context); isSelectionMode = false; selectedPackages = emptySet() } } }) { Text("批量冻结", color = SunColors.Danger) }
                             TextButton(onClick = { checkPermissionAndDo { viewModel.batchFreeze(selectedPackages.toList(), false, context) { viewModel.loadApps(context); isSelectionMode = false; selectedPackages = emptySet() } } }) { Text("批量解冻", color = SunColors.TextPrimary) }
-                            TextButton(onClick = { checkPermissionAndDo { viewModel.batchUninstall(selectedPackages.toList(), context) { msg -> android.widget.Toast.makeText(context, msg, 0).show(); viewModel.loadApps(context); isSelectionMode = false; selectedPackages = emptySet() } } }) { Text("批量卸载", color = SunColors.Danger) }
+                            // 👇 批量卸载：去掉了外层权限拦截，由 ViewModel 内部判断
+                            TextButton(onClick = { 
+                                viewModel.batchUninstall(selectedPackages.toList(), context) { msg -> 
+                                    if (msg.isNotBlank()) android.widget.Toast.makeText(context, msg, 0).show()
+                                    viewModel.loadApps(context)
+                                    isSelectionMode = false
+                                    selectedPackages = emptySet()
+                                } 
+                            }) { Text("批量卸载", color = SunColors.Danger) }
                         }
                     }
                 }
@@ -336,7 +365,7 @@ fun GodHandScreen(
                                                 Text(app.packageName, fontSize = 12.sp, color = SunColors.TextTertiary, maxLines = 1, fontFamily = FontFamily.Monospace)
                                             }
                                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                                Text(if (app.isFrozen) "已冻结" else "未冻结", color = if (app.isFrozen) SunColors.Danger else Color(0xFF4CAF50), fontSize = 10.sp)
+                                                BreathingText(if (app.isFrozen) "已冻结" else "未冻结", isFrozen = app.isFrozen)
                                                 Spacer(Modifier.width(6.dp))
                                                 CyberStatusIndicator(isFrozen = app.isFrozen)
                                             }
@@ -363,7 +392,6 @@ fun GodHandScreen(
                     }
                 }
 
-                // 👇 底部加粗语音胶囊
                 Box(modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(bottom = 8.dp), contentAlignment = Alignment.BottomCenter) {
                     AnimatedVisibility(
                         visible = !isVoicePanelOpen,
@@ -451,12 +479,10 @@ fun GodHandScreen(
         val actionTitle = when (voiceActionType) { "uninstall" -> "确认卸载"; "clearData" -> "确认清空数据"; "freeze" -> "确认冻结"; else -> "确认操作" }
         val actionDesc = when (voiceActionType) { "uninstall" -> "您确定要卸载「${targetApp.name}」吗？"; "clearData" -> "您确定要清空「${targetApp.name}」的全部数据吗？"; "freeze" -> "您确定要冻结「${targetApp.name}」吗？"; else -> "" }
         SunDialog(onDismiss = { voiceActionTarget = null }, title = actionTitle, titleColor = if (voiceActionType == "uninstall" || voiceActionType == "clearData") SunColors.Danger else SunColors.Accent, content = { Text(actionDesc, color = SunColors.TextPrimary) }, confirmText = "确定执行", onConfirm = {
-            checkPermissionAndDo {
-                when (voiceActionType) {
-                    "uninstall" -> viewModel.smartUninstall(targetApp, context) { msg -> if(msg.isNotBlank()) android.widget.Toast.makeText(context, msg, 0).show(); viewModel.loadApps(context) }
-                    "clearData" -> viewModel.clearData(targetApp.packageName, context) { msg -> android.widget.Toast.makeText(context, msg, 0).show() }
-                    "freeze" -> viewModel.batchFreeze(listOf(targetApp.packageName), true, context) { viewModel.loadApps(context) }
-                }
+            when (voiceActionType) {
+                "uninstall" -> viewModel.smartUninstall(targetApp, context) { msg -> if(msg.isNotBlank()) android.widget.Toast.makeText(context, msg, 0).show(); viewModel.loadApps(context) }
+                "clearData" -> viewModel.clearData(targetApp.packageName, context) { msg -> android.widget.Toast.makeText(context, msg, 0).show() }
+                "freeze" -> viewModel.batchFreeze(listOf(targetApp.packageName), true, context) { viewModel.loadApps(context) }
             }
             voiceActionTarget = null
         }, onDismissClick = { voiceActionTarget = null })
@@ -482,7 +508,6 @@ fun GodHandScreen(
         )
     }
 
-    // 组件管理弹窗
     if (showComponentsDialog) {
         SunDialog(
             onDismiss = { showComponentsDialog = false },
@@ -596,12 +621,10 @@ fun GodHandScreen(
                 Spacer(Modifier.height(16.dp))
                 
                 Button(onClick = { 
-                    checkPermissionAndDo { 
-                        viewModel.smartUninstall(app, context) { msg -> 
-                            if (msg.isNotBlank()) android.widget.Toast.makeText(context, msg, 0).show()
-                            detailApp = null
-                            viewModel.loadApps(context) 
-                        } 
+                    viewModel.smartUninstall(app, context) { msg -> 
+                        if (msg.isNotBlank()) android.widget.Toast.makeText(context, msg, 0).show()
+                        detailApp = null
+                        viewModel.loadApps(context) 
                     } 
                 }, modifier = Modifier.fillMaxWidth().height(48.dp), colors = ButtonDefaults.buttonColors(containerColor = if (isAuthorized) SunColors.Danger.copy(alpha = 0.1f) else SunColors.Surface3)) {
                     Icon(Icons.Outlined.Delete, null, tint = if (isAuthorized) SunColors.Danger else SunColors.TextTertiary)
@@ -614,8 +637,24 @@ fun GodHandScreen(
 }
 
 @Composable
+fun BreathingText(text: String, isFrozen: Boolean) {
+    val infiniteTransition = rememberInfiniteTransition(label = "text_breathing")
+    val alpha by infiniteTransition.animateFloat(
+        initialValue = 0.4f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(if (isFrozen) 800 else 1500, easing = LinearEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "text_alpha"
+    )
+    val color = if (isFrozen) SunColors.Danger else Color(0xFF4CAF50)
+    Text(text = text, color = color.copy(alpha = alpha), fontSize = 10.sp, fontWeight = FontWeight.Bold)
+}
+
+@Composable
 fun CyberStatusIndicator(isFrozen: Boolean) {
-    val infiniteTransition = rememberInfiniteTransition(label = "breathing")
+    val infiniteTransition = rememberInfiniteTransition(label = "light_breathing")
     val alpha by infiniteTransition.animateFloat(
         initialValue = 0.3f, targetValue = 1f,
         animationSpec = infiniteRepeatable(animation = tween(1200, easing = LinearEasing), repeatMode = RepeatMode.Reverse),
