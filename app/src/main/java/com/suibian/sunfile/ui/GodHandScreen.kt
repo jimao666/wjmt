@@ -590,7 +590,7 @@ fun GodHandScreen(
                     DetailBtn(Icons.Outlined.CleaningServices, "深度清理", SunColors.Danger, enabled = isRoot) { checkPermissionAndDo { viewModel.deepCleanCache(context) { msg -> android.widget.Toast.makeText(context, msg, 0).show(); detailApp = null } } }
                     DetailBtn(Icons.Outlined.AdUnits, "Hosts去广告", SunColors.Danger, enabled = isRoot) { checkPermissionAndDo { viewModel.applyHostsAdBlock(context) { msg -> android.widget.Toast.makeText(context, msg, 0).show(); detailApp = null } } }
                     DetailBtn(Icons.Outlined.AspectRatio, "改DPI", SunColors.Danger, enabled = isRoot) { checkPermissionAndDo { viewModel.setDpi(400, context) { msg -> android.widget.Toast.makeText(context, msg, 0).show(); detailApp = null } } }
-                    DetailBtn(Icons.Outlined.Restore, "恢复DPI", SunColors.Accent, enabled = isRoot) { checkPermissionAndDo { viewModel.resetDPI(context) { msg -> android.widget.Toast.makeText(context, msg, 0).show(); detailApp = null } } }
+                    DetailBtn(Icons.Outlined.Restore, "恢复DPI", SunColors.Accent, enabled = isRoot) { checkPermissionAndDo { viewModel.resetDpi(context) { msg -> android.widget.Toast.makeText(context, msg, 0).show(); detailApp = null } } }
                 }
 
                 Spacer(Modifier.height(16.dp))
