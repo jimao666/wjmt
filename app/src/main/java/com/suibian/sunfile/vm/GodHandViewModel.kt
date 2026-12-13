@@ -29,7 +29,9 @@ data class AppInfoWrapper(
     val isFrozen: Boolean,
     val isProtected: Boolean,
     val apkPath: String,
-    val uid: Int
+    val uid: Int,
+    val permissions: List<String> = emptyList(),
+    val installerPackage: String? = null
 )
 
 data class AppOpsState(
@@ -83,6 +85,10 @@ class GodHandViewModel : ViewModel() {
                     if (pkg == "com.suibian.sunfile") return@mapNotNull null
                     val isSystem = (appInfo.flags and ApplicationInfo.FLAG_SYSTEM) != 0
                     val isProtected = forcedWhitelist.contains(pkg) || userWhitelist.contains(pkg)
+                    val installer = try {
+                        if (android.os.Build.VERSION.SDK_INT >= 30) pm.getInstallSourceInfo(pkg).installingPackageName
+                        else pm.getInstallerPackageName(pkg)
+                    } catch (e: Exception) { null }
 
                     AppInfoWrapper(
                         name = pm.getApplicationLabel(appInfo).toString(),
@@ -94,7 +100,9 @@ class GodHandViewModel : ViewModel() {
                         isFrozen = frozenPackages.contains(pkg),
                         isProtected = isProtected,
                         apkPath = appInfo.publicSourceDir ?: "",
-                        uid = appInfo.uid
+                        uid = appInfo.uid,
+                        permissions = appInfo.requestedPermissions?.toList() ?: emptyList(),
+                        installerPackage = installer
                     )
                 }.sortedWith(compareBy({ it.isSystem }, { it.name }))
 
@@ -139,13 +147,10 @@ class GodHandViewModel : ViewModel() {
         viewModelScope.launch(Dispatchers.IO) {
             val clipOut = Shell.sh("appops get $pkg READ_CLIPBOARD").out
             val isClipBlocked = clipOut.contains("ignore")
-            
             val ssOut = Shell.sh("appops get $pkg PROJECT_MEDIA").out
             val isSsBlocked = ssOut.contains("ignore")
-
             val locOut = Shell.sh("appops get $pkg android:mock_location").out
             val isLocAllowed = locOut.contains("allow")
-
             val netOut = Shell.sh("iptables -C OUTPUT -m owner --uid-owner $uid -j DROP 2>/dev/null")
             val isNetBlocked = netOut.ok
 
@@ -173,7 +178,6 @@ class GodHandViewModel : ViewModel() {
         }
     }
 
-    // 👇 统一命名为 toggleNetwork
     fun toggleNetwork(pkg: String, uid: Int, block: Boolean, context: Context, onComplete: (String) -> Unit) {
         if (!hasAdvancedPermission()) return
         viewModelScope.launch(Dispatchers.IO) {
@@ -212,7 +216,23 @@ class GodHandViewModel : ViewModel() {
         }
     }
 
-    // 👇 统一 extractApk 参数：传入整个 app 对象
+    fun clearData(pkg: String, context: Context, onComplete: (String) -> Unit) {
+        if (!hasAdvancedPermission()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            val res = Shell.sh("pm clear $pkg")
+            withContext(Dispatchers.Main) { onComplete(if (res.ok) "应用数据已清空" else "清理失败") }
+        }
+    }
+
+    fun clearCache(pkg: String, context: Context, onComplete: (String) -> Unit) {
+        if (!hasAdvancedPermission()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            Shell.sh("rm -rf /data/data/$pkg/cache/*")
+            Shell.sh("rm -rf /data/data/$pkg/code_cache/*")
+            withContext(Dispatchers.Main) { onComplete("缓存已清理") }
+        }
+    }
+
     fun extractApk(app: AppInfoWrapper, context: Context, onComplete: (String) -> Unit) {
         viewModelScope.launch(Dispatchers.IO) {
             try {
@@ -227,13 +247,23 @@ class GodHandViewModel : ViewModel() {
                 }
                 if (!sourceFile.exists()) { withContext(Dispatchers.Main) { onComplete("找不到源文件") }; return@launch }
                 FileInputStream(sourceFile).use { input -> FileOutputStream(destFile).use { output -> input.copyTo(output) } }
-                withContext(Dispatchers.Main) { onComplete("提取成功: ${destFile.absolutePath}") }
+                withContext(Dispatchers.Main) { onComplete(destFile.absolutePath) }
             } catch (e: Exception) {
                 val res = Shell.sh("cp -f '${app.apkPath}' '/sdcard/WJ/APK/${app.packageName}.apk'")
                 withContext(Dispatchers.Main) { 
-                    onComplete(if (res.ok) "提取成功(特权)" else "提取失败: ${e.message}")
+                    onComplete(if (res.ok) "/sdcard/WJ/APK/${app.packageName}.apk" else "提取失败: ${e.message}")
                 }
             }
+        }
+    }
+
+    fun exportPrivateData(pkg: String, context: Context, onComplete: (String) -> Unit) {
+        if (!hasAdvancedPermission()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            val destDir = "/sdcard/WJ/Data"
+            Shell.sh("mkdir -p $destDir")
+            val res = Shell.sh("tar -czf $destDir/${pkg}.tar.gz /data/data/$pkg 2>/dev/null")
+            withContext(Dispatchers.Main) { onComplete(if(res.ok) "已导出到 $destDir" else "导出失败") }
         }
     }
 
@@ -246,7 +276,10 @@ class GodHandViewModel : ViewModel() {
                 android.widget.Toast.makeText(context, "请先启动 Shizuku 服务", android.widget.Toast.LENGTH_SHORT).show()
             }
         } else {
-            Shell.requestSu()
+            android.widget.Toast.makeText(context, "检测到手机未安装 Shizuku 应用，请先去安装", android.widget.Toast.LENGTH_LONG).show()
+            try {
+                context.startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse("https://github.com/RikkaApps/Shizuku/releases")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            } catch (e: Exception) {}
         }
     }
 }
