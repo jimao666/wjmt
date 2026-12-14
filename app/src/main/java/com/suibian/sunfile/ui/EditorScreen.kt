@@ -5,7 +5,10 @@ import android.content.Intent
 import androidx.compose.ui.platform.LocalTextToolbar
 import androidx.compose.ui.platform.TextToolbar
 import androidx.compose.ui.platform.TextToolbarStatus
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import android.content.ClipboardManager
 import android.graphics.Paint
 import android.graphics.Typeface
@@ -23,6 +26,7 @@ import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -87,7 +91,9 @@ import com.suibian.sunfile.ui.editor.*
 import com.suibian.sunfile.ui.theme.*
 import com.suibian.sunfile.util.Fmt
 import com.suibian.sunfile.vm.EditorViewModel
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.launch
 import java.io.File
 import kotlin.math.cos
@@ -96,6 +102,10 @@ import kotlin.math.roundToInt
 import kotlin.math.sin
 
 private const val AUTO_GROW_LIMIT = 256_000L
+private const val GIANT_LINE_LIMIT = 8_000
+private const val EDIT_DISPLAY_LIMIT = 2_000_000
+
+private class LineInfo(val offsets: IntArray, val maxLine: Int)
 
 private fun lineIndexOf(text: String, offset: Int): Int {
     var line = 1
@@ -197,21 +207,50 @@ fun EditorOverlay(
     var zoomPreview by remember { mutableFloatStateOf(1f) }
     var wrap by remember(file) { mutableStateOf(prefs.editorWrap) }
     var lineNumbers by remember(file) { mutableStateOf(prefs.editorLineNumbers) }
-    val lineStarts = remember(value.text) {
+    var giantToastShown by remember(file) { mutableStateOf(false) }
+    var limitToastShown by remember(file) { mutableStateOf(false) }
+    var showSymbolBar by remember(file) { mutableStateOf(true) }
+    var compDrag by remember(file) { mutableFloatStateOf(0f) }
+    var lineInfo by remember(file) { mutableStateOf(LineInfo(intArrayOf(0), 0)) }
+    LaunchedEffect(value.text) {
         val t = value.text
-        val offsets = IntArray(1 + t.count { it == '\n' })
-        var n = 1
-        t.forEachIndexed { i, c -> if (c == '\n') offsets[n++] = i + 1 }
-        offsets
+        if (t.length > 60_000) delay(250)
+        val computed = withContext(Dispatchers.Default) {
+            val offsets = IntArray(1 + t.count { it == '\n' })
+            var n = 1
+            var longest = 0
+            var cur = 0
+            t.forEachIndexed { i, c ->
+                if (c == '\n') {
+                    if (cur > longest) longest = cur
+                    cur = 0
+                    offsets[n++] = i + 1
+                } else cur++
+            }
+            if (cur > longest) longest = cur
+            LineInfo(offsets, longest)
+        }
+        if (t == value.text) lineInfo = computed
+        if (computed.maxLine > GIANT_LINE_LIMIT && !giantToastShown) {
+            giantToastShown = true
+            Toast.makeText(context, "检测到超长行，已自动换行以保证流畅", Toast.LENGTH_SHORT).show()
+        }
     }
+    val lineStarts = lineInfo.offsets
     val totalLines = lineStarts.size
     val caret = value.selection.end
     val caretLine = lineStarts.binarySearch(caret).let { if (it < 0) -it - 1 else it + 1 }
     val caretColumn = caret - lineStarts[caretLine - 1] + 1
+    fun lineOfOffset(off: Int): Int {
+        val arr = lineStarts
+        var lo = 0; var hi = arr.size - 1
+        while (lo < hi) { val mid = (lo + hi + 1) ushr 1; if (arr[mid] <= off) lo = mid else hi = mid - 1 }
+        return lo + 1
+    }
     var layout by remember(file) { mutableStateOf<TextLayoutResult?>(null) }
     var reveal by remember(file) { mutableStateOf<Int?>(null) }
     var initialPending by remember(file, initialLine) { mutableStateOf(true) }
-    var preferredMatch by remember(file) { mutableStateOf<Int?>(null) }
+    var preferredMatch by remember(file) { mutableStateOf<Int?>(null) }    var preferredMatch by remember(file) { mutableStateOf<Int?>(null) }
     
     var showFind by remember { mutableStateOf(false) }
     var replaceOpen by remember { mutableStateOf(false) }
@@ -416,6 +455,10 @@ fun EditorOverlay(
     }
 
     val heavy = value.text.length > 60_000 || state.totalBytes > 2L * 1024 * 1024
+    // 超长行/超大文件：禁用高亮与捏合缩放、强制换行，避免单段 Paragraph 撑爆内存闪退
+    val giantLine = lineInfo.maxLine > GIANT_LINE_LIMIT
+    val heavyMode = heavy || giantLine || state.totalBytes > 200_000
+    val wrapMode = wrap || giantLine || state.totalBytes > 1_000_000
 
     fun applyCompletion(item: CompletionItem) {
         runCatching { applyCompletionImpl(item) }
@@ -591,6 +634,8 @@ fun EditorOverlay(
                                 if (result != null) commit(TextFieldValue(result.first, selectionOf(result.second, result.first.length)))
                             }
                             EditorMenu("选中当前行", Icons.Default.FormatLineSpacing) { menuOpen = false; selectLines(caretLine) }
+                            EditorMenu(if (showSymbolBar) "隐藏符号栏" else "显示符号栏", Icons.Default.Code) { menuOpen = false; showSymbolBar = !showSymbolBar }
+                            EditorMenu("复制文件路径", Icons.Default.ContentCopy) { menuOpen = false; clipboard.setPrimaryClip(ClipData.newPlainText("path", (state.file ?: file).absolutePath)); Toast.makeText(context, "路径已复制", Toast.LENGTH_SHORT).show() }
                             
                             // 👇 十六进制编辑器（交给 MainScreen 去处理路由，防止重叠）
                             EditorMenu("十六进制编辑器", Icons.Default.FormatLineSpacing) { 
@@ -658,7 +703,7 @@ fun EditorOverlay(
                                         anchorLine = (vScroll.value + cy - topPadPx) / lineHpx
                                     }
                                     val z = event.calculateZoom()
-                                    if (z != 1f && z > 0f) {
+                                    if (!heavyMode && z != 1f && z > 0f) {
                                         acc = (acc * z).coerceIn(0.18f, 4.5f)
                                         zoomPreview = acc
                                         event.changes.forEach { it.consume() }
@@ -688,7 +733,7 @@ fun EditorOverlay(
                     }
                     else -> Row(Modifier.fillMaxSize().graphicsLayer { scaleX = zoomPreview; scaleY = zoomPreview }) {
                         
-                        if (lineNumbers && !wrap) {
+                        if (lineNumbers) {
                             val topPadPx = with(density) { topPad.toPx() }
                             val measurer = rememberTextMeasurer()
                             val baselinePx = remember(textStyle, measurer) {
@@ -697,12 +742,22 @@ fun EditorOverlay(
                             LineGutter(
                                 scrollState = vScroll, lineHeightPx = lineHpx, topPaddingPx = topPadPx, baselinePx = baselinePx,
                                 totalLines = totalLines, activeLine = caretLine - 1,
+                                layout = if (wrapMode) layout else null,
+                                lineStarts = lineStarts,
                                 onLongPressLine = { line -> if (line in 1..totalLines) selectLines(line) },
-                                modifier = Modifier.width(42.dp).fillMaxHeight().background(gutterBgColor).pointerInput(totalLines, lineHpx) {
+                                modifier = Modifier.width(42.dp).fillMaxHeight().background(gutterBgColor).pointerInput(totalLines, lineHpx, wrapMode, layout) {
                                     detectTapGestures(onLongPress = { pos ->
                                         if (lineHpx > 0f) {
-                                            val line = ((pos.y + vScroll.value - topPadPx) / lineHpx).toInt() + 1
-                                            if (line >= 1) selectLines(line)
+                                            val line = if (wrapMode && layout != null) {
+                                                val row = ((pos.y + vScroll.value - topPadPx) / lineHpx).toInt().coerceAtLeast(0)
+                                                val off = runCatching {
+                                                    layout.getOffsetForPosition(Offset(0f, row * lineHpx + lineHpx * 0.5f))
+                                                }.getOrNull() ?: return@detectTapGestures
+                                                lineOfOffset(off)
+                                            } else {
+                                                ((pos.y + vScroll.value - topPadPx) / lineHpx).toInt() + 1
+                                            }
+                                            if (line in 1..totalLines) selectLines(line)
                                         }
                                     })
                                 }
@@ -716,21 +771,21 @@ fun EditorOverlay(
                             value = value,
                             onValueChange = { nv ->
                                 val oldText = value.text
-                                val smart = if (heavy) nv else Syntax.smartEdit(nv, value)
+                                val smart = if (heavyMode) nv else Syntax.smartEdit(nv, value)
                                 if (snippetStops.isNotEmpty() && smart.text != oldText) {
                                     snippetStops = shiftStops(oldText, smart.text, snippetStops)
                                 }
                                 commit(smart)
-                                if (!heavy) refreshSuggestions(smart) else completion = null
+                                if (!heavyMode) refreshSuggestions(smart) else completion = null
                             },
                             textStyle = textStyle,
                             cursorBrush = SolidColor(SunColors.Accent),
-                            visualTransformation = if (heavy) androidx.compose.ui.text.input.VisualTransformation.None else highlight,
+                            visualTransformation = if (heavyMode) androidx.compose.ui.text.input.VisualTransformation.None else highlight,
                             onTextLayout = { layout = it },
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text, imeAction = ImeAction.Default),
                             modifier = Modifier.weight(1f).fillMaxSize().heightIn(min = minFieldHeight)
                                 .verticalScroll(vScroll)
-                                .then(if (wrap) Modifier else Modifier.horizontalScroll(hScroll))
+                                .then(if (wrapMode) Modifier else Modifier.horizontalScroll(hScroll))
                                 .onFocusChanged { if (!it.isFocused) completion = null }
                                 .onPreviewKeyEvent { onKeyEvent(it) }
                                 .padding(horizontal = 10.dp, vertical = topPad)
@@ -740,7 +795,7 @@ fun EditorOverlay(
                 }
 
                 // 补全按钮
-                if (completion == null && prefs.editorCompletion && !heavy && value.selection.collapsed) {
+                if (completion == null && prefs.editorCompletion && !heavyMode && value.selection.collapsed) {
                     Box(
                         Modifier.align(Alignment.BottomEnd).padding(end = 8.dp, bottom = 6.dp).size(28.dp).clip(CircleShape).background(SunColors.AccentSoft).clickable { refreshSuggestions(value, manual = true) },
                         contentAlignment = Alignment.Center
@@ -752,6 +807,7 @@ fun EditorOverlay(
                 // 补全面板（限制高度，可滚动）
                 val comp = completion
                 if (comp != null && comp.items.isNotEmpty()) {
+                    LaunchedEffect(comp) { compDrag = 0f }
                     Box(
                         modifier = Modifier
                             .align(Alignment.BottomCenter)
@@ -761,6 +817,21 @@ fun EditorOverlay(
                             Modifier
                                 .fillMaxWidth()
                                 .heightIn(max = 220.dp) // 限制高度
+                                .offset { IntOffset(0, compDrag.roundToInt()) }
+                                .pointerInput(comp) {
+                                    // 下滑手势关闭面板（对标 MT）
+                                    detectVerticalDragGestures(
+                                        onVerticalDrag = { change, drag ->
+                                            compDrag = (compDrag + drag).coerceAtLeast(0f)
+                                            change.consume()
+                                        },
+                                        onDragEnd = {
+                                            if (compDrag > 140f) completion = null
+                                            compDrag = 0f
+                                        },
+                                        onDragCancel = { compDrag = 0f }
+                                    )
+                                }
                                 .clip(SunShapes.Medium)
                                 .background(SunColors.Surface4)
                         ) {
@@ -779,24 +850,52 @@ fun EditorOverlay(
                     }
                 }
 
-                // 👇 MT 风格长按浮条：大圆角、跟随选中出现
+                // 👇 长按浮条：贴着光标上方，系统风格大圆角 + 阴影
+                val selectionRect = layout?.let { l ->
+                    runCatching { l.getCursorRect(value.selection.min.coerceIn(0, value.text.length)) }.getOrNull()
+                }
+                var menuSize by remember(file) { mutableStateOf(IntSize.Zero) }
                 androidx.compose.animation.AnimatedVisibility(
                     visible = showFloatMenu,
                     enter = fadeIn(),
                     exit = fadeOut(),
-                    modifier = Modifier
-                        .align(Alignment.TopCenter)
-                        .padding(top = 16.dp)
+                    modifier = Modifier.align(Alignment.TopStart).offset {
+                        val m = 8.dp.toPx()
+                        val gap = 12.dp.toPx()
+                        val w = menuSize.width.toFloat()
+                        val h = menuSize.height.toFloat()
+                        val paneW = maxWidth.toPx()
+                        val paneH = maxHeight.toPx()
+                        val rect = selectionRect
+                        if (rect == null || w <= 0f || h <= 0f) {
+                            IntOffset(((paneW - w) / 2f).roundToInt(), 16.dp.toPx().roundToInt())
+                        } else {
+                            val scrollY = vScroll.value
+                            val scrollX = hScroll.value
+                            val padH = 10.dp.toPx()
+                            val cx = padH + rect.left - scrollX
+                            val cy = topPadPx + rect.top - scrollY
+                            var x = cx - w / 2f
+                            x = x.coerceIn(m, (paneW - w - m).coerceAtLeast(m))
+                            val above = cy - h - gap
+                            val below = (topPadPx + rect.bottom - scrollY + gap).coerceAtLeast(m)
+                            val y = if (above >= m) above else below.coerceAtMost((paneH - h - m).coerceAtLeast(m))
+                            IntOffset(x.roundToInt(), y.roundToInt())
+                        }
+                    }
                 ) {
                     val sel = value.selection
                     fun selectedText() = value.text.substring(sel.min, sel.max)
                     fun hide() { showFloatMenu = false }
                     Row(
                         Modifier
-                            .background(SunColors.Surface4, RoundedCornerShape(20.dp))
-                            .shadow(6.dp, RoundedCornerShape(20.dp))
-                            .padding(horizontal = 6.dp, vertical = 2.dp),
-                        horizontalArrangement = Arrangement.spacedBy(0.dp)
+                            .widthIn(max = maxWidth - 16.dp)
+                            .onSizeChanged { menuSize = it }
+                            .shadow(8.dp, RoundedCornerShape(16.dp))
+                            .background(SunColors.Surface4, RoundedCornerShape(16.dp))
+                            .horizontalScroll(rememberScrollState())
+                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
                         TextButton(onClick = {
                             value = value.copy(selection = TextRange(0, value.text.length))
@@ -835,26 +934,6 @@ fun EditorOverlay(
                     }
                 }
 
-                LaunchedEffect(zoomAnchor, fontSize) {
-                    val a = zoomAnchor ?: return@LaunchedEffect
-                    withFrameNanos { }
-                    val newLineH = with(density) { (fontSize * 1.55f).sp.toPx() }
-                    val target = (a.first * newLineH - a.second + topPadPx).toInt()
-                    vScroll.scrollTo(target.coerceAtLeast(0))
-                    zoomAnchor = null
-                }
-
-                LaunchedEffect(caretLine, caretColumn) {
-                    val viewH = with(density) { maxHeight.toPx() } - with(density) { topPad.toPx() } * 2
-                    if (viewH <= 0f || lineHpx <= 0f) return@LaunchedEffect
-                    val caretY = with(density) { topPad.toPx() } + (caretLine - 1).coerceAtLeast(0) * lineHpx
-                    val top = vScroll.value
-                    when {
-                        caretY < top -> vScroll.scrollTo(caretY.toInt().coerceAtLeast(0))
-                        caretY + lineHpx > top + viewH -> vScroll.scrollTo((caretY + lineHpx - viewH).toInt().coerceAtLeast(0))
-                    }
-                }
-
                 // 👇 定位滚动：跳转行号、查找、替换后把目标位置带到可视区
                 LaunchedEffect(reveal, layout, lineHpx) {
                     val r = reveal ?: return@LaunchedEffect
@@ -873,15 +952,23 @@ fun EditorOverlay(
                             else -> vScroll.value
                         }
                     )
-                    if (!wrap) hScroll.scrollTo((rect.left - with(density) { 40.dp.toPx() }).toInt().coerceAtLeast(0))
+                    if (!wrapMode) hScroll.scrollTo((rect.left - with(density) { 40.dp.toPx() }).toInt().coerceAtLeast(0))
                 }
 
                 LaunchedEffect(state.hasMore, state.loadingMore) {
                     if (!state.hasMore) return@LaunchedEffect
                     snapshotFlow { vScroll.value to vScroll.maxValue }.collect { (v, max) ->
                         val live = vm.state.value
-                        if (max > 0 && v >= max - lineHpx * 6 && live.hasMore && live.loadedBytes < AUTO_GROW_LIMIT && !live.loadingMore) {
-                            vm.loadMore { chunk -> val t = value.text + chunk; value = value.copy(text = t, selection = value.selection); vm.updateText(t) }
+                        if (max > 0 && v >= max - lineHpx * 6 && live.hasMore && live.loadedBytes < AUTO_GROW_LIMIT && !live.loadingMore && value.text.length < EDIT_DISPLAY_LIMIT) {
+                            vm.loadMore { chunk ->
+                        if (value.text.length + chunk.length > EDIT_DISPLAY_LIMIT) {
+                            if (!limitToastShown) { limitToastShown = true; Toast.makeText(context, "内容过大，已停止继续载入", Toast.LENGTH_SHORT).show() }
+                        } else {
+                            val t = value.text + chunk
+                            value = value.copy(text = t, selection = value.selection)
+                            vm.updateText(t)
+                        }
+                    }
                         }
                     }
                 }
@@ -891,7 +978,15 @@ fun EditorOverlay(
             if (state.hasMore && !state.loading && (state.loadingMore || state.loadedBytes >= AUTO_GROW_LIMIT)) {
                 Row(
                     Modifier.fillMaxWidth().height(28.dp).background(SunColors.Surface1).clickable(enabled = !state.loadingMore) {
-                        vm.loadMore { chunk -> val t = value.text + chunk; value = value.copy(text = t, selection = value.selection); vm.updateText(t) }
+                        vm.loadMore { chunk ->
+                        if (value.text.length + chunk.length > EDIT_DISPLAY_LIMIT) {
+                            if (!limitToastShown) { limitToastShown = true; Toast.makeText(context, "内容过大，已停止继续载入", Toast.LENGTH_SHORT).show() }
+                        } else {
+                            val t = value.text + chunk
+                            value = value.copy(text = t, selection = value.selection)
+                            vm.updateText(t)
+                        }
+                    }
                     }, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center
                 ) {
                     if (state.loadingMore) {
@@ -988,7 +1083,7 @@ fun EditorOverlay(
                         }
                     }
                 }
-            } else {
+            } else if (showSymbolBar) {
                 val symbols = listOf("{", "}", "[", "]", "(", ")", "<", ">", "=", "\"", "'", ";", ":", ".", ",", "+", "-", "*", "/", "|", "&", "_", "!", "?")
                 LazyRow(
                     modifier = Modifier.fillMaxWidth().background(Color.White).padding(vertical = 2.dp),
@@ -1105,6 +1200,8 @@ private fun LineGutter(
     baselinePx: Float,
     totalLines: Int,
     activeLine: Int,
+    layout: TextLayoutResult? = null,
+    lineStarts: IntArray = intArrayOf(0),
     onLongPressLine: (Int) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
@@ -1120,16 +1217,37 @@ private fun LineGutter(
             textSize = labelPx
             textAlign = Paint.Align.RIGHT
         }
-        val first = ((scroll - topPaddingPx) / lineHeightPx).toInt().coerceAtLeast(0)
-        val visible = (size.height / lineHeightPx).toInt() + 2
-        val last = min(totalLines - 1, first + visible)
         val x = size.width - 7.dp.toPx()
-        for (i in first..last) {
-            if (i < 0) continue
-            val y = topPaddingPx + i * lineHeightPx - scroll + baselinePx
-            if (y < -lineHeightPx || y > size.height + lineHeightPx) continue
-            paint.color = if (i == activeLine) activeColor else normalColor
-            drawContext.canvas.nativeCanvas.drawText((i + 1).toString(), x, y, paint)
+        if (layout == null) {
+            val first = ((scroll - topPaddingPx) / lineHeightPx).toInt().coerceAtLeast(0)
+            val visible = (size.height / lineHeightPx).toInt() + 2
+            val last = min(totalLines - 1, first + visible)
+            for (i in first..last) {
+                if (i < 0) continue
+                val y = topPaddingPx + i * lineHeightPx - scroll + baselinePx
+                if (y < -lineHeightPx || y > size.height + lineHeightPx) continue
+                paint.color = if (i == activeLine) activeColor else normalColor
+                drawContext.canvas.nativeCanvas.drawText((i + 1).toString(), x, y, paint)
+            }
+        } else {
+            // 自动换行：视觉行 → 逻辑行映射，逻辑行的首个视觉行才画行号
+            val firstRow = ((scroll - topPaddingPx) / lineHeightPx).toInt().coerceAtLeast(0)
+            val visibleRows = (size.height / lineHeightPx).toInt() + 2
+            for (row in firstRow until min(layout.lineCount, firstRow + visibleRows)) {
+                val y = topPaddingPx + row * lineHeightPx - scroll
+                if (y + lineHeightPx < 0f || y > size.height) continue
+                val off = layout.getOffsetForPosition(Offset(0f, row * lineHeightPx + lineHeightPx * 0.5f))
+                var lo = 0
+                var hi = lineStarts.size - 1
+                while (lo < hi) {
+                    val mid = (lo + hi + 1) ushr 1
+                    if (lineStarts[mid] <= off) lo = mid else hi = mid - 1
+                }
+                val line = lo + 1
+                if (layout.getLineForOffset(lineStarts[line - 1]) != row) continue
+                paint.color = if (line - 1 == activeLine) activeColor else normalColor
+                drawContext.canvas.nativeCanvas.drawText(line.toString(), x, y + baselinePx, paint)
+            }
         }
     }
 }
