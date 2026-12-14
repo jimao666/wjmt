@@ -5,9 +5,12 @@ import android.content.ClipboardManager
 import android.graphics.Paint
 import android.graphics.Typeface
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearOutSlowInEasing
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -38,6 +41,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
@@ -90,6 +94,20 @@ import kotlin.math.sin
 
 private const val AUTO_GROW_LIMIT = 256_000L
 
+private fun lineIndexOf(text: String, offset: Int): Int {
+    var line = 1
+    var i = 0
+    val end = offset.coerceIn(0, text.length)
+    while (i < end) { if (text[i] == '\n') line++; i++ }
+    return line
+}
+
+private fun lineEndOffset(text: String, line: Int): Int {
+    val start = offsetOfLine(text, line)
+    val idx = text.indexOf('\n', start)
+    return if (idx < 0) text.length else idx
+}
+
 private fun offsetOfLine(text: String, line: Int): Int {
     if (line <= 1) return 0
     var current = 1
@@ -102,20 +120,6 @@ private fun offsetOfLine(text: String, line: Int): Int {
         i++
     }
     return text.length
-}
-
-private fun lineEndOffset(text: String, line: Int): Int {
-    val start = offsetOfLine(text, line)
-    val idx = text.indexOf('\n', start)
-    return if (idx < 0) text.length else idx
-}
-
-private fun lineIndexOf(text: String, offset: Int): Int {
-    var line = 1
-    var i = 0
-    val end = offset.coerceIn(0, text.length)
-    while (i < end) { if (text[i] == '\n') line++; i++ }
-    return line
 }
 
 private fun commentPrefix(lang: Lang): String = when (lang) {
@@ -211,10 +215,9 @@ fun EditorOverlay(
     var previewOpen by remember { mutableStateOf(false) }
     var encodingMenu by remember { mutableStateOf(false) }
 
-    // 自定义长按菜单状态
-    var showCustomMenu by remember { mutableStateOf(false) }
-    var customMenuOffset by remember { mutableStateOf(Offset.Zero) }
-    
+    // 👇 控制自定义长按悬浮菜单的显示
+    var showFloatMenu by remember { mutableStateOf(false) }
+
     var burstKey by remember { mutableIntStateOf(0) }
     var completion by remember { mutableStateOf<CompletionResult?>(null) }
     var completionIndex by remember { mutableIntStateOf(0) }
@@ -223,8 +226,7 @@ fun EditorOverlay(
     var zoomAnchor by remember { mutableStateOf<Pair<Float, Float>?>(null) }
 
     val clipboard = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as ClipboardManager
-// 👇 新增：用来控制自定义菜单的显示
-var showFloatMenu by remember { mutableStateOf(false) }
+
     fun selectLines(line: Int) {
         val t = value.text
         val anchorLine = lineAnchor
@@ -256,14 +258,27 @@ var showFloatMenu by remember { mutableStateOf(false) }
         totalLines = state.lineCount
     }
 
-    // 👇 修复撤销不亮：替换或输入时立刻记录，不要只等 200ms
-LaunchedEffect(value.text, value.selection) {
-    if (state.loading) return@LaunchedEffect
-    // 只要文本变了，立刻通知 vm，保证撤销栈生效
-    vm.updateText(value.text)
-    // 长按选中文字后，弹出悬浮菜单
-    showFloatMenu = value.selection.length > 0
-}
+    // 👇 核心：监听文本变化，强制通知 vm 记录撤销栈。并检测选词状态显示菜单。
+    LaunchedEffect(value.text, value.selection) {
+        if (state.loading) return@LaunchedEffect
+        vm.updateText(value.text)
+        
+        // 如果选中了文字，并且不在查找模式，就显示悬浮菜单
+        if (value.selection.length > 0 && !showFind) {
+            showFloatMenu = true
+        } else if (value.selection.collapsed) {
+            showFloatMenu = false
+        }
+    }
+
+    LaunchedEffect(value.text) {
+        delay(180)
+        val snapshot = value.text
+        val lines = withContext(Dispatchers.Default) {
+            var n = 1
+            for (c in snapshot) if (c == '\n') n++
+            n
+        }
         totalLines = lines
         val caret = value.selection.start.coerceIn(0, snapshot.length)
         var l = 1
@@ -273,12 +288,6 @@ LaunchedEffect(value.text, value.selection) {
         }
         caretLine = l
         caretColumn = caret - lineStart + 1
-    }
-
-    LaunchedEffect(value.text) {
-        if (state.loading) return@LaunchedEffect
-        delay(200)
-        vm.updateText(value.text)
     }
 
     val matches = remember(value.text, findQuery) {
@@ -347,19 +356,6 @@ LaunchedEffect(value.text, value.selection) {
     }
 
     val heavy = value.text.length > 60_000 || state.totalBytes > 2L * 1024 * 1024
-
-    // 👇 注释掉自动弹窗，只有点按钮才弹
-    /*
-    LaunchedEffect(value.text, value.selection, prefs.editorCompletion, heavy) {
-        if (!prefs.editorCompletion || heavy || !value.selection.collapsed) return@LaunchedEffect
-        val caret = value.selection.start
-        if (caret <= 0) return@LaunchedEffect
-        val prev = value.text.getOrNull(caret - 1) ?: return@LaunchedEffect
-        if (!(prev.isLetterOrDigit() || prev == '_' || prev == '.' || prev == '@')) return@LaunchedEffect
-        delay(140)
-        if (completion == null) refreshSuggestions(value)
-    }
-    */
 
     fun applyCompletion(item: CompletionItem) {
         runCatching { applyCompletionImpl(item) }
@@ -464,7 +460,8 @@ LaunchedEffect(value.text, value.selection) {
         if (plugin != null) Syntax.pluginTransformation(plugin, codeColors)
         else Syntax.CodeHighlightTransformation(state.lang, codeColors)
     }
-        CircularReveal(origin = origin, visible = visible, modifier = Modifier.fillMaxSize()) {
+
+    CircularReveal(origin = origin, visible = visible, modifier = Modifier.fillMaxSize()) {
         Column(
             Modifier.fillMaxSize().pageBackground().navigationBarsPadding().imePadding()
         ) {
@@ -529,7 +526,7 @@ LaunchedEffect(value.text, value.selection) {
                             }
                             EditorMenu("选中当前行", Icons.Default.FormatLineSpacing) { menuOpen = false; selectLines(caretLine) }
                             
-                            // 👇 修复十六进制不弹：不要在这里重置 viewModel 并 close，直接调回调，让上层接管
+                            // 👇 十六进制编辑器（交给 MainScreen 去处理路由，防止重叠）
                             EditorMenu("十六进制编辑器", Icons.Default.FormatLineSpacing) { 
                                 menuOpen = false
                                 onOpenHex(state.file ?: file)
@@ -646,6 +643,7 @@ LaunchedEffect(value.text, value.selection) {
                             )
                         }
                         
+                        // 👇 纯净的 BasicTextField，不拦截手势，让系统自己去选词
                         BasicTextField(
                             value = value,
                             onValueChange = { nv ->
@@ -667,12 +665,11 @@ LaunchedEffect(value.text, value.selection) {
                                 .onFocusChanged { if (!it.isFocused) completion = null }
                                 .onPreviewKeyEvent { onKeyEvent(it) }
                                 .padding(horizontal = 10.dp, vertical = topPad)
-            
-                                }
                         )
                     }
                 }
 
+                // 补全按钮
                 if (completion == null && prefs.editorCompletion && !heavy && value.selection.collapsed) {
                     Box(
                         Modifier.align(Alignment.BottomEnd).padding(end = 8.dp, bottom = 6.dp).size(28.dp).clip(CircleShape).background(SunColors.AccentSoft).clickable { refreshSuggestions(value, manual = true) },
@@ -682,6 +679,7 @@ LaunchedEffect(value.text, value.selection) {
                     }
                 }
 
+                // 补全面板（限制高度，可滚动）
                 val comp = completion
                 if (comp != null) {
                     Box(
@@ -692,11 +690,10 @@ LaunchedEffect(value.text, value.selection) {
                         Column(
                             Modifier
                                 .fillMaxWidth()
-                                .heightIn(max = 220.dp) // 👈 限制高度
+                                .heightIn(max = 220.dp) // 限制高度
                                 .clip(SunShapes.Medium)
                                 .background(SunColors.Surface4)
                         ) {
-                            // 让列表可滚动
                             LazyColumn(modifier = Modifier.weight(1f, fill = false)) {
                                 items(comp.items.size) { i ->
                                     val item = comp.items[i]
@@ -708,6 +705,53 @@ LaunchedEffect(value.text, value.selection) {
                                 }
                             }
                             CompletionDoc(comp.items.getOrNull(completionIndex.coerceIn(0, comp.items.lastIndex)))
+                        }
+                    }
+                }
+
+                // 👇 自定义长按悬浮菜单（只要选中文字就出现）
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = showFloatMenu,
+                    enter = fadeIn(),
+                    exit = fadeOut(),
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .padding(top = 20.dp) // 悬浮在顶部附近，不挡字
+                ) {
+                    Row(
+                        Modifier
+                            .background(SunColors.Surface4, RoundedCornerShape(8.dp))
+                            .shadow(4.dp, RoundedCornerShape(8.dp))
+                            .padding(horizontal = 4.dp, vertical = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        val sel = value.selection
+                        val hasSel = sel.length > 0
+                        
+                        if (hasSel) {
+                            TextButton(onClick = { 
+                                clipboard.setPrimaryClip(ClipData.newPlainText("text", value.text.substring(sel.min, sel.max)))
+                                Toast.makeText(context, "已复制", Toast.LENGTH_SHORT).show()
+                                showFloatMenu = false
+                            }, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)) { Text("复制", fontSize = 12.sp, color = SunColors.TextPrimary) }
+                            
+                            TextButton(onClick = { 
+                                clipboard.setPrimaryClip(ClipData.newPlainText("text", value.text.substring(sel.min, sel.max)))
+                                val newText = value.text.removeRange(sel.min, sel.max)
+                                value = value.copy(text = newText, selection = TextRange(sel.min))
+                                showFloatMenu = false
+                            }, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)) { Text("剪切", fontSize = 12.sp, color = SunColors.TextPrimary) }
+                            
+                            TextButton(onClick = { 
+                                findQuery = value.text.substring(sel.min, sel.max)
+                                showFind = true
+                                showFloatMenu = false
+                            }, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)) { Text("搜索", fontSize = 12.sp, color = SunColors.TextPrimary) }
+                            
+                            TextButton(onClick = { 
+                                Toast.makeText(context, "翻译选中文字", Toast.LENGTH_SHORT).show()
+                                showFloatMenu = false
+                            }, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)) { Text("翻译", fontSize = 12.sp, color = SunColors.Accent) }
                         }
                     }
                 }
@@ -741,52 +785,7 @@ LaunchedEffect(value.text, value.selection) {
                         }
                     }
                 }
-
-                // 👇 自定义悬浮菜单
-// 👇 替换后的悬浮菜单（只要选中文字就出现）
-androidx.compose.animation.AnimatedVisibility(
-    visible = showFloatMenu,
-    enter = androidx.compose.animation.fadeIn(),
-    exit = androidx.compose.animation.fadeOut(),
-    modifier = Modifier
-        .align(Alignment.TopCenter)
-        .padding(top = 60.dp) // 悬浮在顶部附近，不挡字
-) {
-    Row(
-        Modifier
-            .background(SunColors.Surface4, RoundedCornerShape(8.dp))
-            .shadow(4.dp, RoundedCornerShape(8.dp))
-            .padding(horizontal = 4.dp, vertical = 4.dp),
-        horizontalArrangement = Arrangement.spacedBy(4.dp)
-    ) {
-        val sel = value.selection
-        val hasSel = sel.length > 0
-        
-        if (hasSel) {
-            TextButton(onClick = { 
-                clipboard.setPrimaryClip(ClipData.newPlainText("text", value.text.substring(sel.min, sel.max)))
-                showFloatMenu = false
-            }) { Text("复制", fontSize = 12.sp, color = SunColors.TextPrimary) }
-            
-            TextButton(onClick = { 
-                val newText = value.text.removeRange(sel.min, sel.max)
-                value = value.copy(text = newText, selection = TextRange(sel.min))
-                showFloatMenu = false
-            }) { Text("剪切", fontSize = 12.sp, color = SunColors.TextPrimary) }
-            
-            TextButton(onClick = { 
-                findQuery = value.text.substring(sel.min, sel.max)
-                showFind = true
-                showFloatMenu = false
-            }) { Text("搜索", fontSize = 12.sp, color = SunColors.TextPrimary) }
-            
-            TextButton(onClick = { 
-                Toast.makeText(context, "翻译选中文字", Toast.LENGTH_SHORT).show()
-                showFloatMenu = false
-            }) { Text("翻译", fontSize = 12.sp, color = SunColors.Accent) }
-        }
-    }
-}
+            }
 
             // ---------------- 继续载入 ----------------
             if (state.hasMore && !state.loading && (state.loadingMore || state.loadedBytes >= AUTO_GROW_LIMIT)) {
@@ -859,7 +858,7 @@ androidx.compose.animation.AnimatedVisibility(
                                         if (start >= 0 && start + findQuery.length <= value.text.length) {
                                             val newText = value.text.replaceRange(start, start + findQuery.length, replaceQuery)
                                             value = value.copy(text = newText, selection = TextRange(start + replaceQuery.length))
-                                            // 👇 强制通知 vm 记录撤销
+                                            // 👇 立刻通知 vm，让撤销亮起来
                                             vm.updateText(newText)
                                         }
                                     }
@@ -874,6 +873,7 @@ androidx.compose.animation.AnimatedVisibility(
                                         val newText = value.text.replace(findQuery, replaceQuery)
                                         if (newText != value.text) {
                                             value = value.copy(text = newText)
+                                            // 👇 同上
                                             vm.updateText(newText)
                                         }
                                     }
@@ -901,6 +901,7 @@ androidx.compose.animation.AnimatedVisibility(
                                     val end = value.selection.end
                                     val newText = value.text.replaceRange(start, end, symbol)
                                     value = value.copy(text = newText, selection = TextRange(start + symbol.length))
+                                    vm.updateText(newText) // 👈 保证撤销栈记录
                                 },
                             contentAlignment = Alignment.Center
                         ) {
@@ -930,7 +931,7 @@ androidx.compose.animation.AnimatedVisibility(
             val line = text.toIntOrNull()?.coerceIn(1, totalLines) ?: return@InputDialog
             val offset = offsetOfLine(value.text, line)
             value = value.copy(selection = TextRange(offset))
-            // 👇 跳转后自动滚动
+            // 👇 修复跳转不灵：强制滚动到目标行
             scope.launch {
                 val targetY = ((line - 1) * lineHpx).toInt()
                 vScroll.animateScrollTo(targetY.coerceAtLeast(0))
