@@ -907,8 +907,11 @@ fun MainScreen(
                 onOpenHex = { f ->
     editorVm.reset()
     editorTarget = null
-    // 删掉 goBack()，直接显示
-    showViewer(Viewer.Hex(f))
+    // 👇 修复十六进制白屏/闪退：给 UI 切换留出帧时间
+    scope.launch {
+        delay(100)
+        showViewer(Viewer.Hex(f))
+    }
 },
                 // 历史版本 → 对比分析器（以当前文件为主窗口）
                 onCompareRevision = { revision, current ->
@@ -977,7 +980,7 @@ is Viewer.Web -> WebPreviewOverlay(
     file = v.file,
     onClose = { closeViewer() },
     onEdit = {
-        // 👇 直接清空查看器，不要调 goBack()，防止路由冲突
+        // 👇 修复重叠与需要点返回才出来：不要 goBack，直接清空 viewer 状态
         viewer = null
         viewerStack = emptyList()
         editorOrigin = Offset.Zero
