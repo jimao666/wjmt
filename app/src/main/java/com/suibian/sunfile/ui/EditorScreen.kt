@@ -683,20 +683,31 @@ fun EditorOverlay(
                     }
                 }
 
-                val comp = completion
-                AnimatedVisibility(
-                    visible = comp != null, modifier = Modifier.align(Alignment.BottomCenter).padding(horizontal = 6.dp, vertical = 4.dp),
-                    enter = fadeIn(tween(Motion.Fast)) + androidx.compose.animation.scaleIn(tween(Motion.Base, easing = Motion.EaseOut), initialScale = 0.97f), exit = fadeOut(tween(Motion.Fast))
-                ) {
-                    if (comp != null) {
-                        Column(Modifier.fillMaxWidth().clip(SunShapes.Medium).background(SunColors.Surface4)) {
-                            comp.items.forEachIndexed { i, item ->
-                                CompletionRow(item = item, active = i == completionIndex, onClick = { applyCompletion(item) })
-                            }
-                            CompletionDoc(comp.items.getOrNull(completionIndex.coerceIn(0, comp.items.lastIndex)))
-                        }
-                    }
-                }
+                // 👇 修复作用域冲突：去掉动画，用 Box 直接稳定包裹
+val comp = completion
+if (comp != null) {
+    Box(
+        modifier = Modifier
+            .align(Alignment.BottomCenter)
+            .padding(horizontal = 6.dp, vertical = 4.dp)
+    ) {
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .clip(SunShapes.Medium)
+                .background(SunColors.Surface4)
+        ) {
+            comp.items.forEachIndexed { i, item ->
+                CompletionRow(
+                    item = item,
+                    active = i == completionIndex,
+                    onClick = { applyCompletion(item) }
+                )
+            }
+            CompletionDoc(comp.items.getOrNull(completionIndex.coerceIn(0, comp.items.lastIndex)))
+        }
+    }
+}
 
                 LaunchedEffect(zoomAnchor, fontSize) {
                     val a = zoomAnchor ?: return@LaunchedEffect
