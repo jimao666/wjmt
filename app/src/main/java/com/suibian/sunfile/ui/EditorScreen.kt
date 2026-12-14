@@ -371,6 +371,35 @@ fun EditorOverlay(
         value = TextFieldValue(fullSb.substring(s, e), TextRange(caretAt - s))
     }
 
+    fun commit(next: TextFieldValue) {
+        val old = value
+        value = next
+        if (old.text == next.text) return
+        val delta = EditorDelta.between(old, next)
+        redo.clear()
+        if (pagedMode) {
+            val at = pageStart + delta.at
+            undo.add(
+                EditorDelta(
+                    at, delta.before, delta.after,
+                    TextRange((pageStart + delta.oldSelection.min).coerceAtLeast(0), (pageStart + delta.oldSelection.max).coerceAtLeast(0)),
+                    TextRange(pageStart + delta.newSelection.min, pageStart + delta.newSelection.max)
+                )
+            )
+            fullSb.replace(at, at + delta.before.length, delta.after)
+            fullVersion++
+            editedDirty = true
+            if (next.text.length > PAGE_MAX_CHARS + 20_000) loadPage(pageStart + next.selection.end)
+        } else {
+            undo.add(delta)
+            vm.updateText(next.text)
+        }
+        while (undo.size > 1 && (undo.size > 150 || undo.sumOf { it.cost } > 4_000_000)) undo.removeAt(0)
+        completion = null
+        showFloatMenu = false
+        lineAnchor = -1
+    }
+
     /** 整体替换全文（格式化 / 全部替换 / 切换注释），两种模式都记撤销 */
     fun setFullText(next: String, cursorFull: Int) {
         if (pagedMode) {
@@ -423,35 +452,6 @@ fun EditorOverlay(
         } else {
             vm.save(text) { ok -> if (ok) { editedDirty = false; onSaved(ok) } }
         }
-    }
-
-    fun commit(next: TextFieldValue) {
-        val old = value
-        value = next
-        if (old.text == next.text) return
-        val delta = EditorDelta.between(old, next)
-        redo.clear()
-        if (pagedMode) {
-            val at = pageStart + delta.at
-            undo.add(
-                EditorDelta(
-                    at, delta.before, delta.after,
-                    TextRange((pageStart + delta.oldSelection.min).coerceAtLeast(0), (pageStart + delta.oldSelection.max).coerceAtLeast(0)),
-                    TextRange(pageStart + delta.newSelection.min, pageStart + delta.newSelection.max)
-                )
-            )
-            fullSb.replace(at, at + delta.before.length, delta.after)
-            fullVersion++
-            editedDirty = true
-            if (next.text.length > PAGE_MAX_CHARS + 20_000) loadPage(pageStart + next.selection.end)
-        } else {
-            undo.add(delta)
-            vm.updateText(next.text)
-        }
-        while (undo.size > 1 && (undo.size > 150 || undo.sumOf { it.cost } > 4_000_000)) undo.removeAt(0)
-        completion = null
-        showFloatMenu = false
-        lineAnchor = -1
     }
 
     fun travel(back: Boolean) {
@@ -561,7 +561,7 @@ fun EditorOverlay(
                 pageStart = 0
                 value = TextFieldValue(text, TextRange(target))
             }
-            reveal = (target - pageStart).coerceIn(0, max(text.length, 1))
+            reveal = (target - pageStart).coerceIn(0, text.length)
             undo.clear(); redo.clear()
             completion = null
             snippetStops = emptyList()
