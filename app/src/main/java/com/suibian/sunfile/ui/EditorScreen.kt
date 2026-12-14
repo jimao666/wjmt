@@ -1,6 +1,11 @@
 package com.suibian.sunfile.ui
 
 import android.content.ClipData
+import android.content.Intent
+import androidx.compose.ui.platform.LocalTextToolbar
+import androidx.compose.ui.platform.TextToolbar
+import androidx.compose.ui.platform.TextToolbarStatus
+import androidx.compose.ui.text.TextLayoutResult
 import android.content.ClipboardManager
 import android.graphics.Paint
 import android.graphics.Typeface
@@ -82,10 +87,8 @@ import com.suibian.sunfile.ui.editor.*
 import com.suibian.sunfile.ui.theme.*
 import com.suibian.sunfile.util.Fmt
 import com.suibian.sunfile.vm.EditorViewModel
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import java.io.File
 import kotlin.math.cos
 import kotlin.math.min
@@ -123,7 +126,7 @@ private fun offsetOfLine(text: String, line: Int): Int {
 }
 
 private fun commentPrefix(lang: Lang): String = when (lang) {
-    Lang.PYTHON, Lang.SHELL, Lang.YAML, Lang.PROPERTIES, Lang.INI, Lang.RUBY, Lang.DOCKER, Lang.GRADLE -> "# "
+    Lang.PYTHON, Lang.SHELL, Lang.YAML, Lang.PROPERTIES, Lang.INI, Lang.RUBY, Lang.DOCKER -> "# "
     Lang.SQL, Lang.LUA -> "-- "
     Lang.HTML, Lang.XML, Lang.MARKDOWN, Lang.JSON, Lang.CSS -> ""
     else -> "// "
@@ -145,7 +148,7 @@ private fun toggleComment(text: String, fromLine: Int, toLine: Int, prefix: Stri
             val idx = lines[i].indexOf(token)
             if (idx < 0) lines[i] else {
                 val removed = lines[i].removeRange(idx, idx + token.length)
-                if (idx == 0 && removed.startsWith(" ")) removed.substring(1) else removed
+                if (removed.getOrNull(idx) == ' ') removed.removeRange(idx, idx + 1) else removed
             }
         } else {
             val indent = lines[i].takeWhile { it == ' ' || it == '\t' }
@@ -194,9 +197,21 @@ fun EditorOverlay(
     var zoomPreview by remember { mutableFloatStateOf(1f) }
     var wrap by remember(file) { mutableStateOf(prefs.editorWrap) }
     var lineNumbers by remember(file) { mutableStateOf(prefs.editorLineNumbers) }
-    var totalLines by remember(file) { mutableIntStateOf(1) }
-    var caretLine by remember { mutableIntStateOf(1) }
-    var caretColumn by remember { mutableIntStateOf(1) }
+    val lineStarts = remember(value.text) {
+        val t = value.text
+        val offsets = IntArray(1 + t.count { it == '\n' })
+        var n = 1
+        t.forEachIndexed { i, c -> if (c == '\n') offsets[n++] = i + 1 }
+        offsets
+    }
+    val totalLines = lineStarts.size
+    val caret = value.selection.end
+    val caretLine = lineStarts.binarySearch(caret).let { if (it < 0) -it - 1 else it + 1 }
+    val caretColumn = caret - lineStarts[caretLine - 1] + 1
+    var layout by remember(file) { mutableStateOf<TextLayoutResult?>(null) }
+    var reveal by remember(file) { mutableStateOf<Int?>(null) }
+    var initialPending by remember(file, initialLine) { mutableStateOf(true) }
+    var preferredMatch by remember(file) { mutableStateOf<Int?>(null) }
     
     var showFind by remember { mutableStateOf(false) }
     var replaceOpen by remember { mutableStateOf(false) }
@@ -215,8 +230,19 @@ fun EditorOverlay(
     var previewOpen by remember { mutableStateOf(false) }
     var encodingMenu by remember { mutableStateOf(false) }
 
-    // 👇 控制自定义长按悬浮菜单的显示
-    var showFloatMenu by remember { mutableStateOf(false) }
+    var showFloatMenu by remember(file) { mutableStateOf(false) }
+    val toolbar = remember(file) {
+        object : TextToolbar {
+            override val status: TextToolbarStatus
+                get() = if (showFloatMenu) TextToolbarStatus.Shown else TextToolbarStatus.Hidden
+            override fun hide() { showFloatMenu = false }
+            override fun showMenu(
+                rect: androidx.compose.ui.geometry.Rect,
+                onCopyRequested: (() -> Unit)?, onPasteRequested: (() -> Unit)?,
+                onCutRequested: (() -> Unit)?, onSelectAllRequested: (() -> Unit)?
+            ) { showFloatMenu = true }
+        }
+    }
 
     var burstKey by remember { mutableIntStateOf(0) }
     var completion by remember { mutableStateOf<CompletionResult?>(null) }
@@ -227,7 +253,58 @@ fun EditorOverlay(
 
     val clipboard = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as ClipboardManager
 
+    LaunchedEffect(value.selection) {
+        if (value.selection.collapsed) showFloatMenu = false
+    }
+
+    // Record edits only, never cursor moves, load events or VM echoes.
+    val undo = remember(file) { mutableStateListOf<EditorDelta>() }
+    val redo = remember(file) { mutableStateListOf<EditorDelta>() }
+    fun commit(next: TextFieldValue) {
+        val old = value
+        value = next
+        if (old.text == next.text) return
+        val delta = EditorDelta.between(old, next)
+        redo.clear()
+        undo.add(delta)
+        while (undo.size > 1 && (undo.size > 150 || undo.sumOf { it.cost } > 4_000_000)) undo.removeAt(0)
+        completion = null
+        showFloatMenu = false
+        lineAnchor = -1
+        vm.updateText(next.text)
+    }
+    fun travel(back: Boolean) {
+        val source = if (back) undo else redo
+        val destination = if (back) redo else undo
+        val d = source.lastOrNull() ?: return
+        val from = if (back) d.after else d.before
+        val to = if (back) d.before else d.after
+        if (!value.text.startsWith(from, d.at)) {
+            undo.clear(); redo.clear(); return
+        }
+        val t = value.text.replaceRange(d.at, d.at + from.length, to)
+        source.removeAt(source.lastIndex)
+        destination.add(d)
+        value = TextFieldValue(t, if (back) d.oldSelection else d.newSelection)
+        showFloatMenu = false
+        completion = null
+        snippetStops = emptyList()
+        lineAnchor = -1
+        reveal = value.selection.end
+        vm.updateText(t)
+    }
+    fun replaceSelection(insert: String) {
+        val sel = value.selection
+        val at = sel.min + insert.length
+        snippetStops = emptyList()
+        commit(TextFieldValue(value.text.replaceRange(sel.min, sel.max, insert), TextRange(at)))
+        reveal = at
+        showFloatMenu = false
+    }
+
     fun selectLines(line: Int) {
+        if (line !in 1..totalLines) return
+        showFloatMenu = true
         val t = value.text
         val anchorLine = lineAnchor
         if (anchorLine > 0 && anchorLine != line) {
@@ -246,56 +323,30 @@ fun EditorOverlay(
         vm.open(file)
     }
 
-    LaunchedEffect(state.syncToken) {
-        if (state.loading || state.file == null || state.syncToken <= 0) return@LaunchedEffect
-        if (state.text == value.text) return@LaunchedEffect
-        val target = if (state.syncToken == 1 && initialLine > 1) {
-            offsetOfLine(state.text, initialLine)
-        } else {
-            value.selection.start.coerceIn(0, state.text.length)
-        }
-        value = TextFieldValue(state.text, TextRange(target))
-        totalLines = state.lineCount
-    }
-
-    // 👇 核心：监听文本变化，强制通知 vm 记录撤销栈。并检测选词状态显示菜单。
-    LaunchedEffect(value.text, value.selection) {
-        if (state.loading) return@LaunchedEffect
-        vm.updateText(value.text)
-        
-        // 如果选中了文字，并且不在查找模式，就显示悬浮菜单
-        if (value.selection.length > 0 && !showFind) {
-            showFloatMenu = true
-        } else if (value.selection.collapsed) {
+    LaunchedEffect(file, state.syncToken, state.loading, state.file, initialLine) {
+        if (state.loading || state.file == null || state.error != null) return@LaunchedEffect
+        if (initialPending && state.file != file) return@LaunchedEffect
+        val first = initialPending
+        initialPending = false
+        if (first || state.text != value.text) {
+            val target = if (first) offsetOfLine(state.text, initialLine)
+                else value.selection.end.coerceIn(0, state.text.length)
+            value = TextFieldValue(state.text, TextRange(target))
+            reveal = target
+            undo.clear(); redo.clear()
+            completion = null
+            snippetStops = emptyList()
             showFloatMenu = false
+            lineAnchor = -1
         }
     }
 
-    LaunchedEffect(value.text) {
-        delay(180)
-        val snapshot = value.text
-        val lines = withContext(Dispatchers.Default) {
-            var n = 1
-            for (c in snapshot) if (c == '\n') n++
-            n
-        }
-        totalLines = lines
-        val caret = value.selection.start.coerceIn(0, snapshot.length)
-        var l = 1
-        var lineStart = 0
-        for (i in 0 until caret) {
-            if (snapshot[i] == '\n') { l++; lineStart = i + 1 }
-        }
-        caretLine = l
-        caretColumn = caret - lineStart + 1
-    }
-
-    val matches = remember(value.text, findQuery) {
-        if (findQuery.isEmpty()) emptyList() else buildList {
+    val matches = remember(value.text, findQuery, showFind) {
+        if (!showFind || findQuery.isEmpty()) emptyList() else buildList {
             var i = value.text.indexOf(findQuery, 0, ignoreCase = true)
-            while (i >= 0 && size < 500) {
+            while (i >= 0) {
                 add(i)
-                i = value.text.indexOf(findQuery, i + 1, ignoreCase = true)
+                i = value.text.indexOf(findQuery, i + findQuery.length, ignoreCase = true)
             }
         }
     }
@@ -305,7 +356,18 @@ fun EditorOverlay(
         val safe = ((index % matches.size) + matches.size) % matches.size
         findIndex = safe
         val start = matches[safe]
+        reveal = start
+        showFloatMenu = false
+        completion = null
         value = value.copy(selection = TextRange(start, (start + findQuery.length).coerceAtMost(value.text.length)))
+    }
+    LaunchedEffect(showFind, findQuery, matches, preferredMatch) {
+        if (!showFind) return@LaunchedEffect
+        val from = preferredMatch
+        preferredMatch = null
+        if (matches.isEmpty()) findIndex = 0
+        else if (from != null) jumpTo(matches.indexOfFirst { it >= from }.coerceAtLeast(0))
+        else if (findIndex !in matches.indices) jumpTo(0)
     }
 
     fun refreshSuggestions(tv: TextFieldValue, manual: Boolean = false) {
@@ -327,7 +389,7 @@ fun EditorOverlay(
         if (next?.typed != completion?.typed || next?.replaceEnd != completion?.replaceEnd) {
             completionIndex = 0
         }
-        completion = next
+        completion = next?.takeIf { it.items.isNotEmpty() }
     }
 
     fun applyCompletionImpl(item: CompletionItem) {
@@ -343,16 +405,14 @@ fun EditorOverlay(
             snippetIndex = 0
             val sel = stops.firstOrNull()?.let { r -> selectionOf(r, newText.length) }
                 ?: TextRange((start + exp.firstCursor).coerceIn(0, newText.length))
-            value = TextFieldValue(newText, sel)
+            commit(TextFieldValue(newText, sel))
             completion = null
-            vm.updateText(newText)
             return
         }
         val newText = value.text.substring(0, start) + item.insert + value.text.substring(end)
         val caret = (start + item.insert.length - item.caretBack).coerceIn(0, newText.length)
-        value = TextFieldValue(newText, TextRange(caret))
+        commit(TextFieldValue(newText, TextRange(caret)))
         completion = null
-        vm.updateText(newText)
     }
 
     val heavy = value.text.length > 60_000 || state.totalBytes > 2L * 1024 * 1024
@@ -375,6 +435,11 @@ fun EditorOverlay(
     }
 
     fun onKeyEvent(e: KeyEvent): Boolean {
+        if (e.type != KeyEventType.KeyDown) return false
+        if (e.isCtrlPressed && (e.key == Key.Z || e.key == Key.Y)) {
+            travel(e.key == Key.Z && !e.isShiftPressed)
+            return true
+        }
         val c = completion
         if (c == null) {
             return when {
@@ -429,7 +494,8 @@ fun EditorOverlay(
 
     BackHandler {
         when {
-            showFind -> showFind = false
+            showFloatMenu -> showFloatMenu = false
+            showFind -> { showFind = false; replaceOpen = false }
             completion != null -> completion = null
             menuOpen -> menuOpen = false
             else -> close()
@@ -493,8 +559,8 @@ fun EditorOverlay(
                         EditorIcon(Icons.Outlined.Visibility, "预览") { previewOpen = true }
                     }
                     
-                    EditorIcon(Icons.Default.Undo, "撤销", enabled = state.canUndo) { vm.undo() }
-                    EditorIcon(Icons.Default.Redo, "重做", enabled = state.canRedo) { vm.redo() }
+                    EditorIcon(Icons.Default.Undo, "撤销", enabled = undo.isNotEmpty()) { travel(true) }
+                    EditorIcon(Icons.Default.Redo, "重做", enabled = redo.isNotEmpty()) { travel(false) }
                     SaveButton(
                         saving = state.saving, enabled = true, burstKey = burstKey,
                         onSave = { vm.save(value.text) { ok -> if (ok) burstKey++ } }
@@ -508,7 +574,7 @@ fun EditorOverlay(
                             onDismissRequest = { menuOpen = false },
                             modifier = Modifier.background(SunColors.Surface4, SunShapes.Medium)
                         ) {
-                            EditorMenu("查找/替换", Icons.Default.FindReplace) { menuOpen = false; showFind = true }
+                            EditorMenu("查找/替换", Icons.Default.FindReplace) { menuOpen = false; showFloatMenu = false; preferredMatch = value.selection.min; showFind = true }
                             EditorMenu("跳转到行", Icons.Default.FormatLineSpacing) { menuOpen = false; gotoOpen = true }
                             EditorMenu(if (wrap) "关闭自动换行" else "开启自动换行", Icons.Default.WrapText) { menuOpen = false; wrap = !wrap; onEditorPrefs(null, wrap, null, null) }
                             EditorMenu(if (lineNumbers) "隐藏行号" else "显示行号", Icons.Default.FormatLineSpacing) { menuOpen = false; lineNumbers = !lineNumbers; onEditorPrefs(null, null, lineNumbers, null) }
@@ -521,8 +587,8 @@ fun EditorOverlay(
                             EditorMenu("切换注释", Icons.Default.Code) {
                                 menuOpen = false
                                 val sel = value.selection
-                                val result = toggleComment(value.text, lineIndexOf(value.text, sel.min), lineIndexOf(value.text, sel.max), commentPrefix(state.lang))
-                                if (result != null) { value = TextFieldValue(result.first, TextRange(result.second.first, result.second.last)); vm.updateText(result.first) }
+                                val result = toggleComment(value.text, lineIndexOf(value.text, sel.min), lineIndexOf(value.text, (sel.max - 1).coerceAtLeast(sel.min)), commentPrefix(state.lang))
+                                if (result != null) commit(TextFieldValue(result.first, selectionOf(result.second, result.first.length)))
                             }
                             EditorMenu("选中当前行", Icons.Default.FormatLineSpacing) { menuOpen = false; selectLines(caretLine) }
                             
@@ -539,7 +605,7 @@ fun EditorOverlay(
                                     Lang.XML, Lang.HTML -> Syntax.formatXml(value.text)
                                     else -> null
                                 }
-                                if (formatted != null) { value = TextFieldValue(formatted, TextRange(0)); vm.updateText(formatted); Toast.makeText(context, "已格式化", Toast.LENGTH_SHORT).show() }
+                                if (formatted != null) { commit(TextFieldValue(formatted, TextRange(0))); Toast.makeText(context, "已格式化", Toast.LENGTH_SHORT).show() }
                                 else Toast.makeText(context, "不支持格式化", Toast.LENGTH_SHORT).show()
                             }
                             EditorMenu("语法插件…", Icons.Default.Code) { menuOpen = false; pluginInfo = true }
@@ -644,6 +710,8 @@ fun EditorOverlay(
                         }
                         
                         // 👇 纯净的 BasicTextField，不拦截手势，让系统自己去选词
+                        // 系统长按工具条被 LocalTextToolbar 接管，改为显示自定义浮条
+                        CompositionLocalProvider(LocalTextToolbar provides toolbar) {
                         BasicTextField(
                             value = value,
                             onValueChange = { nv ->
@@ -652,12 +720,13 @@ fun EditorOverlay(
                                 if (snippetStops.isNotEmpty() && smart.text != oldText) {
                                     snippetStops = shiftStops(oldText, smart.text, snippetStops)
                                 }
-                                value = smart
+                                commit(smart)
                                 if (!heavy) refreshSuggestions(smart) else completion = null
                             },
                             textStyle = textStyle,
                             cursorBrush = SolidColor(SunColors.Accent),
                             visualTransformation = if (heavy) androidx.compose.ui.text.input.VisualTransformation.None else highlight,
+                            onTextLayout = { layout = it },
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text, imeAction = ImeAction.Default),
                             modifier = Modifier.weight(1f).fillMaxSize().heightIn(min = minFieldHeight)
                                 .verticalScroll(vScroll)
@@ -666,6 +735,7 @@ fun EditorOverlay(
                                 .onPreviewKeyEvent { onKeyEvent(it) }
                                 .padding(horizontal = 10.dp, vertical = topPad)
                         )
+                        }
                     }
                 }
 
@@ -681,7 +751,7 @@ fun EditorOverlay(
 
                 // 补全面板（限制高度，可滚动）
                 val comp = completion
-                if (comp != null) {
+                if (comp != null && comp.items.isNotEmpty()) {
                     Box(
                         modifier = Modifier
                             .align(Alignment.BottomCenter)
@@ -709,50 +779,59 @@ fun EditorOverlay(
                     }
                 }
 
-                // 👇 自定义长按悬浮菜单（只要选中文字就出现）
+                // 👇 MT 风格长按浮条：大圆角、跟随选中出现
                 androidx.compose.animation.AnimatedVisibility(
                     visible = showFloatMenu,
                     enter = fadeIn(),
                     exit = fadeOut(),
                     modifier = Modifier
                         .align(Alignment.TopCenter)
-                        .padding(top = 20.dp) // 悬浮在顶部附近，不挡字
+                        .padding(top = 16.dp)
                 ) {
+                    val sel = value.selection
+                    fun selectedText() = value.text.substring(sel.min, sel.max)
+                    fun hide() { showFloatMenu = false }
                     Row(
                         Modifier
-                            .background(SunColors.Surface4, RoundedCornerShape(8.dp))
-                            .shadow(4.dp, RoundedCornerShape(8.dp))
-                            .padding(horizontal = 4.dp, vertical = 4.dp),
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            .background(SunColors.Surface4, RoundedCornerShape(20.dp))
+                            .shadow(6.dp, RoundedCornerShape(20.dp))
+                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                        horizontalArrangement = Arrangement.spacedBy(0.dp)
                     ) {
-                        val sel = value.selection
-                        val hasSel = sel.length > 0
-                        
-                        if (hasSel) {
-                            TextButton(onClick = { 
-                                clipboard.setPrimaryClip(ClipData.newPlainText("text", value.text.substring(sel.min, sel.max)))
-                                Toast.makeText(context, "已复制", Toast.LENGTH_SHORT).show()
-                                showFloatMenu = false
-                            }, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)) { Text("复制", fontSize = 12.sp, color = SunColors.TextPrimary) }
-                            
-                            TextButton(onClick = { 
-                                clipboard.setPrimaryClip(ClipData.newPlainText("text", value.text.substring(sel.min, sel.max)))
-                                val newText = value.text.removeRange(sel.min, sel.max)
-                                value = value.copy(text = newText, selection = TextRange(sel.min))
-                                showFloatMenu = false
-                            }, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)) { Text("剪切", fontSize = 12.sp, color = SunColors.TextPrimary) }
-                            
-                            TextButton(onClick = { 
-                                findQuery = value.text.substring(sel.min, sel.max)
-                                showFind = true
-                                showFloatMenu = false
-                            }, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)) { Text("搜索", fontSize = 12.sp, color = SunColors.TextPrimary) }
-                            
-                            TextButton(onClick = { 
-                                Toast.makeText(context, "翻译选中文字", Toast.LENGTH_SHORT).show()
-                                showFloatMenu = false
-                            }, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)) { Text("翻译", fontSize = 12.sp, color = SunColors.Accent) }
-                        }
+                        TextButton(onClick = {
+                            value = value.copy(selection = TextRange(0, value.text.length))
+                        }, contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp)) { Text("全选", fontSize = 12.5.sp, color = SunColors.TextPrimary) }
+                        TextButton(onClick = {
+                            clipboard.setPrimaryClip(ClipData.newPlainText("text", selectedText()))
+                            Toast.makeText(context, "已复制", Toast.LENGTH_SHORT).show()
+                            hide()
+                        }, contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp)) { Text("复制", fontSize = 12.5.sp, color = SunColors.TextPrimary) }
+                        TextButton(onClick = {
+                            clipboard.setPrimaryClip(ClipData.newPlainText("text", selectedText()))
+                            commit(TextFieldValue(value.text.removeRange(sel.min, sel.max), TextRange(sel.min)))
+                            hide()
+                        }, contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp)) { Text("剪切", fontSize = 12.5.sp, color = SunColors.TextPrimary) }
+                        TextButton(onClick = {
+                            val clip = runCatching { clipboard.primaryClip?.getItemAt(0)?.text?.toString() }.getOrNull()
+                            if (clip != null) replaceSelection(clip) else Toast.makeText(context, "剪贴板为空", Toast.LENGTH_SHORT).show()
+                        }, contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp)) { Text("粘贴", fontSize = 12.5.sp, color = SunColors.TextPrimary) }
+                        TextButton(onClick = {
+                            findQuery = selectedText()
+                            replaceOpen = false
+                            preferredMatch = sel.min
+                            showFind = true
+                            hide()
+                        }, contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp)) { Text("搜索", fontSize = 12.5.sp, color = SunColors.Accent) }
+                        TextButton(onClick = {
+                            val send = Intent(Intent.ACTION_PROCESS_TEXT).apply {
+                                type = "text/plain"
+                                putExtra(Intent.EXTRA_PROCESS_TEXT, selectedText())
+                                putExtra(Intent.EXTRA_PROCESS_TEXT_READONLY, false)
+                            }
+                            hide()
+                            runCatching { context.startActivity(Intent.createChooser(send, "翻译")) }
+                                .onFailure { Toast.makeText(context, "没有可用的翻译应用", Toast.LENGTH_SHORT).show() }
+                        }, contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp)) { Text("翻译", fontSize = 12.5.sp, color = SunColors.Accent) }
                     }
                 }
 
@@ -776,12 +855,33 @@ fun EditorOverlay(
                     }
                 }
 
+                // 👇 定位滚动：跳转行号、查找、替换后把目标位置带到可视区
+                LaunchedEffect(reveal, layout, lineHpx) {
+                    val r = reveal ?: return@LaunchedEffect
+                    val l = layout ?: return@LaunchedEffect
+                    if (lineHpx <= 0f) return@LaunchedEffect
+                    val rect = runCatching { l.getCursorRect(r.coerceIn(0, l.text.length)) }.getOrNull() ?: return@LaunchedEffect
+                    reveal = null
+                    withFrameNanos { }
+                    val viewH = with(density) { maxHeight.toPx() } - topPadPx * 2
+                    val top = (topPadPx + rect.top - lineHpx * 2f).toInt()
+                    val bottom = (topPadPx + rect.bottom + lineHpx * 2f - viewH).toInt()
+                    vScroll.scrollTo(
+                        when {
+                            top > vScroll.value -> top.coerceAtLeast(0)
+                            bottom > vScroll.value -> bottom.coerceAtLeast(0)
+                            else -> vScroll.value
+                        }
+                    )
+                    if (!wrap) hScroll.scrollTo((rect.left - with(density) { 40.dp.toPx() }).toInt().coerceAtLeast(0))
+                }
+
                 LaunchedEffect(state.hasMore, state.loadingMore) {
                     if (!state.hasMore) return@LaunchedEffect
                     snapshotFlow { vScroll.value to vScroll.maxValue }.collect { (v, max) ->
                         val live = vm.state.value
                         if (max > 0 && v >= max - lineHpx * 6 && live.hasMore && live.loadedBytes < AUTO_GROW_LIMIT && !live.loadingMore) {
-                            vm.loadMore { chunk -> value = value.copy(text = value.text + chunk, selection = value.selection) }
+                            vm.loadMore { chunk -> val t = value.text + chunk; value = value.copy(text = t, selection = value.selection); vm.updateText(t) }
                         }
                     }
                 }
@@ -791,7 +891,7 @@ fun EditorOverlay(
             if (state.hasMore && !state.loading && (state.loadingMore || state.loadedBytes >= AUTO_GROW_LIMIT)) {
                 Row(
                     Modifier.fillMaxWidth().height(28.dp).background(SunColors.Surface1).clickable(enabled = !state.loadingMore) {
-                        vm.loadMore { chunk -> value = value.copy(text = value.text + chunk, selection = value.selection) }
+                        vm.loadMore { chunk -> val t = value.text + chunk; value = value.copy(text = t, selection = value.selection); vm.updateText(t) }
                     }, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center
                 ) {
                     if (state.loadingMore) {
@@ -812,7 +912,7 @@ fun EditorOverlay(
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         BasicTextField(
                             value = findQuery,
-                            onValueChange = { findQuery = it; findIndex = 0 },
+                            onValueChange = { findQuery = it; findIndex = 0; preferredMatch = 0 },
                             textStyle = TextStyle(fontSize = 13.sp, color = Color.Black),
                             singleLine = true,
                             modifier = Modifier.weight(1f).padding(horizontal = 8.dp, vertical = 6.dp).background(Color(0xFFF5F5F5), RoundedCornerShape(4.dp)).padding(horizontal = 8.dp, vertical = 4.dp),
@@ -822,7 +922,7 @@ fun EditorOverlay(
                             }
                         )
                         Spacer(Modifier.width(6.dp))
-                        Text(if (matches.isEmpty()) "0/0" else "${findIndex + 1}/${matches.size}", color = Color.Gray, fontSize = 11.sp)
+                        Text(if (matches.isEmpty()) "0/0" else "${if (matches.isEmpty()) 0 else findIndex.coerceIn(matches.indices) + 1}/${matches.size}", color = Color.Gray, fontSize = 11.sp)
                         IconButton(onClick = { if (matches.isNotEmpty()) jumpTo(findIndex - 1) }, modifier = Modifier.size(28.dp)) {
                             Icon(Icons.Default.KeyboardArrowUp, "上一个", tint = Color.DarkGray, modifier = Modifier.size(18.dp))
                         }
@@ -857,9 +957,11 @@ fun EditorOverlay(
                                         val start = matches[findIndex]
                                         if (start >= 0 && start + findQuery.length <= value.text.length) {
                                             val newText = value.text.replaceRange(start, start + findQuery.length, replaceQuery)
-                                            value = value.copy(text = newText, selection = TextRange(start + replaceQuery.length))
-                                            // 👇 立刻通知 vm，让撤销亮起来
-                                            vm.updateText(newText)
+                                            val at = start + replaceQuery.length
+                                            snippetStops = emptyList()
+                                            commit(TextFieldValue(newText, TextRange(at)))
+                                            reveal = at
+                                            preferredMatch = at
                                         }
                                     }
                                 },
@@ -870,11 +972,13 @@ fun EditorOverlay(
                             TextButton(
                                 onClick = {
                                     if (findQuery.isNotEmpty()) {
-                                        val newText = value.text.replace(findQuery, replaceQuery)
+                                        val newText = value.text.replace(findQuery, replaceQuery, ignoreCase = true)
                                         if (newText != value.text) {
-                                            value = value.copy(text = newText)
-                                            // 👇 同上
-                                            vm.updateText(newText)
+                                            val at = ((matches.firstOrNull() ?: 0) + replaceQuery.length).coerceAtMost(newText.length)
+                                            snippetStops = emptyList()
+                                            commit(TextFieldValue(newText, TextRange(at)))
+                                            reveal = at
+                                            preferredMatch = at
                                         }
                                     }
                                 },
@@ -897,11 +1001,7 @@ fun EditorOverlay(
                                 .clip(RoundedCornerShape(4.dp))
                                 .background(Color(0xFFF5F5F5))
                                 .clickable {
-                                    val start = value.selection.start
-                                    val end = value.selection.end
-                                    val newText = value.text.replaceRange(start, end, symbol)
-                                    value = value.copy(text = newText, selection = TextRange(start + symbol.length))
-                                    vm.updateText(newText) // 👈 保证撤销栈记录
+                                    replaceSelection(symbol)
                                 },
                             contentAlignment = Alignment.Center
                         ) {
@@ -927,15 +1027,17 @@ fun EditorOverlay(
 
     if (gotoOpen) {
         InputDialog(title = "跳转到行", label = "行号（1 - $totalLines）", initial = "", confirmText = "跳转", onDismiss = { gotoOpen = false }, onConfirm = { text ->
-            gotoOpen = false
-            val line = text.toIntOrNull()?.coerceIn(1, totalLines) ?: return@InputDialog
-            val offset = offsetOfLine(value.text, line)
-            value = value.copy(selection = TextRange(offset))
-            // 👇 修复跳转不灵：强制滚动到目标行
-            scope.launch {
-                val targetY = ((line - 1) * lineHpx).toInt()
-                vScroll.animateScrollTo(targetY.coerceAtLeast(0))
+            val line = text.trim().toIntOrNull()
+            if (line == null || line !in 1..totalLines) {
+                Toast.makeText(context, "请输入已加载范围内的行号：1–$totalLines", Toast.LENGTH_SHORT).show()
+                return@InputDialog
             }
+            gotoOpen = false
+            val offset = lineStarts[line - 1]
+            showFloatMenu = false
+            completion = null
+            value = TextFieldValue(value.text, TextRange(offset))
+            reveal = offset
         })
     }
 
@@ -975,7 +1077,25 @@ fun EditorOverlay(
     }
 }
 
-// ================== 底部辅助组件 ==================
+private data class EditorDelta(
+    val at: Int, val before: String, val after: String,
+    val oldSelection: TextRange, val newSelection: TextRange
+) {
+    val cost get() = before.length + after.length
+    companion object {
+        fun between(old: TextFieldValue, next: TextFieldValue): EditorDelta {
+            val a = old.text
+            val b = next.text
+            val n = minOf(a.length, b.length)
+            var i = 0
+            while (i < n && a[i] == b[i]) i++
+            var k = 0
+            while (k < n - i && a[a.lastIndex - k] == b[b.lastIndex - k]) k++
+            return EditorDelta(i, a.substring(i, a.length - k), b.substring(i, b.length - k), old.selection, next.selection)
+        }
+    }
+}
+
 
 @Composable
 private fun LineGutter(
