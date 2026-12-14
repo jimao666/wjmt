@@ -973,15 +973,20 @@ fun MainScreen(
                 onEditorPrefs = { size, wrap, lines, comp -> vm.setEditorPrefs(size, wrap, lines, comp) },
                 onClose = { closeViewer() }
             )
-            is Viewer.Web -> WebPreviewOverlay(
-                file = v.file,
-                onClose = { closeViewer() },
-                onEdit = {
-                    // 保留预览层：改完源码返回时直接回到预览，而不是先掉回文件列表
-                    editorOrigin = Offset.Zero
-                    editorTarget = v.file
-                }
-            )
+is Viewer.Web -> WebPreviewOverlay(
+    file = v.file,
+    onClose = { closeViewer() },
+    onEdit = {
+        // 👇 修复重叠：点编辑直接退栈销毁预览层
+        viewer = null
+        viewerStack = emptyList()
+        if (page == Page.ViewerPage) goBack()
+        
+        // 然后再打开编辑器
+        editorOrigin = Offset.Zero
+        editorTarget = v.file
+    }
+)
             is Viewer.Xml -> XmlScreen(
                 file = v.file,
                 onClose = { closeViewer() },
