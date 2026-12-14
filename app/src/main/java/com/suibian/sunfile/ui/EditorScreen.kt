@@ -1,4 +1,4 @@
-package com.suibian.sunfile.ui
+package com.wj.app.ui
 
 import android.content.ClipData
 import android.content.Intent
@@ -39,7 +39,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material.icons.outlined.Visibility
 import android.widget.Toast
-import com.suibian.sunfile.ui.components.SunAlertDialog as AlertDialog
+import com.wj.app.ui.components.SunAlertDialog as AlertDialog
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -78,15 +78,15 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.suibian.sunfile.data.AppPrefs
-import com.suibian.sunfile.data.FileRepo
-import com.suibian.sunfile.data.Revision
-import com.suibian.sunfile.ui.components.CircularReveal
-import com.suibian.sunfile.ui.components.DrawCheck
-import com.suibian.sunfile.ui.editor.*
-import com.suibian.sunfile.ui.theme.*
-import com.suibian.sunfile.util.Fmt
-import com.suibian.sunfile.vm.EditorViewModel
+import com.wj.app.data.AppPrefs
+import com.wj.app.data.FileRepo
+import com.wj.app.data.Revision
+import com.wj.app.ui.components.CircularReveal
+import com.wj.app.ui.components.DrawCheck
+import com.wj.app.ui.editor.*
+import com.wj.app.ui.theme.*
+import com.wj.app.util.Fmt
+import com.wj.app.vm.EditorViewModel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.io.File
@@ -860,7 +860,7 @@ fun EditorOverlay(
                     val r = reveal ?: return@LaunchedEffect
                     val l = layout ?: return@LaunchedEffect
                     if (lineHpx <= 0f) return@LaunchedEffect
-                    val rect = runCatching { l.getCursorRect(r.coerceIn(0, l.text.length)) }.getOrNull() ?: return@LaunchedEffect
+                    val rect = runCatching { l.getCursorRect(r.coerceIn(0, l.inputText.length)) }.getOrNull() ?: return@LaunchedEffect
                     reveal = null
                     withFrameNanos { }
                     val viewH = with(density) { maxHeight.toPx() } - topPadPx * 2
@@ -1067,7 +1067,7 @@ fun EditorOverlay(
             onDismissRequest = { previewOpen = false },
             properties = DialogProperties(usePlatformDefaultWidth = false)
         ) {
-            com.suibian.sunfile.ui.PreviewOverlay(
+            com.wj.app.ui.PreviewOverlay(
                 file = state.file ?: file, 
                 content = value.text, 
                 markdown = state.lang == Lang.MARKDOWN, 
@@ -1203,7 +1203,7 @@ private fun HistorySheet(
     onCompare: (Revision) -> Unit, onClear: () -> Unit, onDismiss: () -> Unit
 ) {
     var preview by remember { mutableStateOf<Pair<Revision, String>?>(null) }
-    com.suibian.sunfile.ui.components.SunDialog(onDismiss = onDismiss) {
+    com.wj.app.ui.components.SunDialog(onDismiss = onDismiss) {
         Column(Modifier.fillMaxWidth().padding(bottom = 12.dp)) {
             Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
