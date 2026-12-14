@@ -1,7 +1,11 @@
 package com.suibian.sunfile.ui
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.graphics.Paint
 import android.graphics.Typeface
+import android.webkit.WebView
+import android.webkit.WebViewClient
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
@@ -12,10 +16,10 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -25,6 +29,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -44,6 +49,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.nativeCanvas
@@ -54,9 +60,6 @@ import androidx.compose.foundation.relocation.BringIntoViewResponder
 import androidx.compose.foundation.relocation.bringIntoViewResponder
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalTextToolbar
-import androidx.compose.ui.platform.TextToolbar
-import androidx.compose.ui.platform.TextToolbarStatus
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextRange
@@ -71,6 +74,7 @@ import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.suibian.sunfile.data.AppPrefs
 import com.suibian.sunfile.data.FileRepo
@@ -97,10 +101,7 @@ private fun lineIndexOf(text: String, offset: Int): Int {
     var line = 1
     var i = 0
     val end = offset.coerceIn(0, text.length)
-    while (i < end) {
-        if (text[i] == '\n') line++
-        i++
-    }
+    while (i < end) { if (text[i] == '\n') line++; i++ }
     return line
 }
 
@@ -216,6 +217,9 @@ fun EditorOverlay(
     var lineAnchor by remember { mutableIntStateOf(-1) }
     var previewOpen by remember { mutableStateOf(false) }
     var encodingMenu by remember { mutableStateOf(false) }
+
+    var showCustomMenu by remember { mutableStateOf(false) }
+    var customMenuOffset by remember { mutableStateOf(Offset.Zero) }
     
     var burstKey by remember { mutableIntStateOf(0) }
     var completion by remember { mutableStateOf<CompletionResult?>(null) }
@@ -224,620 +228,671 @@ fun EditorOverlay(
     var snippetIndex by remember { mutableIntStateOf(0) }
     var zoomAnchor by remember { mutableStateOf<Pair<Float, Float>?>(null) }
 
-    var showCustomMenu by remember { mutableStateOf(false) }
-    var customMenuOffset by remember { mutableStateOf(Offset.Zero) }
-    val customTextToolbar = remember {
-        object : TextToolbar {
-            override val status = TextToolbarStatus.Hidden
-            override fun showMenu(rect: androidx.compose.ui.geometry.Rect, onCopyRequested: (() -> Unit)?, onPasteRequested: (() -> Unit)?, onCutRequested: (() -> Unit)?, onSelectAllRequested: (() -> Unit)?) {}
-            override fun hide() {}
+    val clipboard = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as ClipboardManager
+
+    fun selectLines(line: Int) {
+        val t = value.text
+        val anchorLine = lineAnchor
+        if (anchorLine > 0 && anchorLine != line) {
+            val a = minOf(anchorLine, line)
+            val b = maxOf(anchorLine, line)
+            value = value.copy(selection = TextRange(offsetOfLine(t, a), lineEndOffset(t, b)))
+            lineAnchor = -1
+        } else {
+            lineAnchor = line
+            value = value.copy(selection = TextRange(offsetOfLine(t, line), lineEndOffset(t, line)))
         }
     }
 
-    CompositionLocalProvider(LocalTextToolbar provides customTextToolbar) {
-        fun selectLines(line: Int) {
-            val t = value.text
-            val anchorLine = lineAnchor
-            if (anchorLine > 0 && anchorLine != line) {
-                val a = minOf(anchorLine, line)
-                val b = maxOf(anchorLine, line)
-                value = value.copy(selection = TextRange(offsetOfLine(t, a), lineEndOffset(t, b)))
-                lineAnchor = -1
-            } else {
-                lineAnchor = line
-                value = value.copy(selection = TextRange(offsetOfLine(t, line), lineEndOffset(t, line)))
+    LaunchedEffect(file) {
+        visible = true
+        vm.open(file)
+    }
+
+    LaunchedEffect(state.syncToken) {
+        if (state.loading || state.file == null || state.syncToken <= 0) return@LaunchedEffect
+        if (state.text == value.text) return@LaunchedEffect
+        val target = if (state.syncToken == 1 && initialLine > 1) {
+            offsetOfLine(state.text, initialLine)
+        } else {
+            value.selection.start.coerceIn(0, state.text.length)
+        }
+        value = TextFieldValue(state.text, TextRange(target))
+        totalLines = state.lineCount
+    }
+
+    LaunchedEffect(value.text) {
+        delay(180)
+        val snapshot = value.text
+        val lines = withContext(Dispatchers.Default) {
+            var n = 1
+            for (c in snapshot) if (c == '\n') n++
+            n
+        }
+        totalLines = lines
+        val caret = value.selection.start.coerceIn(0, snapshot.length)
+        var l = 1
+        var lineStart = 0
+        for (i in 0 until caret) {
+            if (snapshot[i] == '\n') { l++; lineStart = i + 1 }
+        }
+        caretLine = l
+        caretColumn = caret - lineStart + 1
+    }
+
+    LaunchedEffect(value.text) {
+        if (state.loading) return@LaunchedEffect
+        delay(200)
+        vm.updateText(value.text)
+    }
+
+    val matches = remember(value.text, findQuery) {
+        if (findQuery.isEmpty()) emptyList() else buildList {
+            var i = value.text.indexOf(findQuery, 0, ignoreCase = true)
+            while (i >= 0 && size < 500) {
+                add(i)
+                i = value.text.indexOf(findQuery, i + 1, ignoreCase = true)
             }
         }
+    }
 
-        LaunchedEffect(file) {
-            visible = true
-            vm.open(file)
+    fun jumpTo(index: Int) {
+        if (matches.isEmpty()) return
+        val safe = ((index % matches.size) + matches.size) % matches.size
+        findIndex = safe
+        val start = matches[safe]
+        value = value.copy(selection = TextRange(start, (start + findQuery.length).coerceAtMost(value.text.length)))
+    }
+
+    fun refreshSuggestions(tv: TextFieldValue, manual: Boolean = false) {
+        if (!prefs.editorCompletion || !tv.selection.collapsed) {
+            completion = null
+            return
         }
-
-        LaunchedEffect(state.syncToken) {
-            if (state.loading || state.file == null || state.syncToken <= 0) return@LaunchedEffect
-            if (state.text == value.text) return@LaunchedEffect
-            val target = if (state.syncToken == 1 && initialLine > 1) {
-                offsetOfLine(state.text, initialLine)
-            } else {
-                value.selection.start.coerceIn(0, state.text.length)
-            }
-            value = TextFieldValue(state.text, TextRange(target))
-            totalLines = state.lineCount
+        fun once() = runCatching {
+            CompletionEngine.suggest(
+                state.lang, tv.text, tv.selection.start, 12,
+                baseDir = (state.file ?: file).parentFile,
+                manual = manual
+            )
         }
-
-        LaunchedEffect(value.text) {
-            delay(180)
-            val snapshot = value.text
-            val lines = withContext(Dispatchers.Default) {
-                var n = 1
-                for (c in snapshot) if (c == '\n') n++
-                n
-            }
-            totalLines = lines
-            val caret = value.selection.start.coerceIn(0, snapshot.length)
-            var l = 1
-            var lineStart = 0
-            for (i in 0 until caret) {
-                if (snapshot[i] == '\n') { l++; lineStart = i + 1 }
-            }
-            caretLine = l
-            caretColumn = caret - lineStart + 1
+        val next = once().getOrNull() ?: run {
+            CompletionEngine.resetCache()
+            once().getOrNull()
         }
-
-        LaunchedEffect(value.text) {
-            if (state.loading) return@LaunchedEffect
-            delay(200)
-            vm.updateText(value.text)
+        if (next?.typed != completion?.typed || next?.replaceEnd != completion?.replaceEnd) {
+            completionIndex = 0
         }
+        completion = next
+    }
 
-        val matches = remember(value.text, findQuery) {
-            if (findQuery.isEmpty()) emptyList() else buildList {
-                var i = value.text.indexOf(findQuery, 0, ignoreCase = true)
-                while (i >= 0 && size < 500) {
-                    add(i)
-                    i = value.text.indexOf(findQuery, i + 1, ignoreCase = true)
-                }
-            }
-        }
-
-        fun jumpTo(index: Int) {
-            if (matches.isEmpty()) return
-            val safe = ((index % matches.size) + matches.size) % matches.size
-            findIndex = safe
-            val start = matches[safe]
-            value = value.copy(selection = TextRange(start, (start + findQuery.length).coerceAtMost(value.text.length)))
-        }
-
-        fun refreshSuggestions(tv: TextFieldValue, manual: Boolean = false) {
-            if (!prefs.editorCompletion || !tv.selection.collapsed) {
-                completion = null
-                return
-            }
-            fun once() = runCatching {
-                CompletionEngine.suggest(
-                    state.lang, tv.text, tv.selection.start, 12,
-                    baseDir = (state.file ?: file).parentFile,
-                    manual = manual
-                )
-            }
-            val next = once().getOrNull() ?: run {
-                CompletionEngine.resetCache()
-                once().getOrNull()
-            }
-            if (next?.typed != completion?.typed || next?.replaceEnd != completion?.replaceEnd) {
-                completionIndex = 0
-            }
-            completion = next
-        }
-
-        fun applyCompletionImpl(item: CompletionItem) {
-            val c = completion ?: return
-            val start = c.replaceStart.coerceIn(0, value.text.length)
-            val end = c.replaceEnd.coerceIn(start, value.text.length)
-            val body = item.snippetBody
-            if (body != null) {
-                val exp = CompletionEngine.expandSnippet(body)
-                val newText = value.text.substring(0, start) + exp.text + value.text.substring(end)
-                val stops = exp.stops.map { (start + it.first)..(start + it.last) }
-                snippetStops = stops
-                snippetIndex = 0
-                val sel = stops.firstOrNull()?.let { r -> selectionOf(r, newText.length) }
-                    ?: TextRange((start + exp.firstCursor).coerceIn(0, newText.length))
-                value = TextFieldValue(newText, sel)
-                completion = null
-                vm.updateText(newText)
-                return
-            }
-            val newText = value.text.substring(0, start) + item.insert + value.text.substring(end)
-            val caret = (start + item.insert.length - item.caretBack).coerceIn(0, newText.length)
-            value = TextFieldValue(newText, TextRange(caret))
+    fun applyCompletionImpl(item: CompletionItem) {
+        val c = completion ?: return
+        val start = c.replaceStart.coerceIn(0, value.text.length)
+        val end = c.replaceEnd.coerceIn(start, value.text.length)
+        val body = item.snippetBody
+        if (body != null) {
+            val exp = CompletionEngine.expandSnippet(body)
+            val newText = value.text.substring(0, start) + exp.text + value.text.substring(end)
+            val stops = exp.stops.map { (start + it.first)..(start + it.last) }
+            snippetStops = stops
+            snippetIndex = 0
+            val sel = stops.firstOrNull()?.let { r -> selectionOf(r, newText.length) }
+                ?: TextRange((start + exp.firstCursor).coerceIn(0, newText.length))
+            value = TextFieldValue(newText, sel)
             completion = null
             vm.updateText(newText)
+            return
         }
+        val newText = value.text.substring(0, start) + item.insert + value.text.substring(end)
+        val caret = (start + item.insert.length - item.caretBack).coerceIn(0, newText.length)
+        value = TextFieldValue(newText, TextRange(caret))
+        completion = null
+        vm.updateText(newText)
+    }
 
-        val heavy = value.text.length > 60_000 || state.totalBytes > 2L * 1024 * 1024
+    val heavy = value.text.length > 60_000 || state.totalBytes > 2L * 1024 * 1024
 
-        LaunchedEffect(value.text, value.selection, prefs.editorCompletion, heavy) {
-            if (!prefs.editorCompletion || heavy || !value.selection.collapsed) return@LaunchedEffect
-            val caret = value.selection.start
-            if (caret <= 0) return@LaunchedEffect
-            val prev = value.text.getOrNull(caret - 1) ?: return@LaunchedEffect
-            if (!(prev.isLetterOrDigit() || prev == '_' || prev == '.' || prev == '@')) return@LaunchedEffect
-            delay(140)
-            if (completion == null) refreshSuggestions(value)
+    LaunchedEffect(value.text, value.selection, prefs.editorCompletion, heavy) {
+        if (!prefs.editorCompletion || heavy || !value.selection.collapsed) return@LaunchedEffect
+        val caret = value.selection.start
+        if (caret <= 0) return@LaunchedEffect
+        val prev = value.text.getOrNull(caret - 1) ?: return@LaunchedEffect
+        if (!(prev.isLetterOrDigit() || prev == '_' || prev == '.' || prev == '@')) return@LaunchedEffect
+        delay(140)
+        if (completion == null) refreshSuggestions(value)
+    }
+
+    fun applyCompletion(item: CompletionItem) {
+        runCatching { applyCompletionImpl(item) }
+    }
+
+    fun jumpSnippet(): Boolean {
+        if (snippetStops.isEmpty()) return false
+        if (snippetIndex >= snippetStops.size) {
+            snippetStops = emptyList()
+            snippetIndex = 0
+            return false
         }
+        val r = snippetStops[snippetIndex]
+        snippetIndex++
+        value = value.copy(selection = selectionOf(r, value.text.length))
+        return true
+    }
 
-        fun applyCompletion(item: CompletionItem) {
-            runCatching { applyCompletionImpl(item) }
-        }
-
-        fun jumpSnippet(): Boolean {
-            if (snippetStops.isEmpty()) return false
-            if (snippetIndex >= snippetStops.size) {
-                snippetStops = emptyList()
-                snippetIndex = 0
-                return false
-            }
-            val r = snippetStops[snippetIndex]
-            snippetIndex++
-            value = value.copy(selection = selectionOf(r, value.text.length))
-            return true
-        }
-
-        fun onKeyEvent(e: KeyEvent): Boolean {
-            val c = completion
-            if (c == null) {
-                return when {
-                    e.key == Key.Tab && snippetStops.isNotEmpty() -> jumpSnippet()
-                    e.key == Key.Escape && snippetStops.isNotEmpty() -> {
-                        snippetStops = emptyList()
-                        snippetIndex = 0
-                        true
-                    }
-                    else -> false
-                }
-            }
-            return when (e.key) {
-                Key.Tab, Key.Enter -> {
-                    if (c.items.isNotEmpty()) {
-                        applyCompletion(c.items[completionIndex.coerceIn(0, c.items.lastIndex)])
-                        true
-                    } else false
-                }
-                Key.DirectionDown -> {
-                    if (c.items.isEmpty()) false else {
-                        completionIndex = (completionIndex + 1) % c.items.size
-                        true
-                    }
-                }
-                Key.DirectionUp -> {
-                    if (c.items.isEmpty()) false else {
-                        completionIndex = (completionIndex - 1 + c.items.size) % c.items.size
-                        true
-                    }
-                }
-                Key.Escape -> {
-                    completion = null
+    fun onKeyEvent(e: KeyEvent): Boolean {
+        val c = completion
+        if (c == null) {
+            return when {
+                e.key == Key.Tab && snippetStops.isNotEmpty() -> jumpSnippet()
+                e.key == Key.Escape && snippetStops.isNotEmpty() -> {
+                    snippetStops = emptyList()
+                    snippetIndex = 0
                     true
                 }
                 else -> false
             }
         }
-
-        fun close() {
-            if (value.text != state.baseline) {
-                exitConfirm = true
-            } else {
-                scope.launch {
-                    visible = false
-                    delay(200)
-                    vm.reset()
-                    onClose()
+        return when (e.key) {
+            Key.Tab, Key.Enter -> {
+                if (c.items.isNotEmpty()) {
+                    applyCompletion(c.items[completionIndex.coerceIn(0, c.items.lastIndex)])
+                    true
+                } else false
+            }
+            Key.DirectionDown -> {
+                if (c.items.isEmpty()) false else {
+                    completionIndex = (completionIndex + 1) % c.items.size
+                    true
                 }
             }
+            Key.DirectionUp -> {
+                if (c.items.isEmpty()) false else {
+                    completionIndex = (completionIndex - 1 + c.items.size) % c.items.size
+                    true
+                }
+            }
+            Key.Escape -> {
+                completion = null
+                true
+            }
+            else -> false
         }
+    }
 
-        BackHandler {
-            when {
-                showFind -> showFind = false
-                completion != null -> completion = null
-                menuOpen -> menuOpen = false
-                else -> close()
+    fun close() {
+        if (value.text != state.baseline) {
+            exitConfirm = true
+        } else {
+            scope.launch {
+                visible = false
+                delay(200)
+                vm.reset()
+                onClose()
             }
         }
+    }
 
-        val lineHeight = (fontSize * 1.55f).sp
-        val density = LocalDensity.current
-        val lineHpx = with(density) { lineHeight.toPx() }
-        val topPadPx = with(density) { 8.dp.toPx() }
-        val vScroll = rememberScrollState()
-        val hScroll = rememberScrollState()
-        
-        // 代码区变白
-        val textColor = Color.Black
-        val codeBgColor = Color.White
-        val gutterBgColor = Color(0xFFF5F5F5)
-
-        val textStyle = remember(fontSize, textColor) {
-            TextStyle(
-                color = textColor,
-                fontSize = fontSize.sp,
-                lineHeight = lineHeight,
-                fontFamily = FontFamily.Monospace
-            )
+    BackHandler {
+        when {
+            showFind -> showFind = false
+            completion != null -> completion = null
+            menuOpen -> menuOpen = false
+            else -> close()
         }
-        val plugin = remember(state.plugin) { SyntaxPlugins.byId(state.plugin) }
-        val highlight = remember(state.lang, state.plugin, codeColors) {
-            if (plugin != null) Syntax.pluginTransformation(plugin, codeColors)
-            else Syntax.CodeHighlightTransformation(state.lang, codeColors)
-        }
-        
-        CircularReveal(origin = origin, visible = visible, modifier = Modifier.fillMaxSize()) {
-            Column(
-                Modifier.fillMaxSize().pageBackground().navigationBarsPadding().imePadding()
-            ) {
-                // ---------------- 顶栏 & 状态栏 ----------------
-                Column(Modifier.fillMaxWidth().topBarBackground().statusBarsPadding()) {
-                    Row(
-                        Modifier.fillMaxWidth().height(Mt.BarHeight).padding(horizontal = 2.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        IconButton(onClick = { close() }, modifier = Modifier.size(46.dp)) {
-                            Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回", tint = SunColors.TextPrimary, modifier = Modifier.size(21.dp))
-                        }
-                        Column(Modifier.weight(1f)) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text(
-                                    state.file?.name ?: file.name,
-                                    color = SunColors.TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis
-                                )
-                                if (value.text != state.baseline) {
-                                    Spacer(Modifier.width(5.dp))
-                                    Box(Modifier.size(5.dp).clip(CircleShape).background(SunColors.Warning))
-                                }
-                            }
-                            Text(
-                                (state.file ?: file).parent ?: "", color = SunColors.TextTertiary, fontSize = 9.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                        if (state.lang == Lang.HTML || state.lang == Lang.MARKDOWN) {
-                            EditorIcon(Icons.Outlined.Visibility, "预览") { previewOpen = true }
-                        }
-                        EditorIcon(Icons.Default.Undo, "撤销", enabled = state.canUndo) { vm.undo() }
-                        EditorIcon(Icons.Default.Redo, "重做", enabled = state.canRedo) { vm.redo() }
-                        SaveButton(
-                            saving = state.saving, enabled = true, burstKey = burstKey,
-                            onSave = { vm.save(value.text) { ok -> if (ok) burstKey++ } }
-                        )
-                        Box {
-                            IconButton(onClick = { menuOpen = true }, modifier = Modifier.size(38.dp)) {
-                                Icon(Icons.Default.MoreVert, "更多", tint = SunColors.TextSecondary, modifier = Modifier.size(19.dp))
-                            }
-                            DropdownMenu(
-                                expanded = menuOpen,
-                                onDismissRequest = { menuOpen = false },
-                                modifier = Modifier.background(SunColors.Surface4, SunShapes.Medium)
-                            ) {
-                                EditorMenu("查找/替换", Icons.Default.FindReplace) { menuOpen = false; showFind = true }
-                                EditorMenu("跳转到行", Icons.Default.FormatLineSpacing) { menuOpen = false; gotoOpen = true }
-                                EditorMenu(if (wrap) "关闭自动换行" else "开启自动换行", Icons.Default.WrapText) { menuOpen = false; wrap = !wrap; onEditorPrefs(null, wrap, null, null) }
-                                EditorMenu(if (lineNumbers) "隐藏行号" else "显示行号", Icons.Default.FormatLineSpacing) { menuOpen = false; lineNumbers = !lineNumbers; onEditorPrefs(null, null, lineNumbers, null) }
-                                EditorMenu("字号 +", Icons.Default.FormatLineSpacing) { menuOpen = false; fontSize = (fontSize + 1).coerceAtMost(28); onEditorPrefs(fontSize, null, null, null) }
-                                EditorMenu("字号 −", Icons.Default.FormatLineSpacing) { menuOpen = false; fontSize = (fontSize - 1).coerceAtLeast(6); onEditorPrefs(fontSize, null, null, null) }
-                                EditorMenu("历史版本", Icons.Default.History) { menuOpen = false; showHistory = true }
-                                EditorMenu("另存为…", Icons.Default.Save) { menuOpen = false; saveAsOpen = true }
-                                EditorMenu("重新载入", Icons.Default.History) { menuOpen = false; vm.reload() }
-                                EditorMenu("换行符：${state.newline}", Icons.Default.FormatLineSpacing) { menuOpen = false; vm.setNewline(if (state.newline == "LF") "CRLF" else "LF") }
-                                EditorMenu("切换注释", Icons.Default.Code) {
-                                    menuOpen = false
-                                    val sel = value.selection
-                                    val result = toggleComment(value.text, lineIndexOf(value.text, sel.min), lineIndexOf(value.text, sel.max), commentPrefix(state.lang))
-                                    if (result != null) { value = TextFieldValue(result.first, TextRange(result.second.first, result.second.last)); vm.updateText(result.first) }
-                                }
-                                EditorMenu("选中当前行", Icons.Default.FormatLineSpacing) { menuOpen = false; selectLines(caretLine) }
-                                EditorMenu("十六进制编辑器", Icons.Default.FormatLineSpacing) { menuOpen = false; onOpenHex(state.file ?: file) }
-                                EditorMenu("格式化文档", Icons.Default.Code) {
-                                    menuOpen = false
-                                    val formatted = when (state.lang) {
-                                        Lang.JSON -> Syntax.formatJson(value.text)
-                                        Lang.XML, Lang.HTML -> Syntax.formatXml(value.text)
-                                        else -> null
-                                    }
-                                    if (formatted != null) { value = TextFieldValue(formatted, TextRange(0)); vm.updateText(formatted); Toast.makeText(context, "已格式化", Toast.LENGTH_SHORT).show() }
-                                    else Toast.makeText(context, "不支持格式化", Toast.LENGTH_SHORT).show()
-                                }
-                                EditorMenu("语法插件…", Icons.Default.Code) { menuOpen = false; pluginInfo = true }
-                            }
-                        }
-                    }
-                    
-                    // 状态栏搬到顶栏下方
-                    Row(
-                        Modifier.fillMaxWidth().height(24.dp).background(SunColors.Surface1).padding(horizontal = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Text("$caretLine:$caretColumn   $totalLines 行   ${value.text.length} 字符", color = SunColors.TextTertiary, style = NumberStyle)
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            if (value.text != state.baseline) {
-                                Text("未保存", color = SunColors.Warning, fontSize = 9.sp)
-                                Spacer(Modifier.width(8.dp))
-                            }
-                            Box {
-                                Text(
-                                    state.encoding, color = SunColors.TextTertiary, fontSize = 9.sp,
-                                    modifier = Modifier.clip(SunShapes.Small).clickable { encodingMenu = true }.padding(horizontal = 5.dp, vertical = 2.dp)
-                                )
-                                DropdownMenu(expanded = encodingMenu, onDismissRequest = { encodingMenu = false }, modifier = Modifier.background(SunColors.Surface4, SunShapes.Medium)) {
-                                    FileRepo.ENCODINGS.forEach { name ->
-                                        DropdownMenuItem(text = { Text(name, color = if (name == state.encoding) SunColors.Accent else SunColors.TextPrimary, fontSize = 12.sp) }, onClick = { encodingMenu = false; vm.setEncoding(name) })
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
+    }
 
-                // ---------------- 编辑区 ----------------
-                BoxWithConstraints(
-                    Modifier.weight(1f).fillMaxWidth().clipToBounds().background(codeBgColor)
-                        .bringIntoViewResponder(KeepViewportResponder)
-                        .pointerInput(lineHpx) {
-                            awaitEachGesture {
-                                awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-                                var acc = 1f
-                                var anchorY = -1f
-                                var anchorLine = 0f
-                                while (true) {
-                                    val event = awaitPointerEvent(PointerEventPass.Initial)
-                                    if (event.changes.size >= 2) {
-                                        if (anchorY < 0f) {
-                                            val cy = event.changes.map { it.position.y }.average().toFloat()
-                                            anchorY = cy
-                                            anchorLine = (vScroll.value + cy - topPadPx) / lineHpx
-                                        }
-                                        val z = event.calculateZoom()
-                                        if (z != 1f && z > 0f) {
-                                            acc = (acc * z).coerceIn(0.18f, 4.5f)
-                                            zoomPreview = acc
-                                            event.changes.forEach { it.consume() }
-                                        }
-                                    }
-                                    if (event.changes.none { it.pressed }) break
-                                }
-                                val next = (liveFontSize * acc).roundToInt().coerceIn(6, 30)
-                                zoomPreview = 1f
-                                if (next != liveFontSize) {
-                                    if (anchorY >= 0f) zoomAnchor = anchorLine to anchorY
-                                    fontSize = next
-                                    onEditorPrefs(next, null, null, null)
-                                }
-                            }
-                        }
+    val lineHeight = (fontSize * 1.55f).sp
+    val density = LocalDensity.current
+    val lineHpx = with(density) { lineHeight.toPx() }
+    val topPadPx = with(density) { 8.dp.toPx() }
+    val vScroll = rememberScrollState()
+    val hScroll = rememberScrollState()
+    
+    val textColor = Color.Black
+    val codeBgColor = Color.White
+    val gutterBgColor = Color(0xFFF5F5F5)
+
+    val textStyle = remember(fontSize, textColor) {
+        TextStyle(
+            color = textColor,
+            fontSize = fontSize.sp,
+            lineHeight = lineHeight,
+            fontFamily = FontFamily.Monospace
+        )
+    }
+    val plugin = remember(state.plugin) { SyntaxPlugins.byId(state.plugin) }
+    val highlight = remember(state.lang, state.plugin, codeColors) {
+        if (plugin != null) Syntax.pluginTransformation(plugin, codeColors)
+        else Syntax.CodeHighlightTransformation(state.lang, codeColors)
+    }
+    CircularReveal(origin = origin, visible = visible, modifier = Modifier.fillMaxSize()) {
+        Column(
+            Modifier.fillMaxSize().pageBackground().navigationBarsPadding().imePadding()
+        ) {
+            // ---------------- 顶栏 & 状态栏 ----------------
+            Column(Modifier.fillMaxWidth().topBarBackground().statusBarsPadding()) {
+                Row(
+                    Modifier.fillMaxWidth().height(Mt.BarHeight).padding(horizontal = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    val topPad = 8.dp
-                    val minFieldHeight = (maxHeight - topPad * 2).coerceAtLeast(40.dp)
-
-                    when {
-                        state.loading -> CircularProgressIndicator(modifier = Modifier.align(Alignment.Center).size(22.dp), color = SunColors.Accent, strokeWidth = 2.dp)
-                        state.error != null -> Column(Modifier.align(Alignment.Center).padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                            Text("无法打开文件", color = SunColors.TextSecondary, fontSize = 13.sp)
-                            Spacer(Modifier.height(6.dp))
-                            Text(state.error ?: "", color = SunColors.TextTertiary, fontSize = 10.5.sp)
-                        }
-                        else -> Row(Modifier.fillMaxSize().graphicsLayer { scaleX = zoomPreview; scaleY = zoomPreview }) {
-                            
-                            if (lineNumbers && !wrap) {
-                                val topPadPx = with(density) { topPad.toPx() }
-                                val measurer = rememberTextMeasurer()
-                                val baselinePx = remember(textStyle, measurer) {
-                                    runCatching { measurer.measure(AnnotatedString("0"), textStyle).firstBaseline }.getOrDefault(lineHpx * 0.78f)
-                                }
-                                LineGutter(
-                                    scrollState = vScroll, lineHeightPx = lineHpx, topPaddingPx = topPadPx, baselinePx = baselinePx,
-                                    totalLines = totalLines, activeLine = caretLine - 1,
-                                    onLongPressLine = { line -> if (line in 1..totalLines) selectLines(line) },
-                                    modifier = Modifier.width(42.dp).fillMaxHeight().background(gutterBgColor).pointerInput(totalLines, lineHpx) {
-                                        detectTapGestures(onLongPress = { pos ->
-                                            if (lineHpx > 0f) {
-                                                val line = ((pos.y + vScroll.value - topPadPx) / lineHpx).toInt() + 1
-                                                if (line >= 1) selectLines(line)
-                                            }
-                                        })
-                                    }
-                                )
-                            }
-                            
-                            BasicTextField(
-                                value = value,
-                                onValueChange = { nv ->
-                                    val oldText = value.text
-                                    val smart = if (heavy) nv else Syntax.smartEdit(nv, value)
-                                    if (snippetStops.isNotEmpty() && smart.text != oldText) {
-                                        snippetStops = shiftStops(oldText, smart.text, snippetStops)
-                                    }
-                                    value = smart
-                                    if (!heavy) refreshSuggestions(smart) else completion = null
-                                },
-                                textStyle = textStyle,
-                                cursorBrush = SolidColor(SunColors.Accent),
-                                visualTransformation = if (heavy) androidx.compose.ui.text.input.VisualTransformation.None else highlight,
-                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text, imeAction = ImeAction.Default),
-                                modifier = Modifier.weight(1f).fillMaxSize().heightIn(min = minFieldHeight)
-                                    .verticalScroll(vScroll)
-                                    .then(if (wrap) Modifier else Modifier.horizontalScroll(hScroll))
-                                    .onFocusChanged { if (!it.isFocused) completion = null }
-                                    .onPreviewKeyEvent { onKeyEvent(it) }
-                                    .padding(horizontal = 10.dp, vertical = topPad)
-                                    .pointerInput(Unit) {
-                                        detectTapGestures(onLongPress = { offset ->
-                                            showCustomMenu = true
-                                            customMenuOffset = offset
-                                        })
-                                    }
+                    IconButton(onClick = { close() }, modifier = Modifier.size(46.dp)) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回", tint = SunColors.TextPrimary, modifier = Modifier.size(21.dp))
+                    }
+                    Column(Modifier.weight(1f)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                state.file?.name ?: file.name,
+                                color = SunColors.TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis
                             )
-                        }
-                    }
-
-                    if (completion == null && prefs.editorCompletion && !heavy && value.selection.collapsed) {
-                        Box(
-                            Modifier.align(Alignment.BottomEnd).padding(end = 8.dp, bottom = 6.dp).size(28.dp).clip(CircleShape).background(SunColors.AccentSoft).clickable { refreshSuggestions(value, manual = true) },
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text("⌁", color = SunColors.Accent, fontSize = 14.sp, fontFamily = FontFamily.Monospace)
-                        }
-                    }
-
-                    val comp = completion
-                    androidx.compose.animation.AnimatedVisibility(
-                        visible = comp != null, modifier = Modifier.align(Alignment.BottomCenter).padding(horizontal = 6.dp, vertical = 4.dp),
-                        enter = fadeIn(tween(Motion.Fast)) + androidx.compose.animation.scaleIn(tween(Motion.Base, easing = Motion.EaseOut), initialScale = 0.97f), exit = fadeOut(tween(Motion.Fast))
-                    ) {
-                        if (comp != null) {
-                            Column(Modifier.fillMaxWidth().clip(SunShapes.Medium).background(SunColors.Surface4)) {
-                                comp.items.forEachIndexed { i, item ->
-                                    CompletionRow(item = item, active = i == completionIndex, onClick = { applyCompletion(item) })
-                                }
-                                CompletionDoc(comp.items.getOrNull(completionIndex.coerceIn(0, comp.items.lastIndex)))
+                            if (value.text != state.baseline) {
+                                Spacer(Modifier.width(5.dp))
+                                Box(Modifier.size(5.dp).clip(CircleShape).background(SunColors.Warning))
                             }
                         }
+                        Text(
+                            (state.file ?: file).parent ?: "", color = SunColors.TextTertiary, fontSize = 9.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis
+                        )
                     }
-
-                    LaunchedEffect(zoomAnchor, fontSize) {
-                        val a = zoomAnchor ?: return@LaunchedEffect
-                        withFrameNanos { }
-                        val newLineH = with(density) { (fontSize * 1.55f).sp.toPx() }
-                        val target = (a.first * newLineH - a.second + topPadPx).toInt()
-                        vScroll.scrollTo(target.coerceAtLeast(0))
-                        zoomAnchor = null
-                    }
-
-                    LaunchedEffect(caretLine, caretColumn) {
-                        val viewH = with(density) { maxHeight.toPx() } - with(density) { topPad.toPx() } * 2
-                        if (viewH <= 0f || lineHpx <= 0f) return@LaunchedEffect
-                        val caretY = with(density) { topPad.toPx() } + (caretLine - 1).coerceAtLeast(0) * lineHpx
-                        val top = vScroll.value
-                        when {
-                            caretY < top -> vScroll.scrollTo(caretY.toInt().coerceAtLeast(0))
-                            caretY + lineHpx > top + viewH -> vScroll.scrollTo((caretY + lineHpx - viewH).toInt().coerceAtLeast(0))
-                        }
-                    }
-
-                    LaunchedEffect(state.hasMore, state.loadingMore) {
-                        if (!state.hasMore) return@LaunchedEffect
-                        snapshotFlow { vScroll.value to vScroll.maxValue }.collect { (v, max) ->
-                            val live = vm.state.value
-                            if (max > 0 && v >= max - lineHpx * 6 && live.hasMore && live.loadedBytes < AUTO_GROW_LIMIT && !live.loadingMore) {
-                                vm.loadMore { chunk -> value = value.copy(text = value.text + chunk, selection = value.selection) }
-                            }
-                        }
+                    if (state.lang == Lang.HTML || state.lang == Lang.MARKDOWN) {
+                        EditorIcon(Icons.Outlined.Visibility, "预览") { previewOpen = true }
                     }
                     
-                    if (showCustomMenu) {
+                    EditorIcon(Icons.Default.Undo, "撤销", enabled = state.canUndo) { vm.undo() }
+                    EditorIcon(Icons.Default.Redo, "重做", enabled = state.canRedo) { vm.redo() }
+                    SaveButton(
+                        saving = state.saving, enabled = true, burstKey = burstKey,
+                        onSave = { vm.save(value.text) { ok -> if (ok) burstKey++ } }
+                    )
+                    Box {
+                        IconButton(onClick = { menuOpen = true }, modifier = Modifier.size(38.dp)) {
+                            Icon(Icons.Default.MoreVert, "更多", tint = SunColors.TextSecondary, modifier = Modifier.size(19.dp))
+                        }
                         DropdownMenu(
-                            expanded = showCustomMenu,
-                            onDismissRequest = { showCustomMenu = false },
-offset = androidx.compose.ui.unit.DpOffset(
-    (customMenuOffset.x / androidx.compose.ui.platform.LocalDensity.current.density).dp,
-    (customMenuOffset.y / androidx.compose.ui.platform.LocalDensity.current.density).dp
-),
+                            expanded = menuOpen,
+                            onDismissRequest = { menuOpen = false },
                             modifier = Modifier.background(SunColors.Surface4, SunShapes.Medium)
                         ) {
-                            val selection = value.selection
-                            val hasSelection = selection.length > 0
-                            if (hasSelection) {
-                                EditorMenu("复制", Icons.Default.ContentCopy) { showCustomMenu = false }
-                                EditorMenu("剪切", Icons.Default.ContentCut) { showCustomMenu = false }
+                            EditorMenu("查找/替换", Icons.Default.FindReplace) { menuOpen = false; showFind = true }
+                            EditorMenu("跳转到行", Icons.Default.FormatLineSpacing) { menuOpen = false; gotoOpen = true }
+                            EditorMenu(if (wrap) "关闭自动换行" else "开启自动换行", Icons.Default.WrapText) { menuOpen = false; wrap = !wrap; onEditorPrefs(null, wrap, null, null) }
+                            EditorMenu(if (lineNumbers) "隐藏行号" else "显示行号", Icons.Default.FormatLineSpacing) { menuOpen = false; lineNumbers = !lineNumbers; onEditorPrefs(null, null, lineNumbers, null) }
+                            EditorMenu("字号 +", Icons.Default.FormatLineSpacing) { menuOpen = false; fontSize = (fontSize + 1).coerceAtMost(28); onEditorPrefs(fontSize, null, null, null) }
+                            EditorMenu("字号 −", Icons.Default.FormatLineSpacing) { menuOpen = false; fontSize = (fontSize - 1).coerceAtLeast(6); onEditorPrefs(fontSize, null, null, null) }
+                            EditorMenu("历史版本", Icons.Default.History) { menuOpen = false; showHistory = true }
+                            EditorMenu("另存为…", Icons.Default.Save) { menuOpen = false; saveAsOpen = true }
+                            EditorMenu("重新载入", Icons.Default.History) { menuOpen = false; vm.reload() }
+                            EditorMenu("换行符：${state.newline}", Icons.Default.FormatLineSpacing) { menuOpen = false; vm.setNewline(if (state.newline == "LF") "CRLF" else "LF") }
+                            EditorMenu("切换注释", Icons.Default.Code) {
+                                menuOpen = false
+                                val sel = value.selection
+                                val result = toggleComment(value.text, lineIndexOf(value.text, sel.min), lineIndexOf(value.text, sel.max), commentPrefix(state.lang))
+                                if (result != null) { value = TextFieldValue(result.first, TextRange(result.second.first, result.second.last)); vm.updateText(result.first) }
                             }
-                            EditorMenu("粘贴", Icons.Default.ContentPaste) { showCustomMenu = false }
-                            EditorMenu("全选", Icons.Default.SelectAll) {
-                                showCustomMenu = false
-                                value = value.copy(selection = TextRange(0, value.text.length))
-                            }
-                            EditorMenu("代码插件动作...", Icons.Default.Build) {
-                                showCustomMenu = false
-                                Toast.makeText(context, "插件执行中", Toast.LENGTH_SHORT).show()
-                            }
-                        }
-                    }
-                }
-
-                // ---------------- 继续载入 ----------------
-                if (state.hasMore && !state.loading && (state.loadingMore || state.loadedBytes >= AUTO_GROW_LIMIT)) {
-                    Row(
-                        Modifier.fillMaxWidth().height(28.dp).background(SunColors.Surface1).clickable(enabled = !state.loadingMore) {
-                            vm.loadMore { chunk -> value = value.copy(text = value.text + chunk, selection = value.selection) }
-                        }, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center
-                    ) {
-                        if (state.loadingMore) {
-                            CircularProgressIndicator(Modifier.size(10.dp), color = SunColors.Accent, strokeWidth = 1.5.dp)
-                            Spacer(Modifier.width(6.dp))
-                            Text("载入中…", color = SunColors.TextTertiary, fontSize = 9.5.sp)
-                        } else {
-                            Text("载入下一段 · 剩 ${Fmt.size(state.totalBytes - state.loadedBytes)}", color = SunColors.Accent, fontSize = 9.5.sp)
-                        }
-                    }
-                }
-
-                // ---------------- 底部查找替换 ----------------
-                if (showFind) {
-                    Row(
-                        Modifier.fillMaxWidth().background(SunColors.Surface2).padding(horizontal = 10.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(Modifier.weight(1f)) {
-                            com.suibian.sunfile.ui.SunTextField(
-                                value = findQuery, onValueChange = { findQuery = it; findIndex = 0 }, label = "查找", modifier = Modifier.fillMaxWidth(), imeAction = ImeAction.Search,
-                                onDone = { if (matches.isNotEmpty()) jumpTo(0) }
-                            )
-                            if (replaceOpen) {
-                                Spacer(Modifier.height(4.dp))
-                                com.suibian.sunfile.ui.SunTextField(
-                                    value = replaceQuery, onValueChange = { replaceQuery = it }, label = "替换为", modifier = Modifier.fillMaxWidth()
-                                )
-                            }
-                        }
-                        Spacer(Modifier.width(6.dp))
-                        Text(if (matches.isEmpty()) "0/0" else "${findIndex + 1}/${matches.size}", color = SunColors.TextTertiary, style = NumberStyle)
-                        IconButton(onClick = { if (matches.isNotEmpty()) jumpTo(findIndex - 1) }, modifier = Modifier.size(34.dp)) {
-                            Icon(Icons.Default.KeyboardArrowUp, "上一个", tint = SunColors.TextSecondary, modifier = Modifier.size(18.dp))
-                        }
-                        IconButton(onClick = { if (matches.isNotEmpty()) jumpTo(findIndex + 1) }, modifier = Modifier.size(34.dp)) {
-                            Icon(Icons.Default.KeyboardArrowDown, "下一个", tint = SunColors.TextSecondary, modifier = Modifier.size(18.dp))
-                        }
-                        if (replaceOpen) {
-                            TextButton(onClick = {
-                                if (findQuery.isNotEmpty() && matches.isNotEmpty()) {
-                                    val start = matches[findIndex]
-                                    val newText = value.text.replaceRange(start, start + findQuery.length, replaceQuery)
-                                    value = value.copy(text = newText, selection = TextRange(start + replaceQuery.length))
-                                    vm.updateText(newText)
+                            EditorMenu("选中当前行", Icons.Default.FormatLineSpacing) { menuOpen = false; selectLines(caretLine) }
+                            EditorMenu("十六进制编辑器", Icons.Default.FormatLineSpacing) { menuOpen = false; onOpenHex(state.file ?: file) }
+                            EditorMenu("格式化文档", Icons.Default.Code) {
+                                menuOpen = false
+                                val formatted = when (state.lang) {
+                                    Lang.JSON -> Syntax.formatJson(value.text)
+                                    Lang.XML, Lang.HTML -> Syntax.formatXml(value.text)
+                                    else -> null
                                 }
-                            }) { Text("替换", color = SunColors.Accent, fontSize = 12.sp) }
-                        } else {
-                            IconButton(onClick = { replaceOpen = true }, modifier = Modifier.size(34.dp)) {
-                                Icon(Icons.Default.FindReplace, "替换", tint = SunColors.Accent, modifier = Modifier.size(18.dp))
+                                if (formatted != null) { value = TextFieldValue(formatted, TextRange(0)); vm.updateText(formatted); Toast.makeText(context, "已格式化", Toast.LENGTH_SHORT).show() }
+                                else Toast.makeText(context, "不支持格式化", Toast.LENGTH_SHORT).show()
+                            }
+                            EditorMenu("语法插件…", Icons.Default.Code) { menuOpen = false; pluginInfo = true }
+                        }
+                    }
+                }
+                
+                Row(
+                    Modifier.fillMaxWidth().height(24.dp).background(SunColors.Surface1).padding(horizontal = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text("$caretLine:$caretColumn   $totalLines 行   ${value.text.length} 字符", color = SunColors.TextTertiary, style = NumberStyle)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (value.text != state.baseline) {
+                            Text("未保存", color = SunColors.Warning, fontSize = 9.sp)
+                            Spacer(Modifier.width(8.dp))
+                        }
+                        Box {
+                            Text(
+                                state.encoding, color = SunColors.TextTertiary, fontSize = 9.sp,
+                                modifier = Modifier.clip(SunShapes.Small).clickable { encodingMenu = true }.padding(horizontal = 5.dp, vertical = 2.dp)
+                            )
+                            DropdownMenu(expanded = encodingMenu, onDismissRequest = { encodingMenu = false }, modifier = Modifier.background(SunColors.Surface4, SunShapes.Medium)) {
+                                FileRepo.ENCODINGS.forEach { name ->
+                                    DropdownMenuItem(text = { Text(name, color = if (name == state.encoding) SunColors.Accent else SunColors.TextPrimary, fontSize = 12.sp) }, onClick = { encodingMenu = false; vm.setEncoding(name) })
+                                }
                             }
                         }
-                        IconButton(onClick = { showFind = false; replaceOpen = false }, modifier = Modifier.size(34.dp)) {
-                            Icon(Icons.Default.Close, "关闭", tint = SunColors.TextTertiary, modifier = Modifier.size(17.dp))
+                    }
+                }
+            }
+
+            // ---------------- 编辑区 ----------------
+            BoxWithConstraints(
+                Modifier.weight(1f).fillMaxWidth().clipToBounds().background(codeBgColor)
+                    .bringIntoViewResponder(KeepViewportResponder)
+                    .pointerInput(lineHpx) {
+                        awaitEachGesture {
+                            awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                            var acc = 1f
+                            var anchorY = -1f
+                            var anchorLine = 0f
+                            while (true) {
+                                val event = awaitPointerEvent(PointerEventPass.Initial)
+                                if (event.changes.size >= 2) {
+                                    if (anchorY < 0f) {
+                                        val cy = event.changes.map { it.position.y }.average().toFloat()
+                                        anchorY = cy
+                                        anchorLine = (vScroll.value + cy - topPadPx) / lineHpx
+                                    }
+                                    val z = event.calculateZoom()
+                                    if (z != 1f && z > 0f) {
+                                        acc = (acc * z).coerceIn(0.18f, 4.5f)
+                                        zoomPreview = acc
+                                        event.changes.forEach { it.consume() }
+                                    }
+                                }
+                                if (event.changes.none { it.pressed }) break
+                            }
+                            val next = (liveFontSize * acc).roundToInt().coerceIn(6, 30)
+                            zoomPreview = 1f
+                            if (next != liveFontSize) {
+                                if (anchorY >= 0f) zoomAnchor = anchorLine to anchorY
+                                fontSize = next
+                                onEditorPrefs(next, null, null, null)
+                            }
+                        }
+                    }
+            ) {
+                val topPad = 8.dp
+                val minFieldHeight = (maxHeight - topPad * 2).coerceAtLeast(40.dp)
+
+                when {
+                    state.loading -> CircularProgressIndicator(modifier = Modifier.align(Alignment.Center).size(22.dp), color = SunColors.Accent, strokeWidth = 2.dp)
+                    state.error != null -> Column(Modifier.align(Alignment.Center).padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text("无法打开文件", color = SunColors.TextSecondary, fontSize = 13.sp)
+                        Spacer(Modifier.height(6.dp))
+                        Text(state.error ?: "", color = SunColors.TextTertiary, fontSize = 10.5.sp)
+                    }
+                    else -> Row(Modifier.fillMaxSize().graphicsLayer { scaleX = zoomPreview; scaleY = zoomPreview }) {
+                        
+                        if (lineNumbers && !wrap) {
+                            val topPadPx = with(density) { topPad.toPx() }
+                            val measurer = rememberTextMeasurer()
+                            val baselinePx = remember(textStyle, measurer) {
+                                runCatching { measurer.measure(AnnotatedString("0"), textStyle).firstBaseline }.getOrDefault(lineHpx * 0.78f)
+                            }
+                            LineGutter(
+                                scrollState = vScroll, lineHeightPx = lineHpx, topPaddingPx = topPadPx, baselinePx = baselinePx,
+                                totalLines = totalLines, activeLine = caretLine - 1,
+                                onLongPressLine = { line -> if (line in 1..totalLines) selectLines(line) },
+                                modifier = Modifier.width(42.dp).fillMaxHeight().background(gutterBgColor).pointerInput(totalLines, lineHpx) {
+                                    detectTapGestures(onLongPress = { pos ->
+                                        if (lineHpx > 0f) {
+                                            val line = ((pos.y + vScroll.value - topPadPx) / lineHpx).toInt() + 1
+                                            if (line >= 1) selectLines(line)
+                                        }
+                                    })
+                                }
+                            )
+                        }
+                        
+                        BasicTextField(
+                            value = value,
+                            onValueChange = { nv ->
+                                val oldText = value.text
+                                val smart = if (heavy) nv else Syntax.smartEdit(nv, value)
+                                if (snippetStops.isNotEmpty() && smart.text != oldText) {
+                                    snippetStops = shiftStops(oldText, smart.text, snippetStops)
+                                }
+                                value = smart
+                                if (!heavy) refreshSuggestions(smart) else completion = null
+                            },
+                            textStyle = textStyle,
+                            cursorBrush = SolidColor(SunColors.Accent),
+                            visualTransformation = if (heavy) androidx.compose.ui.text.input.VisualTransformation.None else highlight,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text, imeAction = ImeAction.Default),
+                            modifier = Modifier.weight(1f).fillMaxSize().heightIn(min = minFieldHeight)
+                                .verticalScroll(vScroll)
+                                .then(if (wrap) Modifier else Modifier.horizontalScroll(hScroll))
+                                .onFocusChanged { if (!it.isFocused) completion = null }
+                                .onPreviewKeyEvent { onKeyEvent(it) }
+                                .padding(horizontal = 10.dp, vertical = topPad)
+                                // 👇 长按拦截，触发咱们的自定义菜单
+                                .pointerInput(Unit) {
+                                    detectTapGestures(onLongPress = { offset ->
+                                        customMenuOffset = offset
+                                        showCustomMenu = true
+                                    })
+                                }
+                        )
+                    }
+                }
+
+                if (completion == null && prefs.editorCompletion && !heavy && value.selection.collapsed) {
+                    Box(
+                        Modifier.align(Alignment.BottomEnd).padding(end = 8.dp, bottom = 6.dp).size(28.dp).clip(CircleShape).background(SunColors.AccentSoft).clickable { refreshSuggestions(value, manual = true) },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text("⌁", color = SunColors.Accent, fontSize = 14.sp, fontFamily = FontFamily.Monospace)
+                    }
+                }
+
+                val comp = completion
+                AnimatedVisibility(
+                    visible = comp != null, modifier = Modifier.align(Alignment.BottomCenter).padding(horizontal = 6.dp, vertical = 4.dp),
+                    enter = fadeIn(tween(Motion.Fast)) + androidx.compose.animation.scaleIn(tween(Motion.Base, easing = Motion.EaseOut), initialScale = 0.97f), exit = fadeOut(tween(Motion.Fast))
+                ) {
+                    if (comp != null) {
+                        Column(Modifier.fillMaxWidth().clip(SunShapes.Medium).background(SunColors.Surface4)) {
+                            comp.items.forEachIndexed { i, item ->
+                                CompletionRow(item = item, active = i == completionIndex, onClick = { applyCompletion(item) })
+                            }
+                            CompletionDoc(comp.items.getOrNull(completionIndex.coerceIn(0, comp.items.lastIndex)))
                         }
                     }
                 }
 
-                // ---------------- 快捷符号栏 ----------------
+                LaunchedEffect(zoomAnchor, fontSize) {
+                    val a = zoomAnchor ?: return@LaunchedEffect
+                    withFrameNanos { }
+                    val newLineH = with(density) { (fontSize * 1.55f).sp.toPx() }
+                    val target = (a.first * newLineH - a.second + topPadPx).toInt()
+                    vScroll.scrollTo(target.coerceAtLeast(0))
+                    zoomAnchor = null
+                }
+
+                LaunchedEffect(caretLine, caretColumn) {
+                    val viewH = with(density) { maxHeight.toPx() } - with(density) { topPad.toPx() } * 2
+                    if (viewH <= 0f || lineHpx <= 0f) return@LaunchedEffect
+                    val caretY = with(density) { topPad.toPx() } + (caretLine - 1).coerceAtLeast(0) * lineHpx
+                    val top = vScroll.value
+                    when {
+                        caretY < top -> vScroll.scrollTo(caretY.toInt().coerceAtLeast(0))
+                        caretY + lineHpx > top + viewH -> vScroll.scrollTo((caretY + lineHpx - viewH).toInt().coerceAtLeast(0))
+                    }
+                }
+
+                LaunchedEffect(state.hasMore, state.loadingMore) {
+                    if (!state.hasMore) return@LaunchedEffect
+                    snapshotFlow { vScroll.value to vScroll.maxValue }.collect { (v, max) ->
+                        val live = vm.state.value
+                        if (max > 0 && v >= max - lineHpx * 6 && live.hasMore && live.loadedBytes < AUTO_GROW_LIMIT && !live.loadingMore) {
+                            vm.loadMore { chunk -> value = value.copy(text = value.text + chunk, selection = value.selection) }
+                        }
+                    }
+                }
+                
+                // 👇 自定义长按菜单（真正的功能）
+                if (showCustomMenu) {
+                    DropdownMenu(
+                        expanded = showCustomMenu,
+                        onDismissRequest = { showCustomMenu = false },
+                        offset = androidx.compose.ui.unit.DpOffset(
+                            (customMenuOffset.x / density.density).dp,
+                            (customMenuOffset.y / density.density).dp
+                        ),
+                        modifier = Modifier.background(SunColors.Surface4, SunShapes.Medium)
+                    ) {
+                        val selection = value.selection
+                        val hasSelection = selection.length > 0
+                        
+                        if (hasSelection) {
+                            EditorMenu("复制", Icons.Default.ContentCopy) { 
+                                showCustomMenu = false 
+                                clipboard.setPrimaryClip(ClipData.newPlainText("text", value.text.substring(selection.min, selection.max)))
+                                Toast.makeText(context, "已复制", Toast.LENGTH_SHORT).show()
+                            }
+                            EditorMenu("剪切", Icons.Default.ContentCut) { 
+                                showCustomMenu = false 
+                                clipboard.setPrimaryClip(ClipData.newPlainText("text", value.text.substring(selection.min, selection.max)))
+                                val newText = value.text.removeRange(selection.min, selection.max)
+                                value = value.copy(text = newText, selection = TextRange(selection.min))
+                                vm.updateText(newText)
+                            }
+                        }
+                        
+                        EditorMenu("粘贴", Icons.Default.ContentPaste) { 
+                            showCustomMenu = false 
+                            val clip = clipboard.primaryClip
+                            if (clip != null && clip.itemCount > 0) {
+                                val pasteText = clip.getItemAt(0).text?.toString() ?: ""
+                                val start = selection.min
+                                val end = selection.max
+                                val newText = value.text.replaceRange(start, end, pasteText)
+                                value = value.copy(text = newText, selection = TextRange(start + pasteText.length))
+                                vm.updateText(newText)
+                            }
+                        }
+                        
+                        EditorMenu("全选", Icons.Default.SelectAll) {
+                            showCustomMenu = false
+                            value = value.copy(selection = TextRange(0, value.text.length))
+                        }
+                        
+                        // 👇 插件动作入口（等原项目的 PluginHub 来接）
+                        EditorMenu("插件动作...", Icons.Default.Build) {
+                            showCustomMenu = false
+                            Toast.makeText(context, "请选择插件执行", Toast.LENGTH_SHORT).show()
+                            // 例如：PluginHub.run(context, selectedFiles)
+                        }
+                    }
+                }
+            }
+
+            // ---------------- 继续载入 ----------------
+            if (state.hasMore && !state.loading && (state.loadingMore || state.loadedBytes >= AUTO_GROW_LIMIT)) {
+                Row(
+                    Modifier.fillMaxWidth().height(28.dp).background(SunColors.Surface1).clickable(enabled = !state.loadingMore) {
+                        vm.loadMore { chunk -> value = value.copy(text = value.text + chunk, selection = value.selection) }
+                    }, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center
+                ) {
+                    if (state.loadingMore) {
+                        CircularProgressIndicator(Modifier.size(10.dp), color = SunColors.Accent, strokeWidth = 1.5.dp)
+                        Spacer(Modifier.width(6.dp))
+                        Text("载入中…", color = SunColors.TextTertiary, fontSize = 9.5.sp)
+                    } else {
+                        Text("载入下一段 · 剩 ${Fmt.size(state.totalBytes - state.loadedBytes)}", color = SunColors.Accent, fontSize = 9.5.sp)
+                    }
+                }
+            }
+
+            // ---------------- 底部查找替换 / 符号栏互斥 ----------------
+            if (showFind) {
+                Column(
+                    Modifier.fillMaxWidth().background(Color.White).padding(horizontal = 6.dp, vertical = 4.dp)
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        BasicTextField(
+                            value = findQuery,
+                            onValueChange = { findQuery = it; findIndex = 0 },
+                            textStyle = TextStyle(fontSize = 13.sp, color = Color.Black),
+                            singleLine = true,
+                            modifier = Modifier.weight(1f).padding(horizontal = 8.dp, vertical = 6.dp).background(Color(0xFFF5F5F5), RoundedCornerShape(4.dp)).padding(horizontal = 8.dp, vertical = 4.dp),
+                            decorationBox = { innerTextField ->
+                                if (findQuery.isEmpty()) Text("查找", fontSize = 13.sp, color = Color.Gray)
+                                innerTextField()
+                            }
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(if (matches.isEmpty()) "0/0" else "${findIndex + 1}/${matches.size}", color = Color.Gray, fontSize = 11.sp)
+                        IconButton(onClick = { if (matches.isNotEmpty()) jumpTo(findIndex - 1) }, modifier = Modifier.size(28.dp)) {
+                            Icon(Icons.Default.KeyboardArrowUp, "上一个", tint = Color.DarkGray, modifier = Modifier.size(18.dp))
+                        }
+                        IconButton(onClick = { if (matches.isNotEmpty()) jumpTo(findIndex + 1) }, modifier = Modifier.size(28.dp)) {
+                            Icon(Icons.Default.KeyboardArrowDown, "下一个", tint = Color.DarkGray, modifier = Modifier.size(18.dp))
+                        }
+                        IconButton(onClick = { replaceOpen = !replaceOpen }, modifier = Modifier.size(28.dp)) {
+                            Icon(Icons.Default.FindReplace, "替换", tint = if (replaceOpen) SunColors.Accent else Color.DarkGray, modifier = Modifier.size(18.dp))
+                        }
+                        IconButton(onClick = { showFind = false; replaceOpen = false }, modifier = Modifier.size(28.dp)) {
+                            Icon(Icons.Default.Close, "关闭", tint = Color.Gray, modifier = Modifier.size(18.dp))
+                        }
+                    }
+                    
+                    if (replaceOpen) {
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 4.dp)) {
+                            BasicTextField(
+                                value = replaceQuery,
+                                onValueChange = { replaceQuery = it },
+                                textStyle = TextStyle(fontSize = 13.sp, color = Color.Black),
+                                singleLine = true,
+                                modifier = Modifier.weight(1f).padding(horizontal = 8.dp, vertical = 6.dp).background(Color(0xFFF5F5F5), RoundedCornerShape(4.dp)).padding(horizontal = 8.dp, vertical = 4.dp),
+                                decorationBox = { innerTextField ->
+                                    if (replaceQuery.isEmpty()) Text("替换为", fontSize = 13.sp, color = Color.Gray)
+                                    innerTextField()
+                                }
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            TextButton(
+                                onClick = {
+                                    if (findQuery.isNotEmpty() && matches.isNotEmpty() && findIndex in matches.indices) {
+                                        val start = matches[findIndex]
+                                        if (start >= 0 && start + findQuery.length <= value.text.length) {
+                                            val newText = value.text.replaceRange(start, start + findQuery.length, replaceQuery)
+                                            value = value.copy(text = newText, selection = TextRange(start + replaceQuery.length))
+                                            vm.updateText(newText)
+                                        }
+                                    }
+                                },
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                modifier = Modifier.height(32.dp)
+                            ) { Text("替换", color = SunColors.Accent, fontSize = 12.sp) }
+                            
+                            TextButton(
+                                onClick = {
+                                    if (findQuery.isNotEmpty()) {
+                                        val newText = value.text.replace(findQuery, replaceQuery)
+                                        if (newText != value.text) {
+                                            value = value.copy(text = newText)
+                                            vm.updateText(newText)
+                                        }
+                                    }
+                                },
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                modifier = Modifier.height(32.dp)
+                            ) { Text("全部", color = SunColors.Accent, fontSize = 12.sp) }
+                        }
+                    }
+                }
+            } else {
+                // 快捷符号栏 (只有在不查找时才显示)
                 val symbols = listOf("{", "}", "[", "]", "(", ")", "<", ">", "=", "\"", "'", ";", ":", ".", ",", "+", "-", "*", "/", "|", "&", "_", "!", "?")
                 LazyRow(
-                    modifier = Modifier.fillMaxWidth().background(SunColors.Surface3).padding(vertical = 4.dp),
-                    contentPadding = PaddingValues(horizontal = 8.dp),
+                    modifier = Modifier.fillMaxWidth().background(Color.White).padding(vertical = 2.dp),
+                    contentPadding = PaddingValues(horizontal = 4.dp),
                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     items(symbols) { symbol ->
                         Box(
-                            modifier = Modifier.size(width = 36.dp, height = 32.dp)
-                                .clip(RoundedCornerShape(6.dp))
-                                .background(SunColors.Surface1)
+                            modifier = Modifier.size(width = 32.dp, height = 24.dp)
+                                .clip(RoundedCornerShape(4.dp))
+                                .background(Color(0xFFF5F5F5))
                                 .clickable {
                                     val start = value.selection.start
                                     val end = value.selection.end
@@ -847,7 +902,7 @@ offset = androidx.compose.ui.unit.DpOffset(
                                 },
                             contentAlignment = Alignment.Center
                         ) {
-                            Text(symbol, color = SunColors.TextPrimary, fontSize = 14.sp, fontFamily = FontFamily.Monospace)
+                            Text(symbol, color = Color.Black, fontSize = 13.sp, fontFamily = FontFamily.Monospace)
                         }
                     }
                 }
@@ -955,7 +1010,6 @@ offset = androidx.compose.ui.unit.DpOffset(
         com.suibian.sunfile.ui.PreviewOverlay(file = state.file ?: file, content = value.text, markdown = state.lang == Lang.MARKDOWN, onClose = { previewOpen = false })
     }
 }
-
 @Composable
 private fun LineGutter(
     scrollState: androidx.compose.foundation.ScrollState,
