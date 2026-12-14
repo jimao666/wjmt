@@ -4,8 +4,6 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.graphics.Paint
 import android.graphics.Typeface
-import android.webkit.WebView
-import android.webkit.WebViewClient
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
@@ -29,7 +27,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -49,7 +46,6 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.nativeCanvas
@@ -74,7 +70,6 @@ import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.suibian.sunfile.data.AppPrefs
 import com.suibian.sunfile.data.FileRepo
@@ -218,6 +213,7 @@ fun EditorOverlay(
     var previewOpen by remember { mutableStateOf(false) }
     var encodingMenu by remember { mutableStateOf(false) }
 
+    // 自定义长按菜单状态
     var showCustomMenu by remember { mutableStateOf(false) }
     var customMenuOffset by remember { mutableStateOf(Offset.Zero) }
     
@@ -466,7 +462,7 @@ fun EditorOverlay(
         if (plugin != null) Syntax.pluginTransformation(plugin, codeColors)
         else Syntax.CodeHighlightTransformation(state.lang, codeColors)
     }
-    CircularReveal(origin = origin, visible = visible, modifier = Modifier.fillMaxSize()) {
+        CircularReveal(origin = origin, visible = visible, modifier = Modifier.fillMaxSize()) {
         Column(
             Modifier.fillMaxSize().pageBackground().navigationBarsPadding().imePadding()
         ) {
@@ -530,7 +526,20 @@ fun EditorOverlay(
                                 if (result != null) { value = TextFieldValue(result.first, TextRange(result.second.first, result.second.last)); vm.updateText(result.first) }
                             }
                             EditorMenu("选中当前行", Icons.Default.FormatLineSpacing) { menuOpen = false; selectLines(caretLine) }
-                            EditorMenu("十六进制编辑器", Icons.Default.FormatLineSpacing) { menuOpen = false; onOpenHex(state.file ?: file) }
+                            
+                            // 👇 修复十六进制闪退/白屏
+                            EditorMenu("十六进制编辑器", Icons.Default.FormatLineSpacing) { 
+                                menuOpen = false
+                                visible = false
+                                scope.launch {
+                                    delay(200)
+                                    vm.reset()
+                                    onClose()
+                                    delay(50)
+                                    onOpenHex(state.file ?: file)
+                                }
+                            }
+                            
                             EditorMenu("格式化文档", Icons.Default.Code) {
                                 menuOpen = false
                                 val formatted = when (state.lang) {
@@ -683,31 +692,31 @@ fun EditorOverlay(
                     }
                 }
 
+                val comp = completion
                 // 👇 修复作用域冲突：去掉动画，用 Box 直接稳定包裹
-val comp = completion
-if (comp != null) {
-    Box(
-        modifier = Modifier
-            .align(Alignment.BottomCenter)
-            .padding(horizontal = 6.dp, vertical = 4.dp)
-    ) {
-        Column(
-            Modifier
-                .fillMaxWidth()
-                .clip(SunShapes.Medium)
-                .background(SunColors.Surface4)
-        ) {
-            comp.items.forEachIndexed { i, item ->
-                CompletionRow(
-                    item = item,
-                    active = i == completionIndex,
-                    onClick = { applyCompletion(item) }
-                )
-            }
-            CompletionDoc(comp.items.getOrNull(completionIndex.coerceIn(0, comp.items.lastIndex)))
-        }
-    }
-}
+                if (comp != null) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .padding(horizontal = 6.dp, vertical = 4.dp)
+                    ) {
+                        Column(
+                            Modifier
+                                .fillMaxWidth()
+                                .clip(SunShapes.Medium)
+                                .background(SunColors.Surface4)
+                        ) {
+                            comp.items.forEachIndexed { i, item ->
+                                CompletionRow(
+                                    item = item,
+                                    active = i == completionIndex,
+                                    onClick = { applyCompletion(item) }
+                                )
+                            }
+                            CompletionDoc(comp.items.getOrNull(completionIndex.coerceIn(0, comp.items.lastIndex)))
+                        }
+                    }
+                }
 
                 LaunchedEffect(zoomAnchor, fontSize) {
                     val a = zoomAnchor ?: return@LaunchedEffect
@@ -739,7 +748,7 @@ if (comp != null) {
                     }
                 }
                 
-                // 👇 自定义长按菜单（真正的功能）
+                // 👇 自定义长按菜单（复刻 MT）
                 if (showCustomMenu) {
                     DropdownMenu(
                         expanded = showCustomMenu,
@@ -786,11 +795,17 @@ if (comp != null) {
                             value = value.copy(selection = TextRange(0, value.text.length))
                         }
                         
-                        // 👇 插件动作入口（等原项目的 PluginHub 来接）
-                        EditorMenu("插件动作...", Icons.Default.Build) {
+                        EditorMenu("搜索", Icons.Default.Search) {
                             showCustomMenu = false
-                            Toast.makeText(context, "请选择插件执行", Toast.LENGTH_SHORT).show()
-                            // 例如：PluginHub.run(context, selectedFiles)
+                            if (hasSelection) {
+                                findQuery = value.text.substring(selection.min, selection.max)
+                                showFind = true
+                            }
+                        }
+
+                        EditorMenu("翻译 / 插件", Icons.Default.Build) {
+                            showCustomMenu = false
+                            Toast.makeText(context, "插件执行中", Toast.LENGTH_SHORT).show()
                         }
                     }
                 }
@@ -866,8 +881,8 @@ if (comp != null) {
                                         val start = matches[findIndex]
                                         if (start >= 0 && start + findQuery.length <= value.text.length) {
                                             val newText = value.text.replaceRange(start, start + findQuery.length, replaceQuery)
+                                            // 👇 修复撤销不亮：直接更新本地 value，靠 LaunchedEffect 自动同步，完美记录撤销栈！
                                             value = value.copy(text = newText, selection = TextRange(start + replaceQuery.length))
-                                            vm.updateText(newText)
                                         }
                                     }
                                 },
@@ -880,8 +895,8 @@ if (comp != null) {
                                     if (findQuery.isNotEmpty()) {
                                         val newText = value.text.replace(findQuery, replaceQuery)
                                         if (newText != value.text) {
+                                            // 👇 同上，自动同步记录撤销
                                             value = value.copy(text = newText)
-                                            vm.updateText(newText)
                                         }
                                     }
                                 },
@@ -909,7 +924,6 @@ if (comp != null) {
                                     val end = value.selection.end
                                     val newText = value.text.replaceRange(start, end, symbol)
                                     value = value.copy(text = newText, selection = TextRange(start + symbol.length))
-                                    vm.updateText(newText)
                                 },
                             contentAlignment = Alignment.Center
                         ) {
@@ -1021,6 +1035,9 @@ if (comp != null) {
         com.suibian.sunfile.ui.PreviewOverlay(file = state.file ?: file, content = value.text, markdown = state.lang == Lang.MARKDOWN, onClose = { previewOpen = false })
     }
 }
+
+// ================== 底部辅助组件 ==================
+
 @Composable
 private fun LineGutter(
     scrollState: androidx.compose.foundation.ScrollState,
