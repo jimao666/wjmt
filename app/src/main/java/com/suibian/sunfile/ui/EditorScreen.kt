@@ -250,7 +250,7 @@ fun EditorOverlay(
     var layout by remember(file) { mutableStateOf<TextLayoutResult?>(null) }
     var reveal by remember(file) { mutableStateOf<Int?>(null) }
     var initialPending by remember(file, initialLine) { mutableStateOf(true) }
-    var preferredMatch by remember(file) { mutableStateOf<Int?>(null) }    var preferredMatch by remember(file) { mutableStateOf<Int?>(null) }
+    var preferredMatch by remember(file) { mutableStateOf<Int?>(null) }
     
     var showFind by remember { mutableStateOf(false) }
     var replaceOpen by remember { mutableStateOf(false) }
@@ -746,12 +746,13 @@ fun EditorOverlay(
                                 lineStarts = lineStarts,
                                 onLongPressLine = { line -> if (line in 1..totalLines) selectLines(line) },
                                 modifier = Modifier.width(42.dp).fillMaxHeight().background(gutterBgColor).pointerInput(totalLines, lineHpx, wrapMode, layout) {
+                                    val l = layout
                                     detectTapGestures(onLongPress = { pos ->
                                         if (lineHpx > 0f) {
-                                            val line = if (wrapMode && layout != null) {
+                                            val line = if (wrapMode && l != null) {
                                                 val row = ((pos.y + vScroll.value - topPadPx) / lineHpx).toInt().coerceAtLeast(0)
                                                 val off = runCatching {
-                                                    layout.getOffsetForPosition(Offset(0f, row * lineHpx + lineHpx * 0.5f))
+                                                    l.getOffsetForPosition(Offset(0f, row * lineHpx + lineHpx * 0.5f))
                                                 }.getOrNull() ?: return@detectTapGestures
                                                 lineOfOffset(off)
                                             } else {
