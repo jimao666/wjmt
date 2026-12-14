@@ -905,11 +905,11 @@ fun MainScreen(
                 prefs = prefs,
                 onEditorPrefs = { size, wrap, lines, comp -> vm.setEditorPrefs(size, wrap, lines, comp) },
                 onOpenHex = { f ->
-                    editorVm.reset()
-                    editorTarget = null
-                    if (page == Page.EditorPage) goBack()
-                    showViewer(Viewer.Hex(f))
-                },
+    editorVm.reset()
+    editorTarget = null
+    // 删掉 goBack()，直接显示
+    showViewer(Viewer.Hex(f))
+},
                 // 历史版本 → 对比分析器（以当前文件为主窗口）
                 onCompareRevision = { revision, current ->
                     editorVm.reset()
@@ -977,11 +977,9 @@ is Viewer.Web -> WebPreviewOverlay(
     file = v.file,
     onClose = { closeViewer() },
     onEdit = {
-        // 先销毁预览层
+        // 👇 直接清空查看器，不要调 goBack()，防止路由冲突
         viewer = null
         viewerStack = emptyList()
-        
-        // 再唤起编辑器 (MainScreen 顶部的 LaunchedEffect 会自动接管路由跳转)
         editorOrigin = Offset.Zero
         editorTarget = v.file
     }
