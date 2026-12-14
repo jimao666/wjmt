@@ -5,12 +5,9 @@ import android.content.ClipboardManager
 import android.graphics.Paint
 import android.graphics.Typeface
 import androidx.activity.compose.BackHandler
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearOutSlowInEasing
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -93,20 +90,6 @@ import kotlin.math.sin
 
 private const val AUTO_GROW_LIMIT = 256_000L
 
-private fun lineIndexOf(text: String, offset: Int): Int {
-    var line = 1
-    var i = 0
-    val end = offset.coerceIn(0, text.length)
-    while (i < end) { if (text[i] == '\n') line++; i++ }
-    return line
-}
-
-private fun lineEndOffset(text: String, line: Int): Int {
-    val start = offsetOfLine(text, line)
-    val idx = text.indexOf('\n', start)
-    return if (idx < 0) text.length else idx
-}
-
 private fun offsetOfLine(text: String, line: Int): Int {
     if (line <= 1) return 0
     var current = 1
@@ -119,6 +102,20 @@ private fun offsetOfLine(text: String, line: Int): Int {
         i++
     }
     return text.length
+}
+
+private fun lineEndOffset(text: String, line: Int): Int {
+    val start = offsetOfLine(text, line)
+    val idx = text.indexOf('\n', start)
+    return if (idx < 0) text.length else idx
+}
+
+private fun lineIndexOf(text: String, offset: Int): Int {
+    var line = 1
+    var i = 0
+    val end = offset.coerceIn(0, text.length)
+    while (i < end) { if (text[i] == '\n') line++; i++ }
+    return line
 }
 
 private fun commentPrefix(lang: Lang): String = when (lang) {
@@ -214,10 +211,10 @@ fun EditorOverlay(
     var previewOpen by remember { mutableStateOf(false) }
     var encodingMenu by remember { mutableStateOf(false) }
 
-    // 👇 自定义长按菜单状态
+    // 自定义长按菜单状态
     var showCustomMenu by remember { mutableStateOf(false) }
     var customMenuOffset by remember { mutableStateOf(Offset.Zero) }
-
+    
     var burstKey by remember { mutableIntStateOf(0) }
     var completion by remember { mutableStateOf<CompletionResult?>(null) }
     var completionIndex by remember { mutableIntStateOf(0) }
@@ -350,6 +347,8 @@ fun EditorOverlay(
 
     val heavy = value.text.length > 60_000 || state.totalBytes > 2L * 1024 * 1024
 
+    // 👇 注释掉自动弹窗，只有点按钮才弹
+    /*
     LaunchedEffect(value.text, value.selection, prefs.editorCompletion, heavy) {
         if (!prefs.editorCompletion || heavy || !value.selection.collapsed) return@LaunchedEffect
         val caret = value.selection.start
@@ -359,6 +358,7 @@ fun EditorOverlay(
         delay(140)
         if (completion == null) refreshSuggestions(value)
     }
+    */
 
     fun applyCompletion(item: CompletionItem) {
         runCatching { applyCompletionImpl(item) }
@@ -528,17 +528,10 @@ fun EditorOverlay(
                             }
                             EditorMenu("选中当前行", Icons.Default.FormatLineSpacing) { menuOpen = false; selectLines(caretLine) }
                             
-                            // 👇 十六进制编辑器
+                            // 👇 修复十六进制不弹：不要在这里重置 viewModel 并 close，直接调回调，让上层接管
                             EditorMenu("十六进制编辑器", Icons.Default.FormatLineSpacing) { 
                                 menuOpen = false
-                                visible = false
-                                scope.launch {
-                                    delay(350) 
-                                    vm.reset()
-                                    onClose()
-                                    delay(100) 
-                                    onOpenHex(state.file ?: file)
-                                }
+                                onOpenHex(state.file ?: file)
                             }
                             
                             EditorMenu("格式化文档", Icons.Default.Code) {
@@ -673,9 +666,9 @@ fun EditorOverlay(
                                 .onFocusChanged { if (!it.isFocused) completion = null }
                                 .onPreviewKeyEvent { onKeyEvent(it) }
                                 .padding(horizontal = 10.dp, vertical = topPad)
-                                // 👇 核心：拦截长按手势，触发自定义悬浮菜单
                                 .pointerInput(Unit) {
                                     detectTapGestures(onLongPress = { offset ->
+                                        // 先让系统尝试选中文字，然后弹自定义菜单
                                         customMenuOffset = offset
                                         showCustomMenu = true
                                     })
@@ -703,15 +696,20 @@ fun EditorOverlay(
                         Column(
                             Modifier
                                 .fillMaxWidth()
+                                .heightIn(max = 220.dp) // 👈 限制高度
                                 .clip(SunShapes.Medium)
                                 .background(SunColors.Surface4)
                         ) {
-                            comp.items.forEachIndexed { i, item ->
-                                CompletionRow(
-                                    item = item,
-                                    active = i == completionIndex,
-                                    onClick = { applyCompletion(item) }
-                                )
+                            // 让列表可滚动
+                            LazyColumn(modifier = Modifier.weight(1f, fill = false)) {
+                                items(comp.items.size) { i ->
+                                    val item = comp.items[i]
+                                    CompletionRow(
+                                        item = item,
+                                        active = i == completionIndex,
+                                        onClick = { applyCompletion(item) }
+                                    )
+                                }
                             }
                             CompletionDoc(comp.items.getOrNull(completionIndex.coerceIn(0, comp.items.lastIndex)))
                         }
@@ -748,7 +746,7 @@ fun EditorOverlay(
                     }
                 }
 
-                // 👇 自定义长按悬浮菜单 UI
+                // 👇 自定义悬浮菜单
                 if (showCustomMenu) {
                     DropdownMenu(
                         expanded = showCustomMenu,
@@ -803,13 +801,11 @@ fun EditorOverlay(
                             }
                         }
 
-                        // 👇 翻译/插件
                         EditorMenu("翻译 / 插件", Icons.Default.Build) {
                             showCustomMenu = false
                             if (hasSelection) {
                                 val textToTranslate = value.text.substring(selection.min, selection.max)
                                 Toast.makeText(context, "翻译: $textToTranslate", Toast.LENGTH_SHORT).show()
-                                // 这里后续接入大模型 API 或者插件
                             } else {
                                 Toast.makeText(context, "请先选中文字", Toast.LENGTH_SHORT).show()
                             }
@@ -835,7 +831,7 @@ fun EditorOverlay(
                 }
             }
 
-            // ---------------- 底部查找替换 / 符号栏互斥 ----------------
+            // ---------------- 底部查找替换 / 符号栏 ----------------
             if (showFind) {
                 Column(
                     Modifier.fillMaxWidth().background(Color.White).padding(horizontal = 6.dp, vertical = 4.dp)
@@ -889,6 +885,7 @@ fun EditorOverlay(
                                         if (start >= 0 && start + findQuery.length <= value.text.length) {
                                             val newText = value.text.replaceRange(start, start + findQuery.length, replaceQuery)
                                             value = value.copy(text = newText, selection = TextRange(start + replaceQuery.length))
+                                            // 👇 强制通知 vm 记录撤销
                                             vm.updateText(newText)
                                         }
                                     }
@@ -914,7 +911,6 @@ fun EditorOverlay(
                     }
                 }
             } else {
-                // 快捷符号栏 (只有在不查找时才显示)
                 val symbols = listOf("{", "}", "[", "]", "(", ")", "<", ">", "=", "\"", "'", ";", ":", ".", ",", "+", "-", "*", "/", "|", "&", "_", "!", "?")
                 LazyRow(
                     modifier = Modifier.fillMaxWidth().background(Color.White).padding(vertical = 2.dp),
@@ -942,7 +938,7 @@ fun EditorOverlay(
         }
     }
 
-    // ---------------- 各种弹窗 ----------------
+    // ---------------- 弹窗部分 ----------------
     if (showHistory) {
         HistorySheet(
             revisions = vm.revisions(), revisionCount = state.revisionCount,
@@ -954,66 +950,17 @@ fun EditorOverlay(
         )
     }
 
-    if (commandOpen) {
-        CommandPalette(
-            commands = listOf(
-                "查找" to { showFind = true },
-                "替换" to { replaceOpen = true },
-                "跳转到行" to { gotoOpen = true },
-                "格式化文档" to {
-                    val formatted = when (state.lang) {
-                        Lang.JSON -> Syntax.formatJson(value.text)
-                        Lang.XML, Lang.HTML -> Syntax.formatXml(value.text)
-                        else -> null
-                    }
-                    if (formatted != null) { value = TextFieldValue(formatted, TextRange(0)); vm.updateText(formatted) }
-                    else { Toast.makeText(context, "不支持格式化", Toast.LENGTH_SHORT).show() }
-                },
-                "切换注释" to {
-                    val sel = value.selection
-                    val result = toggleComment(value.text, lineIndexOf(value.text, sel.min), lineIndexOf(value.text, sel.max), commentPrefix(state.lang))
-                    if (result != null) { value = TextFieldValue(result.first, TextRange(result.second.first, result.second.last)); vm.updateText(result.first) }
-                },
-                if (wrap) "关闭自动换行" to { wrap = false; onEditorPrefs(null, false, null, null) }
-                else "开启自动换行" to { wrap = true; onEditorPrefs(null, true, null, null) },
-                "历史版本" to { showHistory = true },
-                "另存为" to { saveAsOpen = true },
-                if (state.lang == Lang.MARKDOWN) "预览 Markdown" to { previewOpen = true }
-                else "预览网页" to { previewOpen = true },
-                "语法插件" to { pluginInfo = true },
-                "十六进制编辑器" to { onOpenHex(state.file ?: file) }
-            ),
-            onDismiss = { commandOpen = false }
-        )
-    }
-
-    if (pluginInfo) {
-        val dir = remember { SyntaxPlugins.userDir(context).absolutePath }
-        val installed = remember { SyntaxPlugins.all() }
-        AlertDialog(
-            onDismissRequest = { pluginInfo = false }, containerColor = SunColors.Surface4, shape = SunShapes.Dialog,
-            title = { Text("语法插件", color = SunColors.TextPrimary, fontSize = 16.sp) },
-            text = {
-                Column {
-                    Text(if (installed.isEmpty()) "还没有插件" else "已加载 " + installed.joinToString("、") { it.name }, color = SunColors.TextSecondary, fontSize = 12.5.sp)
-                    Spacer(Modifier.height(10.dp))
-                    Text("把 .json 放进下面这个目录，重新打开编辑器生效：", color = SunColors.TextTertiary, fontSize = 11.5.sp)
-                    Spacer(Modifier.height(4.dp))
-                    Text(dir, color = SunColors.Accent, fontSize = 10.5.sp, fontFamily = FontFamily.Monospace)
-                    Spacer(Modifier.height(10.dp))
-                    Text("字段：id / name / extensions / keywords / lineComment / blockStart / blockEnd / caseInsensitive", color = SunColors.TextTertiary, fontSize = 10.5.sp, lineHeight = 15.sp)
-                }
-            },
-            confirmButton = { TextButton(onClick = { pluginInfo = false }) { Text("知道了", color = SunColors.Accent, fontSize = 13.sp) } }
-        )
-    }
-
     if (gotoOpen) {
         InputDialog(title = "跳转到行", label = "行号（1 - $totalLines）", initial = "", confirmText = "跳转", onDismiss = { gotoOpen = false }, onConfirm = { text ->
             gotoOpen = false
             val line = text.toIntOrNull()?.coerceIn(1, totalLines) ?: return@InputDialog
             val offset = offsetOfLine(value.text, line)
             value = value.copy(selection = TextRange(offset))
+            // 👇 跳转后自动滚动
+            scope.launch {
+                val targetY = ((line - 1) * lineHpx).toInt()
+                vScroll.animateScrollTo(targetY.coerceAtLeast(0))
+            }
         })
     }
 
@@ -1038,7 +985,6 @@ fun EditorOverlay(
         )
     }
 
-    // 👇 修复重叠：用 Dialog 隔离预览层
     if (previewOpen) {
         Dialog(
             onDismissRequest = { previewOpen = false },
