@@ -860,7 +860,7 @@ fun EditorOverlay(
                     val r = reveal ?: return@LaunchedEffect
                     val l = layout ?: return@LaunchedEffect
                     if (lineHpx <= 0f) return@LaunchedEffect
-                    val rect = runCatching { l.getCursorRect(r.coerceIn(0, l.inputText.length)) }.getOrNull() ?: return@LaunchedEffect
+                    val rect = runCatching { l.getCursorRect(r.coerceIn(0, value.text.length)) }.getOrNull() ?: return@LaunchedEffect
                     reveal = null
                     withFrameNanos { }
                     val viewH = with(density) { maxHeight.toPx() } - topPadPx * 2
