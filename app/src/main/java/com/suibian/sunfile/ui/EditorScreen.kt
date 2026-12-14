@@ -223,7 +223,8 @@ fun EditorOverlay(
     var zoomAnchor by remember { mutableStateOf<Pair<Float, Float>?>(null) }
 
     val clipboard = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as ClipboardManager
-
+// 👇 新增：用来控制自定义菜单的显示
+var showFloatMenu by remember { mutableStateOf(false) }
     fun selectLines(line: Int) {
         val t = value.text
         val anchorLine = lineAnchor
@@ -255,14 +256,14 @@ fun EditorOverlay(
         totalLines = state.lineCount
     }
 
-    LaunchedEffect(value.text) {
-        delay(180)
-        val snapshot = value.text
-        val lines = withContext(Dispatchers.Default) {
-            var n = 1
-            for (c in snapshot) if (c == '\n') n++
-            n
-        }
+    // 👇 修复撤销不亮：替换或输入时立刻记录，不要只等 200ms
+LaunchedEffect(value.text, value.selection) {
+    if (state.loading) return@LaunchedEffect
+    // 只要文本变了，立刻通知 vm，保证撤销栈生效
+    vm.updateText(value.text)
+    // 长按选中文字后，弹出悬浮菜单
+    showFloatMenu = value.selection.length > 0
+}
         totalLines = lines
         val caret = value.selection.start.coerceIn(0, snapshot.length)
         var l = 1
@@ -666,12 +667,7 @@ fun EditorOverlay(
                                 .onFocusChanged { if (!it.isFocused) completion = null }
                                 .onPreviewKeyEvent { onKeyEvent(it) }
                                 .padding(horizontal = 10.dp, vertical = topPad)
-                                .pointerInput(Unit) {
-                                    detectTapGestures(onLongPress = { offset ->
-                                        // 先让系统尝试选中文字，然后弹自定义菜单
-                                        customMenuOffset = offset
-                                        showCustomMenu = true
-                                    })
+            
                                 }
                         )
                     }
@@ -747,72 +743,50 @@ fun EditorOverlay(
                 }
 
                 // 👇 自定义悬浮菜单
-                if (showCustomMenu) {
-                    DropdownMenu(
-                        expanded = showCustomMenu,
-                        onDismissRequest = { showCustomMenu = false },
-                        offset = androidx.compose.ui.unit.DpOffset(
-                            (customMenuOffset.x / density.density).dp,
-                            (customMenuOffset.y / density.density).dp
-                        ),
-                        modifier = Modifier.background(SunColors.Surface4, SunShapes.Medium)
-                    ) {
-                        val selection = value.selection
-                        val hasSelection = selection.length > 0
-                        
-                        if (hasSelection) {
-                            EditorMenu("复制", Icons.Default.ContentCopy) { 
-                                showCustomMenu = false 
-                                clipboard.setPrimaryClip(ClipData.newPlainText("text", value.text.substring(selection.min, selection.max)))
-                                Toast.makeText(context, "已复制", Toast.LENGTH_SHORT).show()
-                            }
-                            EditorMenu("剪切", Icons.Default.ContentCut) { 
-                                showCustomMenu = false 
-                                clipboard.setPrimaryClip(ClipData.newPlainText("text", value.text.substring(selection.min, selection.max)))
-                                val newText = value.text.removeRange(selection.min, selection.max)
-                                value = value.copy(text = newText, selection = TextRange(selection.min))
-                                vm.updateText(newText)
-                            }
-                        }
-                        
-                        EditorMenu("粘贴", Icons.Default.ContentPaste) { 
-                            showCustomMenu = false 
-                            val clip = clipboard.primaryClip
-                            if (clip != null && clip.itemCount > 0) {
-                                val pasteText = clip.getItemAt(0).text?.toString() ?: ""
-                                val start = selection.min
-                                val end = selection.max
-                                val newText = value.text.replaceRange(start, end, pasteText)
-                                value = value.copy(text = newText, selection = TextRange(start + pasteText.length))
-                                vm.updateText(newText)
-                            }
-                        }
-                        
-                        EditorMenu("全选", Icons.Default.SelectAll) {
-                            showCustomMenu = false
-                            value = value.copy(selection = TextRange(0, value.text.length))
-                        }
-                        
-                        EditorMenu("搜索", Icons.Default.Search) {
-                            showCustomMenu = false
-                            if (hasSelection) {
-                                findQuery = value.text.substring(selection.min, selection.max)
-                                showFind = true
-                            }
-                        }
-
-                        EditorMenu("翻译 / 插件", Icons.Default.Build) {
-                            showCustomMenu = false
-                            if (hasSelection) {
-                                val textToTranslate = value.text.substring(selection.min, selection.max)
-                                Toast.makeText(context, "翻译: $textToTranslate", Toast.LENGTH_SHORT).show()
-                            } else {
-                                Toast.makeText(context, "请先选中文字", Toast.LENGTH_SHORT).show()
-                            }
-                        }
-                    }
-                }
-            }
+// 👇 替换后的悬浮菜单（只要选中文字就出现）
+androidx.compose.animation.AnimatedVisibility(
+    visible = showFloatMenu,
+    enter = androidx.compose.animation.fadeIn(),
+    exit = androidx.compose.animation.fadeOut(),
+    modifier = Modifier
+        .align(Alignment.TopCenter)
+        .padding(top = 60.dp) // 悬浮在顶部附近，不挡字
+) {
+    Row(
+        Modifier
+            .background(SunColors.Surface4, RoundedCornerShape(8.dp))
+            .shadow(4.dp, RoundedCornerShape(8.dp))
+            .padding(horizontal = 4.dp, vertical = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        val sel = value.selection
+        val hasSel = sel.length > 0
+        
+        if (hasSel) {
+            TextButton(onClick = { 
+                clipboard.setPrimaryClip(ClipData.newPlainText("text", value.text.substring(sel.min, sel.max)))
+                showFloatMenu = false
+            }) { Text("复制", fontSize = 12.sp, color = SunColors.TextPrimary) }
+            
+            TextButton(onClick = { 
+                val newText = value.text.removeRange(sel.min, sel.max)
+                value = value.copy(text = newText, selection = TextRange(sel.min))
+                showFloatMenu = false
+            }) { Text("剪切", fontSize = 12.sp, color = SunColors.TextPrimary) }
+            
+            TextButton(onClick = { 
+                findQuery = value.text.substring(sel.min, sel.max)
+                showFind = true
+                showFloatMenu = false
+            }) { Text("搜索", fontSize = 12.sp, color = SunColors.TextPrimary) }
+            
+            TextButton(onClick = { 
+                Toast.makeText(context, "翻译选中文字", Toast.LENGTH_SHORT).show()
+                showFloatMenu = false
+            }) { Text("翻译", fontSize = 12.sp, color = SunColors.Accent) }
+        }
+    }
+}
 
             // ---------------- 继续载入 ----------------
             if (state.hasMore && !state.loading && (state.loadingMore || state.loadedBytes >= AUTO_GROW_LIMIT)) {
