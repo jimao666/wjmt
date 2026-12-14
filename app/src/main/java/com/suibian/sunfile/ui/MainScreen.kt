@@ -977,12 +977,11 @@ is Viewer.Web -> WebPreviewOverlay(
     file = v.file,
     onClose = { closeViewer() },
     onEdit = {
-        // 👇 修复重叠：点编辑直接退栈销毁预览层
+        // 先销毁预览层
         viewer = null
         viewerStack = emptyList()
-        if (page == Page.ViewerPage) goBack()
         
-        // 然后再打开编辑器
+        // 再唤起编辑器 (MainScreen 顶部的 LaunchedEffect 会自动接管路由跳转)
         editorOrigin = Offset.Zero
         editorTarget = v.file
     }
