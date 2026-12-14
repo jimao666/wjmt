@@ -46,6 +46,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.nativeCanvas
@@ -213,10 +214,10 @@ fun EditorOverlay(
     var previewOpen by remember { mutableStateOf(false) }
     var encodingMenu by remember { mutableStateOf(false) }
 
-    // 自定义长按菜单状态
+    // 👇 自定义长按菜单状态
     var showCustomMenu by remember { mutableStateOf(false) }
     var customMenuOffset by remember { mutableStateOf(Offset.Zero) }
-    
+
     var burstKey by remember { mutableIntStateOf(0) }
     var completion by remember { mutableStateOf<CompletionResult?>(null) }
     var completionIndex by remember { mutableIntStateOf(0) }
@@ -527,15 +528,15 @@ fun EditorOverlay(
                             }
                             EditorMenu("选中当前行", Icons.Default.FormatLineSpacing) { menuOpen = false; selectLines(caretLine) }
                             
-                            // 👇 修复十六进制闪退/白屏
+                            // 👇 十六进制编辑器
                             EditorMenu("十六进制编辑器", Icons.Default.FormatLineSpacing) { 
                                 menuOpen = false
                                 visible = false
                                 scope.launch {
-                                    delay(200)
+                                    delay(350) 
                                     vm.reset()
                                     onClose()
-                                    delay(50)
+                                    delay(100) 
                                     onOpenHex(state.file ?: file)
                                 }
                             }
@@ -672,7 +673,7 @@ fun EditorOverlay(
                                 .onFocusChanged { if (!it.isFocused) completion = null }
                                 .onPreviewKeyEvent { onKeyEvent(it) }
                                 .padding(horizontal = 10.dp, vertical = topPad)
-                                // 👇 长按拦截，触发咱们的自定义菜单
+                                // 👇 核心：拦截长按手势，触发自定义悬浮菜单
                                 .pointerInput(Unit) {
                                     detectTapGestures(onLongPress = { offset ->
                                         customMenuOffset = offset
@@ -693,7 +694,6 @@ fun EditorOverlay(
                 }
 
                 val comp = completion
-                // 👇 修复作用域冲突：去掉动画，用 Box 直接稳定包裹
                 if (comp != null) {
                     Box(
                         modifier = Modifier
@@ -747,8 +747,8 @@ fun EditorOverlay(
                         }
                     }
                 }
-                
-                // 👇 自定义长按菜单（复刻 MT）
+
+                // 👇 自定义长按悬浮菜单 UI
                 if (showCustomMenu) {
                     DropdownMenu(
                         expanded = showCustomMenu,
@@ -803,9 +803,16 @@ fun EditorOverlay(
                             }
                         }
 
+                        // 👇 翻译/插件
                         EditorMenu("翻译 / 插件", Icons.Default.Build) {
                             showCustomMenu = false
-                            Toast.makeText(context, "插件执行中", Toast.LENGTH_SHORT).show()
+                            if (hasSelection) {
+                                val textToTranslate = value.text.substring(selection.min, selection.max)
+                                Toast.makeText(context, "翻译: $textToTranslate", Toast.LENGTH_SHORT).show()
+                                // 这里后续接入大模型 API 或者插件
+                            } else {
+                                Toast.makeText(context, "请先选中文字", Toast.LENGTH_SHORT).show()
+                            }
                         }
                     }
                 }
@@ -881,8 +888,8 @@ fun EditorOverlay(
                                         val start = matches[findIndex]
                                         if (start >= 0 && start + findQuery.length <= value.text.length) {
                                             val newText = value.text.replaceRange(start, start + findQuery.length, replaceQuery)
-                                            // 👇 修复撤销不亮：直接更新本地 value，靠 LaunchedEffect 自动同步，完美记录撤销栈！
                                             value = value.copy(text = newText, selection = TextRange(start + replaceQuery.length))
+                                            vm.updateText(newText)
                                         }
                                     }
                                 },
@@ -895,8 +902,8 @@ fun EditorOverlay(
                                     if (findQuery.isNotEmpty()) {
                                         val newText = value.text.replace(findQuery, replaceQuery)
                                         if (newText != value.text) {
-                                            // 👇 同上，自动同步记录撤销
                                             value = value.copy(text = newText)
+                                            vm.updateText(newText)
                                         }
                                     }
                                 },
@@ -1031,8 +1038,19 @@ fun EditorOverlay(
         )
     }
 
+    // 👇 修复重叠：用 Dialog 隔离预览层
     if (previewOpen) {
-        com.suibian.sunfile.ui.PreviewOverlay(file = state.file ?: file, content = value.text, markdown = state.lang == Lang.MARKDOWN, onClose = { previewOpen = false })
+        Dialog(
+            onDismissRequest = { previewOpen = false },
+            properties = DialogProperties(usePlatformDefaultWidth = false)
+        ) {
+            com.suibian.sunfile.ui.PreviewOverlay(
+                file = state.file ?: file, 
+                content = value.text, 
+                markdown = state.lang == Lang.MARKDOWN, 
+                onClose = { previewOpen = false }
+            )
+        }
     }
 }
 
