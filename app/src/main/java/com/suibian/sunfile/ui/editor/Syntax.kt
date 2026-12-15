@@ -1,4 +1,4 @@
-package com.suibian.sunfile.ui
+package com.suibian.sunfile.ui.editor
 
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.AnnotatedString
