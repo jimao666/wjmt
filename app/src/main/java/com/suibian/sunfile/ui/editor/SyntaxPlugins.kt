@@ -513,10 +513,7 @@ object SyntaxPlugins {
 
 /** 每个转换器独立持有主题和结果。主题改变时创建新实例，不复用旧主题的分词。 */
 fun syntaxTokenTransformation(plugin: SyntaxPlugin, isDark: Boolean): VisualTransformation =
-    syntaxTokenTransformation(plugin, (if (isDark) darkPalette else lightPalette)!!)
-
-internal val lightPalette: Map<String, Color> = syntaxPalette.mapValues { Color(it.value.first) }
-internal val darkPalette: Map<String, Color> = syntaxPalette.mapValues { Color(it.value.second) }
+    AsyncSyntaxTransformation(plugin, if (isDark) syntaxPalette.mapValues { Color(it.value.second) } else syntaxPalette.mapValues { Color(it.value.first) })
 
 /** 兼容旧调用：直接用 CodeColors 作为未显式配色 scope 的兜底。 */
 fun syntaxTokenTransformation(
