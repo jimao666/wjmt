@@ -27,6 +27,7 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -212,7 +213,7 @@ fun EditorOverlay(
     var fontSize by remember(file) { mutableIntStateOf(prefs.editorFontSize) }
     val liveFontSize by rememberUpdatedState(fontSize)
     var zoomPreview by remember { mutableFloatStateOf(1f) }
-    var wrap by remember(file) { mutableStateOf(prefs.editorWrap) }
+    var wrap by remember(file) { mutableStateOf(true) }
     var lineNumbers by remember(file) { mutableStateOf(prefs.editorLineNumbers) }
     var giantToastShown by remember(file) { mutableStateOf(false) }
     var limitToastShown by remember(file) { mutableStateOf(false) }
@@ -223,6 +224,8 @@ fun EditorOverlay(
     var pageVisualStart by remember(file) { mutableIntStateOf(0) }
     var loadProgress by remember(file) { mutableStateOf(0f) }
     var loadingChunk by remember(file) { mutableStateOf(false) }
+    var scrollbarVisible by remember(file) { mutableStateOf(false) }
+    var scrollbarTimer by remember(file) { mutableIntStateOf(0) }
     var fullVersion by remember(file) { mutableIntStateOf(0) }
     var editedDirty by remember(file) { mutableStateOf(false) }
     var pendingPageTarget by remember(file) { mutableIntStateOf(-1) }
@@ -528,6 +531,7 @@ fun EditorOverlay(
 
     LaunchedEffect(file) {
         visible = true
+        vm.setEncoding("UTF-8")
         vm.open(file)
     }
 
@@ -754,6 +758,15 @@ fun EditorOverlay(
     val topPadPx = with(density) { 8.dp.toPx() }
     val vScroll = rememberScrollState()
     val hScroll = rememberScrollState()
+    // 滚动条：滚动时显示，停止后隐藏；提供可拖动滑块，不覆盖正文（右侧/底部 8dp）
+    var scrollDragActive by remember { mutableStateOf(false) }
+    LaunchedEffect(vScroll.value, hScroll.value) {
+        scrollbarVisible = true
+        scrollbarTimer++
+        val token = scrollbarTimer
+        delay(900)
+        if (token == scrollbarTimer && !scrollDragActive) scrollbarVisible = false
+    }
     
     val textColor = Color.Black
     val codeBgColor = Color.White
@@ -764,7 +777,11 @@ fun EditorOverlay(
             color = textColor,
             fontSize = fontSize.sp,
             lineHeight = lineHeight,
-            fontFamily = FontFamily.Monospace
+            fontFamily = FontFamily.Monospace,
+            lineHeightStyle = androidx.compose.ui.text.style.LineHeightStyle(
+                alignment = androidx.compose.ui.text.style.LineHeightStyle.Alignment.Center,
+                trim = androidx.compose.ui.text.style.LineHeightStyle.Trim.None
+            )
         )
     }
     val plugin = remember(state.plugin) { SyntaxPlugins.byId(state.plugin) }
@@ -960,8 +977,9 @@ val displayTotal = totalLines
                         if (lineNumbers) {
                             val topPadPx = with(density) { topPad.toPx() }
                             val measurer = rememberTextMeasurer()
-                            val baselinePx = remember(textStyle, measurer) {
-                                runCatching { measurer.measure(AnnotatedString("0"), textStyle).firstBaseline }.getOrDefault(lineHpx * 0.78f)
+                            val baselinePx = remember(textStyle, measurer, fontSize) {
+                                val measured = runCatching { measurer.measure(AnnotatedString("0"), textStyle, constraints = androidx.compose.ui.unit.Constraints()) }.getOrNull()
+                                measured?.firstBaseline?.takeIf { it > 0f } ?: (lineHpx * 0.5f)
                             }
                             LineGutter(
                                 scrollState = vScroll, lineHeightPx = lineHpx, topPaddingPx = topPadPx, baselinePx = baselinePx,
@@ -1014,6 +1032,7 @@ val displayTotal = totalLines
                                 modifier = Modifier.fillMaxSize().heightIn(min = minFieldHeight)
                                     .verticalScroll(vScroll)
                                     .then(if (wrapMode) Modifier else Modifier.horizontalScroll(hScroll))
+                                    .padding(end = 10.dp, bottom = 10.dp)
                                     .onFocusChanged { if (!it.isFocused) completion = null }
                                     .onPreviewKeyEvent { onKeyEvent(it) }
                                     .padding(horizontal = 10.dp, vertical = topPad)
@@ -1221,6 +1240,19 @@ val displayTotal = totalLines
                         val left = 10.dp.value * density.density + rect.left - hScroll.value
                         if (left < 0f || left > with(density) { maxWidth.toPx() }) hScroll.scrollTo((hScroll.value + left - 40f).toInt().coerceAtLeast(0))
                     }
+                }
+
+                if (scrollbarVisible || scrollDragActive) {
+                    VerticalEditorScrollbar(
+                        scrollState = vScroll,
+                        modifier = Modifier.align(Alignment.CenterEnd).fillMaxHeight().width(8.dp).padding(top = 4.dp, bottom = 4.dp),
+                        onDrag = { scrollDragActive = it }
+                    )
+                    HorizontalEditorScrollbar(
+                        scrollState = hScroll,
+                        modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(8.dp).padding(start = when { lineNumbers -> 50.dp; else -> 0.dp }, end = 10.dp),
+                        onDrag = { scrollDragActive = it }
+                    )
                 }
 
                 // 分页自动续页：只根据页尾与已加载文档判断，避免重复触发
@@ -1580,6 +1612,58 @@ private fun lineStartsForGutter(offset: Int, starts: IntArray): Int {
     var lo = 0; var hi = starts.lastIndex
     while (lo < hi) { val mid = (lo + hi + 1) ushr 1; if (starts[mid] <= offset) lo = mid else hi = mid - 1 }
     return lo
+}
+
+@Composable
+private fun VerticalEditorScrollbar(
+    scrollState: androidx.compose.foundation.ScrollState,
+    modifier: Modifier = Modifier,
+    onDrag: (Boolean) -> Unit
+) {
+    BoxWithConstraints(modifier.background(Color(0x22000000), RoundedCornerShape(4.dp)).pointerInput(scrollState.maxValue) {
+        detectVerticalDragGestures(
+            onDragStart = { onDrag(true) },
+            onDragEnd = { onDrag(false) },
+            onDragCancel = { onDrag(false) },
+            onVerticalDrag = { change, drag ->
+                change.consume()
+                val range = scrollState.maxValue.coerceAtLeast(1)
+                val delta = drag * range / size.height.coerceAtLeast(1)
+                scrollState.dispatchRawDelta(delta)
+            }
+        )
+    }) {
+        val fraction = if (scrollState.maxValue > 0) (scrollState.value.toFloat() / scrollState.maxValue).coerceIn(0f, 1f) else 0f
+        val thumbH = 28.dp.coerceAtMost(maxHeight)
+        val travel = (maxHeight - thumbH).coerceAtLeast(0.dp)
+        Box(Modifier.width(maxWidth).height(thumbH).offset(y = travel * fraction).padding(1.dp).background(Color(0x88000000), RoundedCornerShape(4.dp)))
+    }
+}
+
+@Composable
+private fun HorizontalEditorScrollbar(
+    scrollState: androidx.compose.foundation.ScrollState,
+    modifier: Modifier = Modifier,
+    onDrag: (Boolean) -> Unit
+) {
+    BoxWithConstraints(modifier.background(Color(0x22000000), RoundedCornerShape(4.dp)).pointerInput(scrollState.maxValue) {
+        detectHorizontalDragGestures(
+            onDragStart = { onDrag(true) },
+            onDragEnd = { onDrag(false) },
+            onDragCancel = { onDrag(false) },
+            onHorizontalDrag = { change, drag ->
+                change.consume()
+                val range = scrollState.maxValue.coerceAtLeast(1)
+                val delta = drag * range / size.width.coerceAtLeast(1)
+                scrollState.dispatchRawDelta(delta)
+            }
+        )
+    }) {
+        val fraction = if (scrollState.maxValue > 0) (scrollState.value.toFloat() / scrollState.maxValue).coerceIn(0f, 1f) else 0f
+        val thumbW = 28.dp.coerceAtMost(maxWidth)
+        val travel = (maxWidth - thumbW).coerceAtLeast(0.dp)
+        Box(Modifier.height(maxHeight).width(thumbW).offset(x = travel * fraction).padding(1.dp).background(Color(0x88000000), RoundedCornerShape(4.dp)))
+    }
 }
 
 @Composable
