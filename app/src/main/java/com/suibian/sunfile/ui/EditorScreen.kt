@@ -316,25 +316,29 @@ fun EditorOverlay(
     var zoomAnchor by remember { mutableStateOf<Pair<Float, Float>?>(null) }
 
     val clipboard = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as ClipboardManager
+    val cursorHistory = remember(file) { mutableStateListOf<Int>() }
+    var cursorHistoryIndex by remember(file) { mutableIntStateOf(-1) }
+    var cursorHistoryGuard by remember(file) { mutableStateOf(false) }
 
+    // 光标位置历史：只在真正落到新位置时记录；跳转期间用 guard 屏蔽，避免污染历史栈
     LaunchedEffect(value.selection) {
         if (value.selection.collapsed) showFloatMenu = false
-        if (!cursorHistoryGuard) {
-            val off = pageStart + value.selection.end
-            if (cursorHistory.isEmpty() || cursorHistory.lastOrNull() != off) {
-                cursorHistory.add(off)
-                if (cursorHistory.size > 100) cursorHistory.removeAt(0)
-                cursorHistoryIndex = cursorHistory.lastIndex
-            }
+        if (cursorHistoryGuard) {
+            cursorHistoryGuard = false
+            return@LaunchedEffect
         }
-        cursorHistoryGuard = false
+        val off = pageStart + value.selection.end
+        if (cursorHistoryIndex >= 0 && cursorHistory.getOrNull(cursorHistoryIndex) == off) return@LaunchedEffect
+        if (cursorHistoryIndex < cursorHistory.lastIndex) {
+            while (cursorHistory.size > cursorHistoryIndex + 1) cursorHistory.removeAt(cursorHistory.lastIndex)
+        }
+        cursorHistory.add(off)
+        if (cursorHistory.size > 100) cursorHistory.removeAt(0)
+        cursorHistoryIndex = cursorHistory.lastIndex
     }
 
     val undo = remember(file) { mutableStateListOf<EditorDelta>() }
     val redo = remember(file) { mutableStateListOf<EditorDelta>() }
-    val cursorHistory = remember(file) { mutableStateListOf<Int>() }
-    var cursorHistoryIndex by remember(file) { mutableIntStateOf(-1) }
-    var cursorHistoryGuard by remember(file) { mutableStateOf(false) }
 
     fun editedLen(): Int = if (pagedMode) fullSb.length else value.text.length
     fun editedFullString(): String = if (pagedMode) fullSb.toString() else value.text
@@ -507,7 +511,12 @@ fun EditorOverlay(
             cursorHistoryIndex = 0
             return
         }
+        if (cursorHistoryIndex < 0) cursorHistoryIndex = cursorHistory.lastIndex
         val n = (cursorHistoryIndex + delta).coerceIn(0, cursorHistory.lastIndex)
+        if (n == cursorHistoryIndex) {
+            Toast.makeText(context, if (delta < 0) "已是最早位置" else "已是最新位置", Toast.LENGTH_SHORT).show()
+            return
+        }
         cursorHistoryIndex = n
         val target = cursorHistory[n].coerceIn(0, editedLen())
         cursorHistoryGuard = true
@@ -515,12 +524,6 @@ fun EditorOverlay(
         val local = (target - pageStart).coerceIn(0, value.text.length)
         value = TextFieldValue(value.text, TextRange(local))
         reveal = local
-    }
-
-    fun targetLineRange(): IntRange {
-        val a = lineIndexOf(value.text, value.selection.min)
-        val b = lineIndexOf(value.text, value.selection.max)
-        return a..b
     }
 
     fun copyLine() {
@@ -552,7 +555,7 @@ fun EditorOverlay(
     }
 
     fun clearLine() {
-        val lines = value.text.split('\n')
+        val lines = value.text.split('\n').toMutableList()
         val a = lineIndexOf(value.text, value.selection.min) - 1
         val b = lineIndexOf(value.text, value.selection.max) - 1
         for (i in a..b) lines[i] = ""
