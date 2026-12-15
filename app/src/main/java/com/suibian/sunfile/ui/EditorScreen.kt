@@ -96,8 +96,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import java.io.File
 import kotlin.math.cos
 import kotlin.math.min
@@ -512,16 +510,9 @@ fun EditorOverlay(
 
     // 自动加载剩余块，保证总行数跟 MT 一致
     // 按需加载：先展示首段；滚动接近尾部或窗口需要更多字符时再拉下一段，不阻塞主线程。
-    val pageLoadLock = remember(file) { Mutex() }
     fun ensureLoaded(fullOffset: Int, allowMore: Boolean = false) {
         if (state.hasMore && !state.loadingMore && allowMore && editedLen() < AUTO_DISPLAY_LIMIT) {
             vm.loadMore { chunk -> appendChunk(chunk, manual = false) }
-        }
-    }
-    LaunchedEffect(vScroll.value, vScroll.maxValue, pagedMode, fullVersion, state.hasMore, state.loadingMore) {
-        if (!pagedMode || state.loading || state.loadingMore || !state.hasMore) return@LaunchedEffect
-        if (vScroll.maxValue > 0 && vScroll.value >= vScroll.maxValue - lineHpx * 3) {
-            ensureLoaded(pageStart + value.text.length, allowMore = true)
         }
     }
 
@@ -1228,7 +1219,7 @@ val displayTotal = totalLines
                     }
                     if (!wrapMode) {
                         val left = 10.dp.value * density.density + rect.left - hScroll.value
-                        if (left < 0f || left > maxWidth.toPx()) hScroll.scrollTo((hScroll.value + left - 40f).toInt().coerceAtLeast(0))
+                        if (left < 0f || left > with(density) { maxWidth.toPx() }) hScroll.scrollTo((hScroll.value + left - 40f).toInt().coerceAtLeast(0))
                     }
                 }
 
@@ -1650,7 +1641,7 @@ private fun LineGutter(
                 if (localLine == lastNumber) continue
                 lastNumber = localLine
                 val logical = pageStartLine + localLine - 1
-                val y = topPaddingPx + layout.getLineBaseline(row) - scroll
+                val y = topPaddingPx + layout.getLineTop(row) + baselinePx - scroll
                 if (y < -lineHeightPx || y > size.height + lineHeightPx) continue
                 paint.color = when {
                     logical - 1 == activeLine -> activeColor
