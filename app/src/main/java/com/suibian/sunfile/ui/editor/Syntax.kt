@@ -1,4 +1,4 @@
-package com.suibian.sunfile.ui.editor
+package com.suibian.sunfile.ui
 
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.AnnotatedString
@@ -1041,17 +1041,12 @@ object Syntax {
         return b.toAnnotatedString()
     }
 
+    /**
+     * 签名与返回值不变：内部委托给同包的 syntaxTokenTransformation。
+     * 每次调用都会新建转换器，主题（CodeColors）变化时重新分词；分词在后台线程完成。
+     */
     fun pluginTransformation(plugin: SyntaxPlugin, colors: CodeColors): VisualTransformation =
-        object : VisualTransformation {
-            private var last: String? = null
-            private var cached: AnnotatedString? = null
-            override fun filter(text: AnnotatedString): TransformedText {
-                val raw = text.text
-                val out = if (raw === last && cached != null) cached!! else highlightPlugin(raw, plugin, colors)
-                    .also { last = raw; cached = it }
-                return TransformedText(out, OffsetMapping.Identity)
-            }
-        }
+        syntaxTokenTransformation(plugin, colors)
 
     // ---------------- 格式化 ----------------
 
