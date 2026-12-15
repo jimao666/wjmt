@@ -894,7 +894,8 @@ fun EditorOverlay(
                     }
                 }
                 
-                val displayTotal = if (wrapMode && layout != null) (if (pagedMode) pageVisualStart + layout.lineCount else layout.lineCount) else totalLines
+                val currentLayout = layout
+val displayTotal = if (wrapMode && currentLayout != null) (if (pagedMode) pageVisualStart + currentLayout.lineCount else currentLayout.lineCount) else totalLines
                 Row(
                     Modifier.fillMaxWidth().height(24.dp).background(SunColors.Surface1).padding(horizontal = 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -994,7 +995,7 @@ fun EditorOverlay(
                             LineGutter(
                                 scrollState = vScroll, lineHeightPx = lineHpx, topPaddingPx = topPadPx, baselinePx = baselinePx,
                                 totalLines = totalLines,
-                                activeLine = if (wrapMode && layout != null) layout.getLineForOffset(value.selection.end.coerceIn(0, value.text.length)) else caretLine - 1,
+                                activeLine = if (wrapMode) (layout?.getLineForOffset(value.selection.end.coerceIn(0, value.text.length)) ?: (caretLine - 1)) else caretLine - 1,
                                 layout = if (wrapMode) layout else null,
                                 pageStartLine = pageStartLine,
                                 pageVisualStart = pageVisualStart,
@@ -1008,8 +1009,8 @@ fun EditorOverlay(
                                             val line = if (wrapMode && l != null) {
                                                 val row = ((pos.y + vScroll.value - topPadPx) / lineHpx).toInt().coerceAtLeast(0)
                                                 val off = runCatching {
-                                                    l.getOffsetForPosition(Offset(0f, row * lineHeightPx + lineHeightPx * 0.5f))
-                                                }.getOrNull() ?: return@detectTapGestures
+    l.getOffsetForPosition(Offset(0f, row * lineHpx + lineHpx * 0.5f))
+}.getOrNull() ?: return@detectTapGestures
                                                 lineOfOffset(pageStart + off)
                                             } else {
                                                 pageStartLine + ((pos.y + vScroll.value - topPadPx) / lineHpx).toInt()
