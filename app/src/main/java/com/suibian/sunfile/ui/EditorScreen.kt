@@ -1530,6 +1530,7 @@ private fun BatchOperationDialog(
     var scopeIndex by remember { mutableIntStateOf(0) }
     val ops = listOf("批量添加行前缀", "批量添加行后缀", "整行排序", "整行去重")
     val scopes = listOf("全部行", "选中范围")
+
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = SunColors.Surface4,
