@@ -82,6 +82,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.compose.ui.text.style.TextAlign
 import com.suibian.sunfile.data.AppPrefs
 import com.suibian.sunfile.data.FileRepo
 import com.suibian.sunfile.data.Revision
@@ -95,6 +96,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.io.File
 import kotlin.math.cos
 import kotlin.math.min
@@ -109,22 +112,7 @@ private const val PAGE_MODE_THRESHOLD = 1_000_000
 private const val PAGE_LINES = 500
 private const val PAGE_MAX_CHARS = 100_000
 private const val BINARY_SNIFF_BYTES = 8_192
-
-private fun looksLikeBinary(file: File): Boolean = runCatching {
-    if (file.length() == 0L) return@runCatching false
-    file.inputStream().use { ins ->
-        val buf = ByteArray(BINARY_SNIFF_BYTES)
-        val n = ins.read(buf)
-        if (n <= 0) return@runCatching false
-        var suspicious = 0
-        for (i in 0 until n) {
-            val b = buf[i]
-            if (b == 0.toByte()) return@runCatching true
-            if (b < 9 || b in 14..31) suspicious++
-        }
-        suspicious * 100 > n * 30
-    }
-}.getOrDefault(false)
+private const val INDEX_CHUNK_CHARS = 128_000
 
 private class LineInfo(val offsets: IntArray, val maxLine: Int)
 
@@ -235,11 +223,12 @@ fun EditorOverlay(
     val fullSb = remember(file) { StringBuilder() }
     var pageStart by remember(file) { mutableIntStateOf(0) }
     var pageVisualStart by remember(file) { mutableIntStateOf(0) }
+    var loadProgress by remember(file) { mutableStateOf(0f) }
+    var loadingChunk by remember(file) { mutableStateOf(false) }
     var fullVersion by remember(file) { mutableIntStateOf(0) }
     var editedDirty by remember(file) { mutableStateOf(false) }
     var pendingPageTarget by remember(file) { mutableIntStateOf(-1) }
     var truncAction by remember(file) { mutableStateOf<(() -> Unit)?>(null) }
-    var binaryFile by remember(file) { mutableStateOf<Boolean?>(null) }
     var showSymbolBar by remember(file) { mutableStateOf(true) }
     var batchOpOpen by remember { mutableStateOf(false) }
     var bookmarks by remember(file) { mutableStateOf(setOf<Int>()) }
@@ -247,23 +236,20 @@ fun EditorOverlay(
     var lineInfo by remember(file) { mutableStateOf(LineInfo(intArrayOf(0), 0)) }
     var editToolsOpen by remember { mutableStateOf(false) }
 
-    LaunchedEffect(value.text, fullVersion) {
-        val paged = pagedMode
-        if ((paged && fullSb.length > 60_000) || (!paged && value.text.length > 60_000)) delay(250)
+    LaunchedEffect(file, state.syncToken, state.loading, state.text.length, value.text.length, fullVersion) {
+        val snapshot = if (pagedMode) runCatching { fullSb.toString() }.getOrDefault("") else value.text
+        if (snapshot.length > 60_000) delay(200)
         val computed = withContext(Dispatchers.Default) {
-            fun scan(seq: CharSequence, len: Int): LineInfo {
-                val offsets = IntArray(1 + seq.count { it == '\n' })
-                var n = 1
-                var longest = 0
-                var cur = 0
-                for (i in 0 until len) {
-                    val c = seq[i]
-                    if (c == '\n') { if (cur > longest) longest = cur; cur = 0; offsets[n++] = i + 1 } else cur++
-                }
-                if (cur > longest) longest = cur
-                return LineInfo(offsets, longest)
+            val offsets = IntArray(1 + snapshot.count { it == '\n' })
+            var n = 1
+            var longest = 0
+            var cur = 0
+            for (i in 0 until snapshot.length) {
+                val c = snapshot[i]
+                if (c == '\n') { if (cur > longest) longest = cur; cur = 0; offsets[n++] = i + 1 } else cur++
             }
-            if (paged) scan(fullSb, fullSb.length) else scan(value.text, value.text.length)
+            if (cur > longest) longest = cur
+            LineInfo(offsets, longest)
         }
         lineInfo = computed
         if (computed.maxLine > GIANT_LINE_LIMIT && !giantToastShown) {
@@ -283,7 +269,8 @@ fun EditorOverlay(
         return lo + 1
     }
     val pageStartLine = lineOfOffset(pageStart)
-    val pageLineCount = remember(value.text) { value.text.count { it == '\n' } + 1 }
+    val pageEnd = pageStart + value.text.length
+    val pageLineCount = lineOfOffset((pageEnd - 1).coerceAtLeast(pageStart)) - pageStartLine + 1
     var layout by remember(file) { mutableStateOf<TextLayoutResult?>(null) }
     var reveal by remember(file) { mutableStateOf<Int?>(null) }
     var initialPending by remember(file, initialLine) { mutableStateOf(true) }
@@ -354,24 +341,27 @@ fun EditorOverlay(
     fun loadPage(targetFullOffset: Int) {
         if (!pagedMode) return
         val len = fullSb.length
+        if (len == 0) return
         val target = targetFullOffset.coerceIn(0, len)
-        val line = lineOfOffset(target)
-        val startLine = ((line - 1) / PAGE_LINES) * PAGE_LINES + 1
-        val s = if (startLine - 1 < lineStarts.size) lineStarts[startLine - 1] else 0
-        val endLine = min(lineStarts.size, startLine - 1 + PAGE_LINES)
-        var e = if (endLine >= lineStarts.size) len else lineStarts[endLine]
-        if (e - s > PAGE_MAX_CHARS) {
-            e = s + PAGE_MAX_CHARS
-            val nl = fullSb.indexOf('\n', e)
-            if (nl >= 0 && nl - e < 2_000) e = nl + 1
+        val pageIdx = target / PAGE_MAX_CHARS
+        var s = pageIdx * PAGE_MAX_CHARS
+        var e = min(len, s + PAGE_MAX_CHARS)
+        if (s > 0) {
+            val nl = fullSb.indexOf('\n', s)
+            if (nl >= 0 && nl - s < 2000 && nl + 1 <= target) s = nl + 1
         }
-        if (e > fullSb.length) e = fullSb.length
+        if (e < len) {
+            val nl = fullSb.lastIndexOf('\n', e - 1)
+            if (nl >= s && e - nl < 2000 && nl + 1 > target) e = nl + 1
+        }
+        if (e <= s) e = min(len, s + PAGE_MAX_CHARS)
         pageStart = s
-        pageVisualStart = startLine - 1
+        pageVisualStart = 0
         completion = null
         snippetStops = emptyList()
         val caretAt = target.coerceIn(s, e)
         value = TextFieldValue(fullSb.substring(s, e), TextRange(caretAt - s))
+        reveal = (caretAt - s).coerceIn(0, value.text.length)
     }
 
     fun commit(next: TextFieldValue) {
@@ -412,7 +402,6 @@ fun EditorOverlay(
             fullVersion++
             editedDirty = true
             loadPage(cursorFull)
-            syncFull()
         } else {
             commit(TextFieldValue(next, TextRange(cursorFull.coerceIn(0, next.length))))
         }
@@ -437,7 +426,6 @@ fun EditorOverlay(
                     value = value.copy(text = value.text + chunk, selection = value.selection)
                 } else loadPage(pageStart + value.selection.end)
             }
-            syncFull()
         } else {
             val t = value.text + chunk
             value = value.copy(text = t, selection = value.selection)
@@ -523,9 +511,17 @@ fun EditorOverlay(
     }
 
     // 自动加载剩余块，保证总行数跟 MT 一致
-    LaunchedEffect(state.hasMore, state.loadingMore, file) {
-        if (state.hasMore && !state.loadingMore && editedLen() < AUTO_DISPLAY_LIMIT) {
+    // 按需加载：先展示首段；滚动接近尾部或窗口需要更多字符时再拉下一段，不阻塞主线程。
+    val pageLoadLock = remember(file) { Mutex() }
+    fun ensureLoaded(fullOffset: Int, allowMore: Boolean = false) {
+        if (state.hasMore && !state.loadingMore && allowMore && editedLen() < AUTO_DISPLAY_LIMIT) {
             vm.loadMore { chunk -> appendChunk(chunk, manual = false) }
+        }
+    }
+    LaunchedEffect(vScroll.value, vScroll.maxValue, pagedMode, fullVersion, state.hasMore, state.loadingMore) {
+        if (!pagedMode || state.loading || state.loadingMore || !state.hasMore) return@LaunchedEffect
+        if (vScroll.maxValue > 0 && vScroll.value >= vScroll.maxValue - lineHpx * 3) {
+            ensureLoaded(pageStart + value.text.length, allowMore = true)
         }
     }
 
@@ -541,9 +537,7 @@ fun EditorOverlay(
 
     LaunchedEffect(file) {
         visible = true
-        val bin = withContext(Dispatchers.IO) { looksLikeBinary(file) }
-        binaryFile = bin
-        if (!bin) vm.open(file)
+        vm.open(file)
     }
 
     LaunchedEffect(file, state.syncToken, state.loading, state.file, initialLine) {
@@ -609,7 +603,8 @@ fun EditorOverlay(
         val safe = ((index % matches.size) + matches.size) % matches.size
         findIndex = safe
         val start = matches[safe]
-        if (pagedMode && (start < pageStart || start > pageStart + value.text.length)) {
+        if (pagedMode && (start < pageStart || start + findQuery.length > pageStart + value.text.length)) {
+            if (start + findQuery.length > pageStart + value.text.length) ensureLoaded(start + findQuery.length, allowMore = true)
             loadPage((start + findQuery.length / 2).coerceAtMost(fullSb.length))
         }
         val s0 = (start - pageStart).coerceIn(0, value.text.length)
@@ -895,7 +890,7 @@ fun EditorOverlay(
                 }
                 
                 val currentLayout = layout
-val displayTotal = if (wrapMode && currentLayout != null) (if (pagedMode) pageVisualStart + currentLayout.lineCount else currentLayout.lineCount) else totalLines
+val displayTotal = totalLines
                 Row(
                     Modifier.fillMaxWidth().height(24.dp).background(SunColors.Surface1).padding(horizontal = 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -903,7 +898,7 @@ val displayTotal = if (wrapMode && currentLayout != null) (if (pagedMode) pageVi
                 ) {
                     Text("$caretLine:$caretColumn   $displayTotal 行   ${state.newline}   ${editedLen()} 字符" + if (pagedMode) "  ·  已分页" else "", color = SunColors.TextTertiary, style = NumberStyle)
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        if (value.text != state.baseline) {
+                        if (editedDirty || (!pagedMode && value.text != state.baseline)) {
                             Text("未保存", color = SunColors.Warning, fontSize = 9.sp)
                             Spacer(Modifier.width(8.dp))
                         }
@@ -969,21 +964,6 @@ val displayTotal = if (wrapMode && currentLayout != null) (if (pagedMode) pageVi
                         Spacer(Modifier.height(6.dp))
                         Text(state.error ?: "", color = SunColors.TextTertiary, fontSize = 10.5.sp)
                     }
-                    binaryFile == true -> Column(
-                        Modifier.align(Alignment.Center).padding(24.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally
-                    ) {
-                        Icon(Icons.Default.Memory, null, tint = SunColors.TextSecondary, modifier = Modifier.size(34.dp))
-                        Spacer(Modifier.height(10.dp))
-                        Text("二进制文件", color = SunColors.TextPrimary, fontSize = 15.sp)
-                        Spacer(Modifier.height(6.dp))
-                        Text("该文件不是文本内容，已停止文本渲染以避免闪退。", color = SunColors.TextTertiary, fontSize = 11.sp)
-                        Spacer(Modifier.height(14.dp))
-                        Row {
-                            TextButton(onClick = { onOpenHex(state.file ?: file) }) { Text("用十六进制编辑器打开", color = SunColors.Accent, fontSize = 12.sp) }
-                            TextButton(onClick = { scope.launch { visible = false; delay(200); vm.reset(); onClose() } }) { Text("返回", color = SunColors.TextSecondary, fontSize = 12.sp) }
-                        }
-                    }
                     else -> Row(Modifier.fillMaxSize().graphicsLayer { scaleX = zoomPreview; scaleY = zoomPreview }) {
                         
                         if (lineNumbers) {
@@ -995,11 +975,12 @@ val displayTotal = if (wrapMode && currentLayout != null) (if (pagedMode) pageVi
                             LineGutter(
                                 scrollState = vScroll, lineHeightPx = lineHpx, topPaddingPx = topPadPx, baselinePx = baselinePx,
                                 totalLines = totalLines,
-                                activeLine = if (wrapMode) (layout?.getLineForOffset(value.selection.end.coerceIn(0, value.text.length)) ?: (caretLine - 1)) else caretLine - 1,
-                                layout = if (wrapMode) layout else null,
+                                activeLine = caretLine - 1,
+                                layout = layout,
                                 pageStartLine = pageStartLine,
                                 pageVisualStart = pageVisualStart,
                                 pageLineCount = pageLineCount,
+                                lineStartList = lineStarts, pageStart = pageStart,
                                 bookmarks = bookmarks,
                                 onLongPressLine = { line -> if (line in 1..totalLines) selectLines(line) },
                                 modifier = Modifier.width(42.dp).fillMaxHeight().background(gutterBgColor).pointerInput(totalLines, lineHpx, wrapMode, layout, pageStart) {
@@ -1007,13 +988,12 @@ val displayTotal = if (wrapMode && currentLayout != null) (if (pagedMode) pageVi
                                     detectTapGestures(onLongPress = { pos ->
                                         if (lineHpx > 0f) {
                                             val line = if (wrapMode && l != null) {
-                                                val row = ((pos.y + vScroll.value - topPadPx) / lineHpx).toInt().coerceAtLeast(0)
-                                                val off = runCatching {
-    l.getOffsetForPosition(Offset(0f, row * lineHpx + lineHpx * 0.5f))
-}.getOrNull() ?: return@detectTapGestures
-                                                lineOfOffset(pageStart + off)
+                                                val row = l.getLineForVerticalPosition((pos.y + vScroll.value - topPadPx).coerceAtLeast(0f))
+                                                lineOfOffset(pageStart + l.getLineStart(row))
                                             } else {
-                                                pageStartLine + ((pos.y + vScroll.value - topPadPx) / lineHpx).toInt()
+                                                val row = l?.getLineForVerticalPosition((pos.y + vScroll.value - topPadPx).coerceAtLeast(0f))
+                                                    ?: ((pos.y + vScroll.value - topPadPx) / lineHpx).toInt().coerceAtLeast(0)
+                                                pageStartLine + row
                                             }
                                             if (line in 1..totalLines) selectLines(line)
                                         }
@@ -1050,6 +1030,12 @@ val displayTotal = if (wrapMode && currentLayout != null) (if (pagedMode) pageVi
                             }
                         }
                     }
+                }
+                if (state.loadingMore && pagedMode) {
+                    LinearProgressIndicator(
+                        modifier = Modifier.fillMaxWidth().height(2.dp).align(Alignment.TopCenter),
+                        color = SunColors.Accent
+                    )
                 }
                 if (completion == null && prefs.editorCompletion && !heavyMode && value.selection.collapsed) {
                     Box(
@@ -1228,27 +1214,34 @@ val displayTotal = if (wrapMode && currentLayout != null) (if (pagedMode) pageVi
                     zoomAnchor = null
                 }
 
-                LaunchedEffect(caretLine, caretColumn) {
+                LaunchedEffect(caretLine, caretColumn, layout, wrapMode) {
+                    val l = layout ?: return@LaunchedEffect
+                    if (value.selection.end < 0 || value.selection.end > value.text.length) return@LaunchedEffect
                     val viewH = with(density) { maxHeight.toPx() } - topPadPx * 2
-                    if (viewH <= 0f || lineHpx <= 0f) return@LaunchedEffect
-                    val pageFirstLine = lineOfOffset(pageStart)
-                    val caretY = topPadPx + (caretLine - pageFirstLine).coerceAtLeast(0) * lineHpx
-                    val top = vScroll.value
-                    when {
-                        caretY < top -> vScroll.scrollTo(caretY.toInt().coerceAtLeast(0))
-                        caretY + lineHpx > top + viewH -> vScroll.scrollTo((caretY + lineHpx - viewH).toInt().coerceAtLeast(0))
+                    if (viewH <= 0f) return@LaunchedEffect
+                    val rect = runCatching { l.getCursorRect(value.selection.end.coerceIn(0, value.text.length)) }.getOrNull() ?: return@LaunchedEffect
+                    val top = topPadPx + rect.top - vScroll.value
+                    val bottom = topPadPx + rect.bottom - vScroll.value
+                    if (top < 0f || bottom > viewH) {
+                        val target = if (top < 0f) vScroll.value + top - lineHpx else vScroll.value + bottom - viewH + lineHpx
+                        vScroll.scrollTo(target.toInt().coerceAtLeast(0))
+                    }
+                    if (!wrapMode) {
+                        val left = 10.dp.value * density.density + rect.left - hScroll.value
+                        if (left < 0f || left > maxWidth.toPx()) hScroll.scrollTo((hScroll.value + left - 40f).toInt().coerceAtLeast(0))
                     }
                 }
 
-                // 分页滚动自动下一页
-                LaunchedEffect(vScroll.value, vScroll.maxValue, pagedMode, fullVersion) {
-                    if (!pagedMode) return@LaunchedEffect
-                    if (vScroll.maxValue > 0 && vScroll.value >= vScroll.maxValue - lineHpx * 4) {
-                        val next = pageStart + value.text.length
-                        if (next < fullSb.length) {
-                            loadPage(next)
-                            vScroll.scrollTo(0)
-                        }
+                // 分页自动续页：只根据页尾与已加载文档判断，避免重复触发
+                LaunchedEffect(vScroll.value, vScroll.maxValue, pagedMode, fullVersion, state.hasMore, state.loadingMore) {
+                    if (!pagedMode || state.loadingMore) return@LaunchedEffect
+                    val atEnd = vScroll.maxValue > 0 && vScroll.value >= vScroll.maxValue - lineHpx * 4
+                    if (!atEnd) return@LaunchedEffect
+                    val next = pageStart + value.text.length
+                    if (next < fullSb.length) {
+                        loadPage(next); vScroll.scrollTo(0)
+                    } else if (state.hasMore && editedLen() < AUTO_DISPLAY_LIMIT) {
+                        vm.loadMore { chunk -> appendChunk(chunk, manual = false); loadPage(next) }
                     }
                 }
             }
@@ -1447,7 +1440,10 @@ val displayTotal = if (wrapMode && currentLayout != null) (if (pagedMode) pageVi
             val offset = lineStarts[line - 1]
             showFloatMenu = false
             completion = null
-            if (pagedMode && (offset < pageStart || offset > pageStart + value.text.length)) loadPage(offset)
+            if (pagedMode) {
+                if (offset > pageStart + value.text.length) ensureLoaded(offset, allowMore = true)
+                loadPage(offset)
+            }
             val s0 = (offset - pageStart).coerceIn(0, value.text.length)
             value = TextFieldValue(value.text, TextRange(s0))
             reveal = s0
@@ -1457,7 +1453,7 @@ val displayTotal = if (wrapMode && currentLayout != null) (if (pagedMode) pageVi
     if (saveAsOpen) {
         InputDialog(title = "另存为", label = "文件名", initial = (state.file ?: file).name, confirmText = "保存", onDismiss = { saveAsOpen = false }, onConfirm = { name ->
             saveAsOpen = false
-            vm.saveAs(name, value.text) { ok -> if (ok) burstKey++ }
+            vm.saveAs(name, editedFullString()) { ok -> if (ok) burstKey++ }
         })
     }
 
@@ -1589,6 +1585,12 @@ private data class EditorDelta(
     }
 }
 
+private fun lineStartsForGutter(offset: Int, starts: IntArray): Int {
+    var lo = 0; var hi = starts.lastIndex
+    while (lo < hi) { val mid = (lo + hi + 1) ushr 1; if (starts[mid] <= offset) lo = mid else hi = mid - 1 }
+    return lo
+}
+
 @Composable
 private fun LineGutter(
     scrollState: androidx.compose.foundation.ScrollState,
@@ -1601,6 +1603,8 @@ private fun LineGutter(
     pageStartLine: Int = 1,
     pageVisualStart: Int = 0,
     pageLineCount: Int = 1,
+    lineStartList: IntArray = intArrayOf(0),
+    pageStart: Int = 0,
     bookmarks: Set<Int> = emptySet(),
     onLongPressLine: (Int) -> Unit = {},
     modifier: Modifier = Modifier
@@ -1636,20 +1640,24 @@ private fun LineGutter(
                 drawContext.canvas.nativeCanvas.drawText(realLine.toString(), x, y, paint)
             }
         } else {
-            val firstRow = ((scroll - topPaddingPx) / lineHeightPx).toInt().coerceAtLeast(0)
-            val visibleRows = (size.height / lineHeightPx).toInt() + 2
-            val lastRow = minOf(layout.lineCount - 1, firstRow + visibleRows)
+            val firstRow = layout.getLineForVerticalPosition((scroll - topPaddingPx).coerceAtLeast(0f))
+            val lastRow = layout.getLineForVerticalPosition((scroll - topPaddingPx + size.height).coerceAtLeast(0f))
+            var lastNumber = -1
             for (row in firstRow..lastRow) {
-                if (row < 0) continue
-                val y = topPaddingPx + row * lineHeightPx - scroll + baselinePx
+                if (row < 0 || row >= layout.lineCount) continue
+                val off = layout.getLineStart(row)
+                val localLine = lineStartsForGutter(pageStart + off, lineStartList) - lineStartsForGutter(pageStart, lineStartList) + 1
+                if (localLine == lastNumber) continue
+                lastNumber = localLine
+                val logical = pageStartLine + localLine - 1
+                val y = topPaddingPx + layout.getLineBaseline(row) - scroll
                 if (y < -lineHeightPx || y > size.height + lineHeightPx) continue
-                val visualLine = pageVisualStart + row + 1
                 paint.color = when {
-                    row == activeLine -> activeColor
-                    visualLine in bookmarks -> bookmarkColor
+                    logical - 1 == activeLine -> activeColor
+                    logical in bookmarks -> bookmarkColor
                     else -> normalColor
                 }
-                drawContext.canvas.nativeCanvas.drawText(visualLine.toString(), x, y, paint)
+                drawContext.canvas.nativeCanvas.drawText(logical.toString(), x, y, paint)
             }
         }
     }
