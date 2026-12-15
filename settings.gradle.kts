@@ -23,5 +23,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "SunDocument"
+rootProject.name = "WJ管理器"
 include(":app")
