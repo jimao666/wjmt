@@ -1,4 +1,4 @@
-package com.suibian.sunfile.ui
+package com.suibian.sunfile.ui.editor
 
 import android.content.Context
 import android.os.Handler
@@ -416,8 +416,8 @@ object SyntaxPlugins {
         return File(base, DIR).apply { if (!exists()) mkdirs() }
     }
 
-    fun parseFromJson(raw: String): SyntaxPlugin? = com.suibian.sunfile.ui.parseFromJson(raw)
-    fun parseFromMtsx(raw: String): SyntaxPlugin? = com.suibian.sunfile.ui.parseFromMtsx(raw)
+    fun parseFromJson(raw: String): SyntaxPlugin? = com.suibian.sunfile.ui.editor.parseFromJson(raw)
+    fun parseFromMtsx(raw: String): SyntaxPlugin? = com.suibian.sunfile.ui.editor.parseFromMtsx(raw)
 
     private fun parseFile(name: String, read: () -> String): SyntaxPlugin? = runCatching {
         when (name.substringAfterLast('.', "").lowercase()) {
