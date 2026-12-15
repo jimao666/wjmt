@@ -784,11 +784,9 @@ fun EditorOverlay(
     }
     val plugin = remember(state.plugin) { SyntaxPlugins.byId(state.plugin) }
     val highlight = remember(state.lang, state.plugin, codeColors) {
-        // MT新增：Smali专属高亮规则
-        if (state.lang == Lang.SMALI) Syntax.smaliHighlightTransformation(codeColors)
-        else if (plugin != null) Syntax.pluginTransformation(plugin, codeColors)
-        else Syntax.CodeHighlightTransformation(state.lang, codeColors)
-    }
+    if (plugin != null) Syntax.pluginTransformation(plugin, codeColors)
+    else Syntax.CodeHighlightTransformation(state.lang, codeColors)
+}
 
     CircularReveal(origin = origin, visible = visible, modifier = Modifier.fillMaxSize()) {
         Column(
@@ -1542,24 +1540,40 @@ private fun BatchOperationDialog(
                 Text("选择操作类型", color = SunColors.TextSecondary, fontSize = 13.sp)
                 LazyColumn(modifier = Modifier.heightIn(max = 180.dp)) {
                     items(ops.size) { i ->
-                        RadioButton(
-                            selected = opIndex == i,
-                            onClick = { opIndex = i },
-                            modifier = Modifier.padding(vertical = 4.dp)
-                        )
-                        Text(ops[i], color = SunColors.TextPrimary, fontSize = 13.sp, modifier = Modifier.padding(start = 8.dp))
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            RadioButton(
+                                selected = opIndex == i,
+                                onClick = { opIndex = i },
+                                modifier = Modifier.padding(vertical = 4.dp)
+                            )
+                            Text(
+                                ops[i],
+                                color = SunColors.TextPrimary,
+                                fontSize = 13.sp,
+                                modifier = Modifier.padding(start = 8.dp)
+                            )
+                        }
                     }
                 }
-                Spacer(modifier.height(8.dp))
+
+                Spacer(Modifier.height(8.dp))
+
                 Text("选择操作范围", color = SunColors.TextSecondary, fontSize = 13.sp)
                 LazyColumn(modifier = Modifier.heightIn(max = 120.dp)) {
                     items(scopes.size) { i ->
-                        RadioButton(
-                            selected = scopeIndex == i,
-                            onClick = { scopeIndex = i },
-                            modifier = Modifier.padding(vertical = 4.dp)
-                        )
-                        Text(scopes[i], color = SunColors.TextPrimary, fontSize = 13.sp, modifier = Modifier.padding(start = 8.dp))
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            RadioButton(
+                                selected = scopeIndex == i,
+                                onClick = { scopeIndex = i },
+                                modifier = Modifier.padding(vertical = 4.dp)
+                            )
+                            Text(
+                                scopes[i],
+                                color = SunColors.TextPrimary,
+                                fontSize = 13.sp,
+                                modifier = Modifier.padding(start = 8.dp)
+                            )
+                        }
                     }
                 }
             }
