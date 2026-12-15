@@ -107,7 +107,7 @@ private const val AUTO_GROW_LIMIT = 256_000L
 private const val GIANT_LINE_LIMIT = 8_000
 private const val AUTO_DISPLAY_LIMIT = 8_000_000
 private const val MANUAL_DISPLAY_LIMIT = 16_000_000
-private const val PAGE_MODE_THRESHOLD = 1_000_000
+private const val PAGE_MODE_THRESHOLD = 2_000_000
 private const val PAGE_LINES = 500
 private const val PAGE_MAX_CHARS = 100_000
 private const val BINARY_SNIFF_BYTES = 8_192
@@ -319,10 +319,22 @@ fun EditorOverlay(
 
     LaunchedEffect(value.selection) {
         if (value.selection.collapsed) showFloatMenu = false
+        if (!cursorHistoryGuard) {
+            val off = pageStart + value.selection.end
+            if (cursorHistory.isEmpty() || cursorHistory.lastOrNull() != off) {
+                cursorHistory.add(off)
+                if (cursorHistory.size > 100) cursorHistory.removeAt(0)
+                cursorHistoryIndex = cursorHistory.lastIndex
+            }
+        }
+        cursorHistoryGuard = false
     }
 
     val undo = remember(file) { mutableStateListOf<EditorDelta>() }
     val redo = remember(file) { mutableStateListOf<EditorDelta>() }
+    val cursorHistory = remember(file) { mutableStateListOf<Int>() }
+    var cursorHistoryIndex by remember(file) { mutableIntStateOf(-1) }
+    var cursorHistoryGuard by remember(file) { mutableStateOf(false) }
 
     fun editedLen(): Int = if (pagedMode) fullSb.length else value.text.length
     fun editedFullString(): String = if (pagedMode) fullSb.toString() else value.text
@@ -487,6 +499,73 @@ fun EditorOverlay(
         commit(TextFieldValue(value.text.replaceRange(sel.min, sel.max, insert), TextRange(at)))
         reveal = at
         showFloatMenu = false
+    }
+
+    fun jumpCursorHistory(delta: Int) {
+        if (cursorHistory.isEmpty()) {
+            cursorHistory.add(pageStart + value.selection.end)
+            cursorHistoryIndex = 0
+            return
+        }
+        val n = (cursorHistoryIndex + delta).coerceIn(0, cursorHistory.lastIndex)
+        cursorHistoryIndex = n
+        val target = cursorHistory[n].coerceIn(0, editedLen())
+        cursorHistoryGuard = true
+        if (pagedMode && (target < pageStart || target > pageStart + value.text.length)) loadPage(target)
+        val local = (target - pageStart).coerceIn(0, value.text.length)
+        value = TextFieldValue(value.text, TextRange(local))
+        reveal = local
+    }
+
+    fun targetLineRange(): IntRange {
+        val a = lineIndexOf(value.text, value.selection.min)
+        val b = lineIndexOf(value.text, value.selection.max)
+        return a..b
+    }
+
+    fun copyLine() {
+        val lines = value.text.split('\n')
+        val a = lineIndexOf(value.text, value.selection.min) - 1
+        val b = lineIndexOf(value.text, value.selection.max) - 1
+        clipboard.setPrimaryClip(ClipData.newPlainText("line", lines.subList(a, b + 1).joinToString("\n")))
+        Toast.makeText(context, "已复制行", Toast.LENGTH_SHORT).show()
+    }
+
+    fun cutLine() {
+        val lines = value.text.split('\n')
+        val a = lineIndexOf(value.text, value.selection.min) - 1
+        val b = lineIndexOf(value.text, value.selection.max) - 1
+        clipboard.setPrimaryClip(ClipData.newPlainText("line", lines.subList(a, b + 1).joinToString("\n")))
+        val removeFrom = offsetOfLine(value.text, a + 1)
+        val removeTo = minOf(value.text.length, lineEndOffset(value.text, b + 1) + if (b + 1 < lines.size) 1 else 0)
+        commit(TextFieldValue(value.text.removeRange(removeFrom, removeTo), TextRange(removeFrom.coerceAtMost(value.text.length))))
+        Toast.makeText(context, "已剪切行", Toast.LENGTH_SHORT).show()
+    }
+
+    fun deleteLine() {
+        val lines = value.text.split('\n')
+        val a = lineIndexOf(value.text, value.selection.min) - 1
+        val b = lineIndexOf(value.text, value.selection.max) - 1
+        val removeFrom = offsetOfLine(value.text, a + 1)
+        val removeTo = minOf(value.text.length, lineEndOffset(value.text, b + 1) + if (b + 1 < lines.size) 1 else 0)
+        commit(TextFieldValue(value.text.removeRange(removeFrom, removeTo), TextRange(removeFrom.coerceAtMost(value.text.length))))
+    }
+
+    fun clearLine() {
+        val lines = value.text.split('\n')
+        val a = lineIndexOf(value.text, value.selection.min) - 1
+        val b = lineIndexOf(value.text, value.selection.max) - 1
+        for (i in a..b) lines[i] = ""
+        commit(TextFieldValue(lines.joinToString("\n"), TextRange(0)))
+        Toast.makeText(context, "已清空行", Toast.LENGTH_SHORT).show()
+    }
+
+    fun transformLine(upper: Boolean) {
+        val lines = value.text.split('\n').toMutableList()
+        val a = lineIndexOf(value.text, value.selection.min) - 1
+        val b = lineIndexOf(value.text, value.selection.max) - 1
+        for (i in a..b) lines[i] = if (upper) lines[i].uppercase() else lines[i].lowercase()
+        commit(TextFieldValue(lines.joinToString("\n"), TextRange(0)))
     }
 
     fun selectLines(line: Int) {
@@ -844,6 +923,14 @@ fun EditorOverlay(
                             EditorMenu("字号 +", Icons.Default.Add) { editToolsOpen = false; fontSize = (fontSize + 1).coerceAtMost(28); onEditorPrefs(fontSize, null, null, null) }
                             EditorMenu("字号 −", Icons.Default.Remove) { editToolsOpen = false; fontSize = (fontSize - 1).coerceAtLeast(6); onEditorPrefs(fontSize, null, null, null) }
                             EditorMenu("选中当前行", Icons.Default.FormatLineSpacing) { editToolsOpen = false; selectLines(caretLine) }
+                            EditorMenu("上一个位置", Icons.Default.Undo) { editToolsOpen = false; jumpCursorHistory(-1) }
+                            EditorMenu("下一个位置", Icons.Default.Redo) { editToolsOpen = false; jumpCursorHistory(1) }
+                            EditorMenu("复制行", Icons.Default.ContentCopy) { editToolsOpen = false; copyLine() }
+                            EditorMenu("剪切行", Icons.Default.ContentCut) { editToolsOpen = false; cutLine() }
+                            EditorMenu("删除行", Icons.Default.Delete) { editToolsOpen = false; deleteLine() }
+                            EditorMenu("清空行", Icons.Default.Clear) { editToolsOpen = false; clearLine() }
+                            EditorMenu("转换为大写", Icons.Default.TextFields) { editToolsOpen = false; transformLine(true) }
+                            EditorMenu("转换为小写", Icons.Default.TextFields) { editToolsOpen = false; transformLine(false) }
                             EditorMenu("复制文件路径", Icons.Default.ContentCopy) {
                                 editToolsOpen = false
                                 clipboard.setPrimaryClip(ClipData.newPlainText("path", (state.file ?: file).absolutePath))
@@ -977,10 +1064,7 @@ val displayTotal = totalLines
                         if (lineNumbers) {
                             val topPadPx = with(density) { topPad.toPx() }
                             val measurer = rememberTextMeasurer()
-                            val baselinePx = remember(textStyle, measurer, fontSize) {
-                                val measured = runCatching { measurer.measure(AnnotatedString("0"), textStyle, constraints = androidx.compose.ui.unit.Constraints()) }.getOrNull()
-                                measured?.firstBaseline?.takeIf { it > 0f } ?: (lineHpx * 0.5f)
-                            }
+                            val baselinePx = remember(lineHpx) { lineHpx * 0.78f }
                             LineGutter(
                                 scrollState = vScroll, lineHeightPx = lineHpx, topPaddingPx = topPadPx, baselinePx = baselinePx,
                                 totalLines = totalLines,
@@ -1242,17 +1326,19 @@ val displayTotal = totalLines
                     }
                 }
 
-                if (scrollbarVisible || scrollDragActive) {
+                if ((scrollbarVisible || scrollDragActive) && vScroll.maxValue > 0) {
                     VerticalEditorScrollbar(
                         scrollState = vScroll,
                         modifier = Modifier.align(Alignment.CenterEnd).fillMaxHeight().width(8.dp).padding(top = 4.dp, bottom = 4.dp),
                         onDrag = { scrollDragActive = it }
                     )
-                    HorizontalEditorScrollbar(
-                        scrollState = hScroll,
-                        modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(8.dp).padding(start = when { lineNumbers -> 50.dp; else -> 0.dp }, end = 10.dp),
-                        onDrag = { scrollDragActive = it }
-                    )
+                    if (!wrapMode && hScroll.maxValue > 0) {
+                        HorizontalEditorScrollbar(
+                            scrollState = hScroll,
+                            modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(8.dp).padding(start = when { lineNumbers -> 50.dp; else -> 0.dp }, end = 10.dp),
+                            onDrag = { scrollDragActive = it }
+                        )
+                    }
                 }
 
                 // 分页自动续页：只根据页尾与已加载文档判断，避免重复触发
