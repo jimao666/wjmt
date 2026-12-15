@@ -513,7 +513,7 @@ object SyntaxPlugins {
 
 /** 每个转换器独立持有主题和结果。主题改变时创建新实例，不复用旧主题的分词。 */
 fun syntaxTokenTransformation(plugin: SyntaxPlugin, isDark: Boolean): VisualTransformation =
-    syntaxTokenTransformation(plugin, CodeColors.of(if (isDark) darkPalette else lightPalette))
+    syntaxTokenTransformation(plugin, CodeColors.of(SunColors))
 
 internal val lightPalette: Map<String, Color> = syntaxPalette.mapValues { Color(it.value.first) }
 internal val darkPalette: Map<String, Color> = syntaxPalette.mapValues { Color(it.value.second) }
