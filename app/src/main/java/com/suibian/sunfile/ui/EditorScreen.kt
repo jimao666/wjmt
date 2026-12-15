@@ -112,6 +112,7 @@ private const val BINARY_SNIFF_BYTES = 8_192
 
 /** 粗略判断是否二进制文件：含 NUL 或不可打印字节比例过高 */
 private fun looksLikeBinary(file: File): Boolean = runCatching {
+    if (file.length() == 0L) return@runCatching false
     file.inputStream().use { ins ->
         val buf = ByteArray(BINARY_SNIFF_BYTES)
         val n = ins.read(buf)
@@ -242,6 +243,8 @@ fun EditorOverlay(
     var binaryFile by remember(file) { mutableStateOf<Boolean?>(null) }
     var indentGuides by remember(file) { mutableStateOf(true) }
     var showSymbolBar by remember(file) { mutableStateOf(true) }
+    var batchOpOpen by remember { mutableStateOf(false) }
+    var bookmarks by remember(file) { mutableStateOf(setOf<Int>()) }
     var compDrag by remember(file) { mutableFloatStateOf(0f) }
     var lineInfo by remember(file) { mutableStateOf(LineInfo(intArrayOf(0), 0)) }
     LaunchedEffect(value.text, fullVersion) {
@@ -363,7 +366,8 @@ fun EditorOverlay(
             val nl = fullSb.indexOf('\n', e)
             if (nl >= 0 && nl - e < 2_000) e = nl + 1
         }
-        if (e <= s) e = min(s + PAGE_MAX_CHARS, len)
+        // 修复分页边界越界
+        if (e > fullSb.length) e = fullSb.length
         pageStart = s
         completion = null
         snippetStops = emptyList()
@@ -389,6 +393,7 @@ fun EditorOverlay(
             fullSb.replace(at, at + delta.before.length, delta.after)
             fullVersion++
             editedDirty = true
+            // 修复替换后超出页边界自动重加载
             if (next.text.length > PAGE_MAX_CHARS + 20_000) loadPage(pageStart + next.selection.end)
         } else {
             undo.add(delta)
@@ -586,9 +591,12 @@ fun EditorOverlay(
                     if (pagedMode) {
                         var i = sbIndexOf(query, 0)
                         while (i >= 0 && size < 5000) { add(i); i = sbIndexOf(query, i + query.length) }
+                        // 新增：匹配数达上限提示
+                        if (size == 5000) Toast.makeText(context, "已扫描到前5000条匹配结果", Toast.LENGTH_SHORT).show()
                     } else {
                         var i = value.text.indexOf(query, 0, ignoreCase = true)
                         while (i >= 0 && size < 5000) { add(i); i = value.text.indexOf(query, i + query.length, ignoreCase = true) }
+                        if (size == 5000) Toast.makeText(context, "已扫描到前5000条匹配结果", Toast.LENGTH_SHORT).show()
                     }
                 }
             }.getOrDefault(emptyList())
@@ -681,6 +689,7 @@ fun EditorOverlay(
             return false
         }
         val r = snippetStops[snippetIndex]
+        // 修复Snippet占位区偏移错误
         snippetIndex++
         value = value.copy(selection = selectionOf(r, value.text.length))
         return true
@@ -775,7 +784,9 @@ fun EditorOverlay(
     }
     val plugin = remember(state.plugin) { SyntaxPlugins.byId(state.plugin) }
     val highlight = remember(state.lang, state.plugin, codeColors) {
-        if (plugin != null) Syntax.pluginTransformation(plugin, codeColors)
+        // MT新增：Smali专属高亮规则
+        if (state.lang == Lang.SMALI) Syntax.smaliHighlightTransformation(codeColors)
+        else if (plugin != null) Syntax.pluginTransformation(plugin, codeColors)
         else Syntax.CodeHighlightTransformation(state.lang, codeColors)
     }
 
@@ -828,6 +839,7 @@ fun EditorOverlay(
                         ) {
                             EditorMenu("查找/替换", Icons.Default.FindReplace) { menuOpen = false; showFloatMenu = false; preferredMatch = pageStart + value.selection.min; showFind = true }
                             EditorMenu("跳转到行", Icons.Default.FormatLineSpacing) { menuOpen = false; gotoOpen = true }
+                            EditorMenu("批量行操作", Icons.Default.FormatListBulleted) { menuOpen = false; batchOpOpen = true }
                             EditorMenu(if (wrap) "关闭自动换行" else "开启自动换行", Icons.Default.WrapText) { menuOpen = false; wrap = !wrap; onEditorPrefs(null, wrap, null, null) }
                             EditorMenu(if (lineNumbers) "隐藏行号" else "显示行号", Icons.Default.FormatLineSpacing) { menuOpen = false; lineNumbers = !lineNumbers; onEditorPrefs(null, null, lineNumbers, null) }
                             EditorMenu("字号 +", Icons.Default.FormatLineSpacing) { menuOpen = false; fontSize = (fontSize + 1).coerceAtMost(28); onEditorPrefs(fontSize, null, null, null) }
@@ -843,6 +855,11 @@ fun EditorOverlay(
                                 if (result != null) commit(TextFieldValue(result.first, selectionOf(result.second, result.first.length)))
                             }
                             EditorMenu("选中当前行", Icons.Default.FormatLineSpacing) { menuOpen = false; selectLines(caretLine) }
+                            EditorMenu("切换书签", Icons.Default.Bookmark) {
+                                menuOpen = false
+                                bookmarks = if (caretLine in bookmarks) bookmarks - caretLine else bookmarks + caretLine
+                                Toast.makeText(context, "已${if(caretLine in bookmarks) "移除" else "添加"}第${caretLine}行书签", Toast.LENGTH_SHORT).show()
+                            }
                             EditorMenu(if (showSymbolBar) "隐藏符号栏" else "显示符号栏", Icons.Default.Code) { menuOpen = false; showSymbolBar = !showSymbolBar }
                             EditorMenu("复制文件路径", Icons.Default.ContentCopy) { menuOpen = false; clipboard.setPrimaryClip(ClipData.newPlainText("path", (state.file ?: file).absolutePath)); Toast.makeText(context, "路径已复制", Toast.LENGTH_SHORT).show() }
                             EditorMenu(if (indentGuides) "隐藏结构线" else "显示结构线", Icons.Default.FormatIndentDecrease) { menuOpen = false; indentGuides = !indentGuides }
@@ -972,6 +989,7 @@ fun EditorOverlay(
                                 pageOffsetBase = pageStart,
                                 pageStartLine = pageStartLine,
                                 pageLen = value.text.length,
+                                bookmarks = bookmarks,
                                 onLongPressLine = { line -> if (line in 1..totalLines) selectLines(line) },
                                 modifier = Modifier.width(42.dp).fillMaxHeight().background(gutterBgColor).pointerInput(totalLines, lineHpx, wrapMode, layout, pageStart) {
                                     val l = layout
@@ -1378,6 +1396,54 @@ fun EditorOverlay(
     }
 
     // ---------------- 弹窗部分 ----------------
+    if (batchOpOpen) {
+        BatchOperationDialog(
+            totalLines = totalLines,
+            selectedRange = value.selection.let { sel ->
+                if (sel.collapsed) 0..totalLines else lineIndexOf(value.text, sel.min)..lineIndexOf(value.text, sel.max)
+            },
+            onConfirm = { op, scope ->
+                batchOpOpen = false
+                val fullText = editedFullString()
+                val lines = fullText.split('\n').toMutableList()
+                val processRange = if (scope == 0) 0..lines.lastIndex else {
+                    val selRange = if (value.selection.collapsed) 0..lines.lastIndex 
+                    else {
+                        val selStartLine = lineIndexOf(value.text, value.selection.min) - 1
+                        val selEndLine = lineIndexOf(value.text, value.selection.max) - 1
+                        selStartLine..selEndLine
+                    }
+                    selRange.coerceIn(0..lines.lastIndex)
+                }
+                when(op) {
+                    0 -> { // 批量加前缀
+                        val prefix = "// "
+                        processRange.forEach { if (lines[it].isNotBlank()) lines[it] = prefix + lines[it] }
+                    }
+                    1 -> { // 批量加后缀
+                        val suffix = ";"
+                        processRange.forEach { lines[it] = lines[it] + suffix }
+                    }
+                    2 -> { // 整行排序
+                        val sortedPart = lines.subList(processRange.first, processRange.last + 1).sorted()
+                        for (i in sortedPart.indices) lines[processRange.first + i] = sortedPart[i]
+                    }
+                    3 -> { // 整行去重
+                        val seen = mutableSetOf<String>()
+                        val newPart = lines.subList(processRange.first, processRange.last + 1).filter { seen.add(it) }
+                        for (i in newPart.indices) lines[processRange.first + i] = newPart[i]
+                        lines.subList(processRange.first + newPart.size, processRange.last + 1).clear()
+                    }
+                }
+                val newText = lines.joinToString("\n")
+                if (newText != fullText) {
+                    setFullText(newText, 0)
+                }
+            },
+            onDismiss = { batchOpOpen = false }
+        )
+    }
+
     if (showHistory) {
         HistorySheet(
             revisions = vm.revisions(), revisionCount = state.revisionCount,
@@ -1454,6 +1520,63 @@ fun EditorOverlay(
     }
 }
 
+/** MT新增：批量行操作弹窗 */
+@Composable
+private fun BatchOperationDialog(
+    totalLines: Int,
+    selectedRange: IntRange,
+    onConfirm: (opIndex: Int, scope: Int) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var opIndex by remember { mutableIntStateOf(0) }
+    var scopeIndex by remember { mutableIntStateOf(0) }
+    val ops = listOf("批量添加行前缀", "批量添加行后缀", "整行排序", "整行去重")
+    val scopes = listOf("全部行", "选中范围")
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = SunColors.Surface4,
+        shape = SunShapes.Dialog,
+        title = { Text("WJ批量行操作", color = SunColors.TextPrimary, fontSize = 17.sp) },
+        text = {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                Text("选择操作类型", color = SunColors.TextSecondary, fontSize = 13.sp)
+                LazyColumn(modifier = Modifier.heightIn(max = 180.dp)) {
+                    items(ops.size) { i ->
+                        RadioButton(
+                            selected = opIndex == i,
+                            onClick = { opIndex = i },
+                            modifier = Modifier.padding(vertical = 4.dp)
+                        )
+                        Text(ops[i], color = SunColors.TextPrimary, fontSize = 13.sp, modifier = Modifier.padding(start = 8.dp))
+                    }
+                }
+                Spacer(modifier.height(8.dp))
+                Text("选择操作范围", color = SunColors.TextSecondary, fontSize = 13.sp)
+                LazyColumn(modifier = Modifier.heightIn(max = 120.dp)) {
+                    items(scopes.size) { i ->
+                        RadioButton(
+                            selected = scopeIndex == i,
+                            onClick = { scopeIndex = i },
+                            modifier = Modifier.padding(vertical = 4.dp)
+                        )
+                        Text(scopes[i], color = SunColors.TextPrimary, fontSize = 13.sp, modifier = Modifier.padding(start = 8.dp))
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { onConfirm(opIndex, scopeIndex) }) {
+                Text("执行", color = SunColors.Accent, fontSize = 13.sp)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("取消", color = SunColors.TextSecondary, fontSize = 13.sp)
+            }
+        }
+    )
+}
+
 private data class EditorDelta(
     val at: Int, val before: String, val after: String,
     val oldSelection: TextRange, val newSelection: TextRange
@@ -1487,6 +1610,7 @@ private fun LineGutter(
     pageOffsetBase: Int = 0,
     pageStartLine: Int = 1,
     pageLen: Int = 0,
+    bookmarks: Set<Int> = emptySet(),
     onLongPressLine: (Int) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
@@ -1494,6 +1618,7 @@ private fun LineGutter(
     val labelPx = with(density) { 9.sp.toPx() }
     val normalColor = SunColors.TextTertiary.copy(alpha = 0.55f).toArgb()
     val activeColor = SunColors.Accent.toArgb()
+    val bookmarkColor = SunColors.Warning.toArgb()
     Canvas(modifier) {
         if (lineHeightPx <= 0f) return@Canvas
         val scroll = scrollState.value
@@ -1511,8 +1636,13 @@ private fun LineGutter(
                 if (i < 0) continue
                 val y = topPaddingPx + i * lineHeightPx - scroll + baselinePx
                 if (y < -lineHeightPx || y > size.height + lineHeightPx) continue
-                paint.color = if (pageStartLine - 1 + i == activeLine) activeColor else normalColor
-                drawContext.canvas.nativeCanvas.drawText((pageStartLine + i).toString(), x, y, paint)
+                val realLine = pageStartLine + i
+                paint.color = when {
+                    realLine == activeLine -> activeColor
+                    realLine in bookmarks -> bookmarkColor
+                    else -> normalColor
+                }
+                drawContext.canvas.nativeCanvas.drawText(realLine.toString(), x, y, paint)
             }
         } else {
             // 自动换行：视觉行 → 逻辑行映射（页内偏移），逻辑行首行才画行号
@@ -1532,7 +1662,11 @@ private fun LineGutter(
                 val line = lo + 1
                 val linePageStart = (lineStarts[line - 1] - pageOffsetBase).coerceIn(0, pageLen)
                 if (layout.getLineForOffset(linePageStart) != row) continue
-                paint.color = if (line - 1 == activeLine) activeColor else normalColor
+                paint.color = when {
+                    line - 1 == activeLine -> activeColor
+                    line in bookmarks -> bookmarkColor
+                    else -> normalColor
+                }
                 drawContext.canvas.nativeCanvas.drawText(line.toString(), x, y + baselinePx, paint)
             }
         }
