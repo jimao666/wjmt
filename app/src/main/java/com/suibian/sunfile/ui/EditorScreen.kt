@@ -1411,7 +1411,7 @@ fun EditorOverlay(
                         val selEndLine = lineIndexOf(value.text, value.selection.max) - 1
                         selStartLine..selEndLine
                     }
-                    selRange.coerceIn(0..lines.lastIndex)
+                    selRange.first.coerceIn(0, lines.lastIndex)..selRange.last.coerceIn(0, lines.lastIndex)
                 }
                 when(op) {
                     0 -> { // 批量加前缀
@@ -1537,21 +1537,21 @@ private fun BatchOperationDialog(
         shape = SunShapes.Dialog,
         title = { Text("WJ批量行操作", color = SunColors.TextPrimary, fontSize = 17.sp) },
         text = {
-            Column(Modifier = Modifier.fillMaxWidth()) {
+            Column(modifier = Modifier.fillMaxWidth()) {
                 Text("选择操作类型", color = SunColors.TextSecondary, fontSize = 13.sp)
-                LazyColumn(Modifier = Modifier.heightIn(max = 180.dp)) {
+                LazyColumn(modifier = Modifier.heightIn(max = 180.dp)) {
                     items(ops.size) { i ->
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             RadioButton(
                                 selected = opIndex == i,
                                 onClick = { opIndex = i },
-                                Modifier = Modifier.padding(vertical = 4.dp)
+                                modifier = Modifier.padding(vertical = 4.dp)
                             )
                             Text(
                                 ops[i],
                                 color = SunColors.TextPrimary,
                                 fontSize = 13.sp,
-                                Modifier = Modifier.padding(start = 8.dp)
+                                modifier = Modifier.padding(start = 8.dp)
                             )
                         }
                     }
@@ -1560,19 +1560,19 @@ private fun BatchOperationDialog(
                 Spacer(Modifier.height(8.dp))
 
                 Text("选择操作范围", color = SunColors.TextSecondary, fontSize = 13.sp)
-                LazyColumn(Modifier = Modifier.heightIn(max = 120.dp)) {
+                LazyColumn(modifier = Modifier.heightIn(max = 120.dp)) {
                     items(scopes.size) { i ->
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             RadioButton(
                                 selected = scopeIndex == i,
                                 onClick = { scopeIndex = i },
-                                Modifier = Modifier.padding(vertical = 4.dp)
+                                modifier = Modifier.padding(vertical = 4.dp)
                             )
                             Text(
                                 scopes[i],
                                 color = SunColors.TextPrimary,
                                 fontSize = 13.sp,
-                                Modifier = Modifier.padding(start = 8.dp)
+                                modifier = Modifier.padding(start = 8.dp)
                             )
                         }
                     }
@@ -1627,14 +1627,14 @@ private fun LineGutter(
     pageLen: Int = 0,
     bookmarks: Set<Int> = emptySet(),
     onLongPressLine: (Int) -> Unit = {},
-    Modifier: Modifier = Modifier
+    modifier: Modifier = Modifier
 ) {
     val density = LocalDensity.current
     val labelPx = with(density) { 9.sp.toPx() }
     val normalColor = SunColors.TextTertiary.copy(alpha = 0.55f).toArgb()
     val activeColor = SunColors.Accent.toArgb()
     val bookmarkColor = SunColors.Warning.toArgb()
-    Canvas(Modifier) {
+    Canvas(modifier) {
         if (lineHeightPx <= 0f) return@Canvas
         val scroll = scrollState.value
         val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -1696,7 +1696,7 @@ private fun IndentGuides(
     layout: TextLayoutResult?,
     text: String,
     charStyle: TextStyle,
-    Modifier: Modifier = Modifier
+    modifier: Modifier = Modifier
 ) {
     val measurer = rememberTextMeasurer()
     val charW = remember(charStyle, measurer) {
@@ -1710,7 +1710,7 @@ private fun IndentGuides(
     }
     if (charW <= 0f || lineHeightPx <= 0f) return
     val guideColor = SunColors.TextTertiary.copy(alpha = 0.22f)
-    Canvas(Modifier) {
+    Canvas(modifier) {
         val scroll = scrollState.value
         val strokeW = 1.dp.toPx()
         val padH = 10.dp.toPx()
@@ -1771,11 +1771,11 @@ private fun EditorIcon(
     enabled: Boolean = true,
     onClick: () -> Unit
 ) {
-    IconButton(onClick = onClick, enabled = enabled, Modifier = Modifier.size(36.dp)) {
+    IconButton(onClick = onClick, enabled = enabled, modifier = Modifier.size(36.dp)) {
         Icon(
             icon, label,
             tint = if (enabled) SunColors.TextSecondary else SunColors.TextTertiary.copy(alpha = 0.35f),
-            Modifier = Modifier.size(18.dp)
+            modifier = Modifier.size(18.dp)
         )
     }
 }
@@ -1784,10 +1784,10 @@ private fun EditorIcon(
 private fun EditorMenu(label: String, icon: androidx.compose.ui.graphics.vector.ImageVector, onClick: () -> Unit) {
     DropdownMenuItem(
         text = { Text(label, color = SunColors.TextPrimary, fontSize = 12.5.sp) },
-        leadingIcon = { Icon(icon, null, tint = SunColors.TextSecondary, Modifier = Modifier.size(17.dp)) },
+        leadingIcon = { Icon(icon, null, tint = SunColors.TextSecondary, modifier = Modifier.size(17.dp)) },
         onClick = onClick,
         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
-        Modifier = Modifier.height(36.dp)
+        modifier = Modifier.height(36.dp)
     )
 }
 
@@ -1802,18 +1802,18 @@ private fun SaveButton(saving: Boolean, enabled: Boolean, burstKey: Int, onSave:
         when {
             saving -> CircularProgressIndicator(Modifier.size(16.dp), color = SunColors.Accent, strokeWidth = 2.dp)
             success -> {
-                DrawCheck(checked = true, Modifier = Modifier.size(19.dp), background = SunColors.Success)
-                Burst(progress = progress.value, color = SunColors.Success, Modifier = Modifier.size(40.dp))
+                DrawCheck(checked = true, modifier = Modifier.size(19.dp), background = SunColors.Success)
+                Burst(progress = progress.value, color = SunColors.Success, modifier = Modifier.size(40.dp))
             }
-            else -> Icon(Icons.Default.Save, "保存", tint = if (enabled) SunColors.Accent else SunColors.TextTertiary.copy(alpha = 0.4f), Modifier = Modifier.size(18.dp))
+            else -> Icon(Icons.Default.Save, "保存", tint = if (enabled) SunColors.Accent else SunColors.TextTertiary.copy(alpha = 0.4f), modifier = Modifier.size(18.dp))
         }
     }
 }
 
 @Composable
-private fun Burst(progress: Float, color: Color, Modifier: Modifier = Modifier) {
+private fun Burst(progress: Float, color: Color, modifier: Modifier = Modifier) {
     if (progress <= 0f || progress >= 1f) return
-    Canvas(Modifier) {
+    Canvas(modifier) {
         val center = Offset(size.width / 2f, size.height / 2f)
         val maxR = size.minDimension * 0.5f
         repeat(8) { i ->
@@ -1843,7 +1843,7 @@ private fun HistorySheet(
                 if (revisions.isNotEmpty()) TextButton(onClick = onClear) { Text("清空", color = SunColors.Danger, fontSize = 12.sp) }
             }
             if (revisions.isEmpty()) {
-                Text("还没有历史版本，首次保存后会生成", color = SunColors.TextTertiary, fontSize = 11.5.sp, Modifier = Modifier.padding(20.dp))
+                Text("还没有历史版本，首次保存后会生成", color = SunColors.TextTertiary, fontSize = 11.5.sp, modifier = Modifier.padding(20.dp))
             } else {
                 Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState())) {
                     revisions.forEach { rev ->
@@ -1865,7 +1865,7 @@ private fun HistorySheet(
         AlertDialog(
             onDismissRequest = { preview = null }, containerColor = SunColors.Surface4, shape = SunShapes.Dialog,
             title = { Text("版本预览 · ${Fmt.time(rev.time)}", color = SunColors.TextPrimary, fontSize = 14.sp) },
-            text = { Text(content.take(4000), color = SunColors.TextSecondary, fontSize = 10.5.sp, lineHeight = 16.sp, fontFamily = FontFamily.Monospace, Modifier = Modifier.heightIn(max = 320.dp).verticalScroll(rememberScrollState())) },
+            text = { Text(content.take(4000), color = SunColors.TextSecondary, fontSize = 10.5.sp, lineHeight = 16.sp, fontFamily = FontFamily.Monospace, modifier = Modifier.heightIn(max = 320.dp).verticalScroll(rememberScrollState())) },
             confirmButton = { TextButton(onClick = { onRestore(rev); preview = null }) { Text("恢复此版本", color = SunColors.Accent, fontSize = 13.sp) } },
             dismissButton = { TextButton(onClick = { preview = null }) { Text("关闭", color = SunColors.TextSecondary, fontSize = 13.sp) } }
         )
@@ -1896,7 +1896,7 @@ private fun CompletionRow(item: CompletionItem, active: Boolean, onClick: () -> 
                     if (h in item.label.indices) addStyle(SpanStyle(color = SunColors.Accent, fontWeight = FontWeight.SemiBold), h, h + 1)
                 }
             },
-            color = SunColors.TextPrimary, fontSize = 11.5.sp, fontFamily = FontFamily.Monospace, maxLines = 1, overflow = TextOverflow.Ellipsis, Modifier = Modifier.weight(1f)
+            color = SunColors.TextPrimary, fontSize = 11.5.sp, fontFamily = FontFamily.Monospace, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f)
         )
         Spacer(Modifier.width(6.dp))
         Text(item.menu, color = badge.copy(alpha = 0.85f), fontSize = 8.sp, maxLines = 1)
@@ -1925,7 +1925,7 @@ private fun CommandPalette(commands: List<Pair<String, () -> Unit>>, onDismiss: 
             BasicTextField(
                 value = query, onValueChange = { query = it }, singleLine = true,
                 textStyle = TextStyle(color = SunColors.TextPrimary, fontSize = 14.sp),
-                cursorBrush = SolidColor(SunColors.Accent), Modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)
+                cursorBrush = SolidColor(SunColors.Accent), modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)
             )
             Spacer(Modifier.height(1.dp).fillMaxWidth().background(SunColors.Hairline))
             LazyColumn(Modifier.fillMaxWidth().heightIn(max = 320.dp)) {
