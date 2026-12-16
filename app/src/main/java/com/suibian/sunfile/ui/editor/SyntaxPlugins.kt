@@ -119,73 +119,11 @@ fun parseFromJson(raw: String): SyntaxPlugin? = runCatching {
         parseRules(o.opt("patterns") ?: o.opt("contains"), 0), defines, colors)
 }.getOrNull()
 
-// 每次创建独立 JS 上下文，不注册 Java 对象、模块加载器或 IO；只加载可信插件。
-private val mtGlue = """
-(function(source) {
-  'use strict';
-  function list(x) { return x == null ? [] : Array.isArray(x) ? x : [x]; }
-  function keywordsToRegex(...args) {
-    const words = list(args).flat(Infinity).filter(x=>typeof x==='string').flatMap(x=>x.split(/[\s,|]+/)).filter(Boolean);
-    return words.length ? '\\b(?:'+Array.from(new Set(words)).sort((a,b)=>b.length-a.length).map(w=>w.replace(/[.*+?${'$'}{}()|[\]\\]/g,'\\${'$'}&')).join('|')+')\\b' : '(?!)';
-  }
-  function rx(x) {
-    if (typeof x === 'string' && x.length > 4000) return '(?!)';
-    if (typeof x === 'string' && /(\\((?:[^()]|\\([^()]*\\))*\\)|\\.|\\[[^]]*\\])[+*?](?:[+*?]|\\{\\d*,?\\d*\\})/.test(x)) return '(?!)';
-    if (x instanceof RegExp) {
-      const f=(x.ignoreCase?'i':'')+(x.multiline?'m':'')+(x.dotAll?'s':'');
-      return f ? '(?'+f+':'+x.source+')' : x.source;
-    }
-    if (x && typeof x==='object') return rx(x.match);
-    return typeof x==='string' ? x.replace(/^#(\w+)#${'$'}/,'__BUILTIN__${'$'}1') : undefined;
-  }
-  function rules(xs, depth) {
-    if (depth > $MAX_DEPTH) return [];
-    return list(xs).map(x=>{
-      if (typeof x==='string') return rx(x);
-      if (x instanceof RegExp) return {match:rx(x),scope:'text'};
-      if (!x) return null;
-      return {match:rx(x.match),start:rx(x.start),end:rx(x.end),scope:x.scope||x.color,
-        include:rx(x.include),builtin:rx(x.builtin),contains:rules(x.contains||x.patterns,depth+1)};
-    });
-  }
-  const module={exports:null};
-  const code=source.trim().replace(/^export\s+default\s+/, '').replace(/;+\s*${'$'}/,'');
-  let p;
-  try { p=eval('(\n'+code+'\n)'); }
-  catch(e) { if (!(e instanceof SyntaxError)) throw e; p=eval(code); }
-  p=module.exports||p;
-  if (!p || typeof p!=='object') throw Error('syntax');
-  const names=list(p.name), name=names[0]||p.id;
-  const extensions=list(p.extensions||names.slice(1)).map(x=>String(x).replace(/^\*?\./,''));
-  const out={name,id:p.id||String(name||extensions[0]||'').trim().toLowerCase().replace(/\s+/g,'_'),extensions,
-    caseInsensitive:!!(p.ignoreCase||p.caseInsensitive),patterns:rules(p.contains||p.patterns,0),keywords:p.keywords,
-    defines:Object.create(null),colorMap:Object.create(null),lineComment:p.lineComment,blockStart:p.blockStart,blockEnd:p.blockEnd};
-  for (const c of list(p.comment)) {
-    if (c.endsWith && typeof c!=='string') {out.blockStart=rx(c.startsWith);out.blockEnd=rx(c.endsWith);}
-    else out.lineComment=rx(typeof c==='string'?c:c.startsWith);
-  }
-  for (const k of Object.keys(p.defines||{})) out.defines[k]=rules(p.defines[k],0);
-  try {
-    const colors=p.colors||p.colorMap||{};
-    for (const k of Object.keys(colors)) {
-      try {
-        const c=colors[k], light=Array.isArray(c)?c[0]:(c && typeof c==='object'?c.light:c);
-        if (typeof light==='string'||typeof light==='number') out.colorMap[k]=light;
-      } catch (_) {}
-    }
-  } catch (_) {}
-  return JSON.stringify(out);
-})
-""".trimIndent()
-
-fun parseFromMtsx(raw: String): SyntaxPlugin? = runCatching {
-    if (onMain()) return@runCatching null
-    val js = app.cash.quickjs.QuickJs.create()
-    try {
-        val json = js.evaluate("$mtGlue(${JSONObject.quote(raw)})") as? String
-        json?.let { parseFromJson(it) }
-    } finally { js.close() }
-}.getOrNull()
+// MT is a data DSL, not JavaScript. Parse without executing plugin code.
+fun parseFromMtsx(raw: String): SyntaxPlugin? {
+    if (onMain()) return null
+    return MtsxDsl.parse(raw)
+}
 
 fun parseFromMtsxAsync(raw: String, done: (SyntaxPlugin?) -> Unit) {
     pluginPool.execute {
@@ -532,7 +470,7 @@ object SyntaxPlugins {
         ordered.forEach { p ->
             if (p.defines.isEmpty() && p.patterns.isEmpty()) return@forEach
             val expanded = expandIncludes(p, parsed)
-            if (expanded !== p) register(expanded)
+            result[p.id] = expanded
         }
         val all = result.values.toList()
         val ext = linkedMapOf<String, SyntaxPlugin>()
