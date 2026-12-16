@@ -866,8 +866,13 @@ fun EditorOverlay(
             )
         )
     }
-    val plugin = remember(state.plugin) { SyntaxPlugins.byId(state.plugin) }
-    val highlight = remember(state.lang, state.plugin, codeColors) {
+    SyntaxPlugins.ensureLoaded(context)
+    val syntaxRevision = SyntaxPlugins.revision
+    val syntaxFileName = (state.file ?: file).name
+    val plugin = remember(state.plugin, syntaxFileName, syntaxRevision) {
+        SyntaxPlugins.byId(state.plugin) ?: SyntaxPlugins.specFor(syntaxFileName)
+    }
+    val highlight = remember(state.lang, plugin, syntaxRevision, codeColors) {
         if (plugin != null) Syntax.pluginTransformation(plugin, codeColors)
         else Syntax.CodeHighlightTransformation(state.lang, codeColors)
     }
@@ -1611,7 +1616,7 @@ val displayTotal = totalLines
     // 👇 恢复语法插件弹窗
     if (pluginInfo) {
         val dir = remember { SyntaxPlugins.userDir(context).absolutePath }
-        val installed = remember { SyntaxPlugins.all() }
+        val installed = remember(syntaxRevision) { SyntaxPlugins.all() }
         AlertDialog(
             onDismissRequest = { pluginInfo = false },
             containerColor = SunColors.Surface4,
