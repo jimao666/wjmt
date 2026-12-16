@@ -195,7 +195,7 @@ fun parseFromMtsxAsync(raw: String, done: (SyntaxPlugin?) -> Unit) {
 }
 
 object SyntaxTokenizer {
-    private data class Rule(
+    internal data class Rule(
         val open: Pattern, val close: Pattern?, val scope: String,
         val children: List<SyntaxPattern>, val single: Boolean,
         val shield: Boolean = scope.substringBefore('.').lowercase() in setOf("comment", "string")
@@ -219,16 +219,17 @@ object SyntaxTokenizer {
                         continue
                     }
                 }
-                val p = if (x.builtin != null) SyntaxBuiltin[x.builtin] ?: continue else x
                 if (x.builtin != null || x.include != null) continue
+                val p = x
                 val single = x.match != null
                 val open = x.match ?: x.start
                 if (open.isNullOrEmpty()) {
                     result.addAll(expand(if (x.match != null) emptyList() else x.contains, path, depth + 1, budget))
                     continue
                 }
-                val openRe = runCatching { safePattern(open, flags) }.getOrNull() ?: continue
-                val closeRe = if (single) null else runCatching { safePattern(x.end ?: continue, flags) }.getOrNull() ?: continue
+                val openRe = safePattern(open, flags) ?: continue
+                val endSrc = if (single) null else x.end
+                val closeRe = if (single) null else safePattern(endSrc ?: continue, flags) ?: continue
                 result.add(Rule(openRe, closeRe, x.scope.ifBlank { "text" }, x.contains, single,
                     x.scope.substringBefore('.').lowercase() in setOf("comment", "string")))
             }
@@ -313,7 +314,8 @@ object SyntaxTokenizer {
                 }
             }
         }
-        state.quote?.let { q ->
+        val q = state.quote
+        if (q != null) {
             var i = pos
             var closed = false
             while (i < hi) {
@@ -357,8 +359,9 @@ object SyntaxTokenizer {
             var end = bestEnd
             var innerEnd = end
             var quoteChar: Char? = null
-            if (best.close != null) {
-                val m = best.close.matcher(text).region(bestEnd, hi).useAnchoringBounds(false)
+            val bestClose = best.close
+            if (bestClose != null) {
+                val m = bestClose.matcher(text).region(bestEnd, hi).useAnchoringBounds(false)
                 if (m.find()) { innerEnd = m.start(); end = m.end() }
                 else {
                     innerEnd = hi; end = hi
@@ -586,6 +589,12 @@ object SyntaxPlugins {
 }
 
 /** 分片转换器：后台线程分词，过时结果取消，不堆积任务。 */
+class CancellationToken {
+    @Volatile private var cancelled = false
+    fun isCancelled(): Boolean = cancelled
+    fun cancel() { cancelled = true }
+}
+
 class IncrementalSyntaxTransformation(
     plugin: SyntaxPlugin,
     base: CodeColors
@@ -614,18 +623,18 @@ class IncrementalSyntaxTransformation(
     private fun schedule(raw: String) {
         val token = CancellationToken()
         cancel.set(token)
-        tokenPool.execute {
-            if (token.isCancelled || onMain()) return@execute
+        tokenPool.execute(Runnable {
+            if (token.isCancelled() || onMain()) return@Runnable
             val result = runCatching {
                 val tokens = engine.tokenize(raw, token)
                 renderSyntaxTokensV2(raw, engine.lastPlugin, tokens, fallback)
             }.getOrElse { AnnotatedString(raw) }
-            if (!token.isCancelled && requested.get() == raw) {
-                Handler(Looper.getMainLooper()).post {
+            if (!token.isCancelled() && requested.get() == raw) {
+                Handler(Looper.getMainLooper()).post(Runnable {
                     if (requested.get() == raw) { rendered.value = result; readyTick.value += 1L }
-                }
+                })
             }
-        }
+        })
     }
 }
 private object readyTick {
@@ -643,7 +652,7 @@ class IncrementalHighlighter(private val plugin: SyntaxPlugin) {
 
     fun tokenize(text: String, token: CancellationToken = CancellationToken()): List<SyntaxToken> {
         if (onMain() || text === lastText) return lastTokens
-        if (token.isCancelled) return lastTokens
+        if (token.isCancelled()) return lastTokens
         val pieces = splitPieces(text)
         val old = if (lastText.isNotEmpty() && lastPieces.size == pieces.size) lastPieces else null
         val tokens = ArrayList<SyntaxToken>()
@@ -651,7 +660,7 @@ class IncrementalHighlighter(private val plugin: SyntaxPlugin) {
         val states = ArrayList<String>()
         var state = SyntaxTokenizer.PieceState()
         for (i in pieces.indices) {
-            if (token.isCancelled) return lastTokens
+            if (token.isCancelled()) return lastTokens
             val (start, end, key) = pieces[i]
             val prefixState = state.key()
             if (old != null && old[i] == pieces[i] && lastStates.getOrNull(i) == prefixState) {
@@ -695,12 +704,6 @@ class IncrementalHighlighter(private val plugin: SyntaxPlugin) {
         }
         return out
     }
-}
-
-class CancellationToken {
-    @Volatile private var cancelled = false
-    val isCancelled get() = cancelled
-    fun cancel() { cancelled = true }
 }
 
 fun syntaxTokenTransformation(plugin: SyntaxPlugin, isDark: Boolean): VisualTransformation =
