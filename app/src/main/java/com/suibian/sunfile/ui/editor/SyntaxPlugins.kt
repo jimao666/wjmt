@@ -195,7 +195,7 @@ fun parseFromMtsxAsync(raw: String, done: (SyntaxPlugin?) -> Unit) {
 }
 
 object SyntaxTokenizer {
-    internal data class Rule(
+    data class Rule(
         val open: Pattern, val close: Pattern?, val scope: String,
         val children: List<SyntaxPattern>, val single: Boolean,
         val shield: Boolean = scope.substringBefore('.').lowercase() in setOf("comment", "string")
@@ -631,7 +631,7 @@ class IncrementalSyntaxTransformation(
             }.getOrElse { AnnotatedString(raw) }
             if (!token.isCancelled() && requested.get() == raw) {
                 Handler(Looper.getMainLooper()).post(Runnable {
-                    if (requested.get() == raw) { rendered.value = result; readyTick.value += 1L }
+                    if (requested.get() == raw) { rendered.value = result; readyTick.onReady() }
                 })
             }
         })
@@ -639,6 +639,11 @@ class IncrementalSyntaxTransformation(
 }
 private object readyTick {
     val value = mutableStateOf(0L)
+    fun onReady() { value.compilerStateUpdate() }
+}
+
+private fun androidx.compose.runtime.MutableState<Long>.compilerStateUpdate() {
+    value = value + 1L
 }
 
 /** 增量/分片引擎：保留片尾字符串、块注释、块规则状态，偏移统一为全文坐标；未改片直接复用。 */
