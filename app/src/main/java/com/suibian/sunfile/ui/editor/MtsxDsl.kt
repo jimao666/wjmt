@@ -1,7 +1,7 @@
 package com.suibian.sunfile.ui.editor
 
 /** Data-only MT syntax reader. No JavaScript, reflection, or plugin code is executed. */
-internal object MtsxDsl {
+object MtsxDsl {
     private data class V(val kind: String, val text: String = "", val children: List<V> = emptyList(), val fields: List<Pair<String, V>> = emptyList()) {
         operator fun get(key: String) = fields.lastOrNull { it.first == key }?.second
         fun list(): List<V> = if (kind == "list") children else listOf(this)
@@ -141,7 +141,8 @@ internal object MtsxDsl {
             doc["defines"]?.fields?.forEach { (key, value) -> defs[key] = value }
         }
         fun regex(v: V?, path: Set<String> = emptySet()): String? {
-            if (v == null || path.size > 64) return null
+            // include 展开深度即引用链长度；超过 32 层视为循环/异常引用。
+            if (v == null || path.size > 32) return null
             val result = when (v.kind) {
                 "str", "regex", "word" -> v.text
                 "concat" -> v.children.map { regex(it, path) ?: return null }.joinToString("")
@@ -180,7 +181,8 @@ internal object MtsxDsl {
             return "(?<![\\w.])(?:" + forms.ifEmpty { listOf(dec) }.joinToString("|") + ")$suffix(?!\\w)"
         }
         fun rules(v: V?, depth: Int = 0): List<SyntaxPattern> {
-            if (v == null || depth > 64) return emptyList()
+            // MT 样本最多 3 层嵌套；限制到 24 层足够，防止恶意/损坏文件导致栈溢出。
+            if (v == null || depth > 24) return emptyList()
             if (v.kind == "list") return v.children.flatMap { rules(it, depth + 1) }
             if (v.kind == "builtin") return listOf(SyntaxPattern(builtin = v.text))
             if (v.kind != "obj") return regex(v)?.let { listOf(SyntaxPattern(match = it)) }.orEmpty()
