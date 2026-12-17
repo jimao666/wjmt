@@ -126,6 +126,7 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -297,6 +298,8 @@ fun MainScreen(
 
     val pane = panes[active]
     val snackbarHost = remember { SnackbarHostState() }
+    // Keep both panes' directory positions alive while an editor/viewer replaces FilesPage.
+    val scrollMemory = remember { mutableMapOf<Pair<Int, String>, Pair<Int, Int>>() }
     // 在组合上下文中读一次，供下方非 @Composable 的点击回调使用
     val darkNow = SunColors.dark
 
@@ -782,6 +785,7 @@ fun MainScreen(
                     Page.Files -> FilesPage(
                         panes = panes,
                         active = active,
+                        scrollMemory = scrollMemory,
                         hasAccess = hasAccess,
                         storageUsed = storage?.used ?: 0L,
                         storageTotal = storage?.total ?: 0L,
@@ -2154,6 +2158,7 @@ private fun hashOf(file: File): String {
 private fun FilesPage(
     panes: List<PaneState>,
     active: Int,
+    scrollMemory: MutableMap<Pair<Int, String>, Pair<Int, Int>>,
     hasAccess: Boolean,
     storageUsed: Long,
     storageTotal: Long,
@@ -2210,7 +2215,6 @@ private fun FilesPage(
     onCompareSelection: () -> Unit
 ) {
     val pane = panes[active]
-    val scrollMemory = remember { mutableStateMapOf<String, Int>() }
     Column(
         Modifier
             .fillMaxSize()
@@ -2664,7 +2668,7 @@ private fun PaneView(
     index: Int,
     pane: PaneState,
     active: Boolean,
-    scrollMemory: MutableMap<String, Int>,
+    scrollMemory: MutableMap<Pair<Int, String>, Pair<Int, Int>>,
     modifier: Modifier = Modifier,
     onActivate: () -> Unit,
     onOpen: (FileEntry, Offset) -> Unit,
@@ -2756,6 +2760,7 @@ private fun PaneView(
 
         Box(Modifier.weight(1f).fillMaxWidth()) {
             PaneList(
+                paneIndex = index,
                 pane = pane,
                 alpha = contentAlpha,
                 scrollMemory = scrollMemory,
@@ -2805,9 +2810,10 @@ private fun UpRow(enabled: Boolean, onClick: () -> Unit) {
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun PaneList(
+    paneIndex: Int,
     pane: PaneState,
     alpha: Float,
-    scrollMemory: MutableMap<String, Int>,
+    scrollMemory: MutableMap<Pair<Int, String>, Pair<Int, Int>>,
     onOpen: (FileEntry, Offset) -> Unit,
     onLongPress: (FileEntry, Offset) -> Unit,
     onToggle: (FileEntry) -> Unit,
@@ -2819,7 +2825,20 @@ private fun PaneList(
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
 
-    val listState = remember(pane.path) { androidx.compose.foundation.lazy.LazyListState() }
+    val positionKey = paneIndex to pane.path
+    val listState = remember(positionKey) {
+        val saved = scrollMemory[positionKey]
+        androidx.compose.foundation.lazy.LazyListState(saved?.first ?: 0, saved?.second ?: 0)
+    }
+    val latestPane by rememberUpdatedState(pane)
+    val latestRetry by rememberUpdatedState(onRetry)
+    val latestQuickSelect by rememberUpdatedState(onQuickSelect)
+    val latestDragSelect by rememberUpdatedState(onDragSelect)
+    fun savePosition() {
+        if (pane.path.isNotEmpty() && pane.entries.isNotEmpty()) {
+            scrollMemory[positionKey] = listState.firstVisibleItemIndex to listState.firstVisibleItemScrollOffset
+        }
+    }
     
     androidx.compose.runtime.LaunchedEffect(WangJiScrollTarget.path, pane.entries) {
         val target = WangJiScrollTarget.path
@@ -2833,35 +2852,22 @@ private fun PaneList(
         }
     }
     
-    // 滚动位置只在"同一目录内的刷新"时保留；从外部打开文件返回、切换目录都应回到顶部。
-    var restored by remember(pane.path) { mutableStateOf(false) }
-    var lastToken by remember(pane.path) { mutableStateOf(-1) }
-    var lastPath by remember { mutableStateOf(pane.path) }
-    LaunchedEffect(pane.path, pane.token, pane.entries.size) {
-        if (pane.entries.isEmpty()) return@LaunchedEffect
-        val firstArrive = !restored
-        val externalRefresh = pane.token != lastToken
-        if (firstArrive || externalRefresh) {
-            // 首次进入目录或从文件管理器外部返回（如打开文件后回到前台）：
-            // 旧实现无条件套用 scrollMemory，导致列表停在打开前的位置。
-            // 只有"同一目录内的刷新"才沿用旧位置；换目录/外部返回一律回到顶部。
-            val sameDirRefresh = !firstArrive && pane.path == lastPath
-            val saved = if (sameDirRefresh) scrollMemory[pane.path] else null
-            if (saved != null && saved in pane.entries.indices) {
-                listState.scrollToItem(saved)
-            } else {
-                listState.scrollToItem(0)
-            }
-            restored = true
+    // Keep the exact row and pixel offset for every pane/directory. The list state
+    // survives leaving FilesPage because the map is owned by MainScreen.
+    LaunchedEffect(listState, positionKey) {
+        snapshotFlow {
+            if (listState.layoutInfo.totalItemsCount > 0 &&
+                latestPane.path == positionKey.second && !latestPane.loading
+            ) listState.firstVisibleItemIndex to listState.firstVisibleItemScrollOffset else null
+        }.collect { position ->
+            if (position != null) scrollMemory[positionKey] = position
         }
-        lastToken = pane.token
-        lastPath = pane.path
     }
-    // 记录滚动位置仅用于"目录内点击文件/新建后刷新"这一场景；
-    // 用户主动返回上级、跳转、外部打开返回都会重置，避免列表卡在旧位置。
-    LaunchedEffect(listState, pane.path) {
-        snapshotFlow { listState.firstVisibleItemIndex }.collect { idx ->
-            if (pane.entries.isNotEmpty()) scrollMemory[pane.path] = idx
+    DisposableEffect(listState, positionKey) {
+        onDispose {
+            if (listState.layoutInfo.totalItemsCount > 0) {
+                scrollMemory[positionKey] = listState.firstVisibleItemIndex to listState.firstVisibleItemScrollOffset
+            }
         }
     }
 
@@ -3032,7 +3038,9 @@ private fun PaneList(
                                         val e = awaitPointerEvent(PointerEventPass.Initial)
                                         val c = e.changes.firstOrNull() ?: break
                                         if (c.changedToUpIgnoreConsumed()) break
-                                        val d = c.positionChange()
+                                        // Read raw pointer movement; LazyColumn may consume positionChange
+                                        // before this Initial-pass gesture handler sees it.
+                                        val d = c.position - c.previousPosition
                                         
                                         // 1. 如果已经触发多选，拦截
                                         if (!active) {
@@ -3045,9 +3053,9 @@ private fun PaneList(
                                                 if (pos >= 0) {
                                                     active = true
                                                     anchor = pos
-                                                    deselect = pane.entries.getOrNull(pos)
-                                                        ?.let { pane.selected.contains(it.path) } == true
-                                                    if (!deselect) onQuickSelect(pos)
+                                                    deselect = latestPane.entries.getOrNull(pos)
+                                                        ?.let { latestPane.selected.contains(it.path) } == true
+                                                    if (!deselect) latestQuickSelect(pos)
                                                 }
                                             }
                                         }
@@ -3055,7 +3063,7 @@ private fun PaneList(
                                         if (active) {
                                             c.consume()
                                             val cur = indexAt(c.position.y)
-                                            if (cur >= 0 && anchor >= 0) onDragSelect(anchor, cur, deselect)
+                                            if (cur >= 0 && anchor >= 0) latestDragSelect(anchor, cur, deselect)
                                         } else {
                                             // 2. 没触发多选时判断下拉刷新：整个列表只要在最顶端，
                                             //    任意位置向下拖动都能拉，不再限制必须从屏幕顶部 120dp 内起手
@@ -3071,7 +3079,7 @@ private fun PaneList(
                                     
                                     // 👇 松手后的逻辑（彻底解决卡住不回弹）
                                     if (isDragRefresh || pullTarget > 0f) {
-                                        if (pullDistance > 100f && !isRefreshing) {
+                                        if (pullTarget > 100f && !isRefreshing) {
                                             isRefreshing = true
                                             pullTarget = 60f
                                             onRetry()
