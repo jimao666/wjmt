@@ -12,7 +12,6 @@ import androidx.compose.ui.text.input.TransformedText
 import androidx.compose.ui.text.input.VisualTransformation
 import java.io.File
 import java.util.concurrent.Executors
-import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 import java.util.regex.Pattern
 import org.json.JSONArray
@@ -45,10 +44,9 @@ object SyntaxBuiltin {
 
 private const val MAX_DEPTH = 32
 private const val MAX_CHUNK = 4096
-private const val LARGE_LINE = 20_000
+private const val LARGE_LINE = 20_000 // exceeds this, skip regex for that line
 private val tokenPool = Executors.newFixedThreadPool(2)
 private val pluginPool = Executors.newFixedThreadPool(2)
-private val revisionCounter = AtomicInteger(0)
 private fun onMain() = Looper.myLooper() == Looper.getMainLooper()
 private fun safePattern(src: String, flags: Int = 0): Pattern? {
     if (src.length > 4000) return null
@@ -139,7 +137,17 @@ object SyntaxTokenizer {
         val shield: Boolean = scope.substringBefore('.').lowercase() in setOf("comment", "string")
     )
 
+    // Cache compiled rules per plugin/flags; avoids rebuilding patterns for every chunk.
+    private val ruleCache = java.util.concurrent.ConcurrentHashMap<String, List<Rule>>()
+
     private fun rulesOf(plugin: SyntaxPlugin, flags: Int): List<Rule> {
+        val cacheKey = "$flags:${plugin.id}:${plugin.patterns.hashCode()}:${plugin.defines.hashCode()}"
+        ruleCache[cacheKey]?.let { return it }
+        if (ruleCache.size > 64) ruleCache.clear()
+        return buildRules(plugin, flags).also { ruleCache[cacheKey] = it }
+    }
+
+    private fun buildRules(plugin: SyntaxPlugin, flags: Int): List<Rule> {
         fun expand(patterns: List<SyntaxPattern>, path: MutableSet<String>, depth: Int, budget: IntArray): List<Rule> {
             if (depth > MAX_DEPTH || budget[0] <= 0) return emptyList()
             val result = ArrayList<Rule>()
@@ -191,15 +199,12 @@ object SyntaxTokenizer {
         return root.sortedBy { if (it.shield) 0 else 1 }
     }
 
-    data class PieceState(var quote: Char? = null, var blockCommentRule: Rule? = null) {
-        fun key() = "${quote ?: ""}|${blockCommentRule?.let { System.identityHashCode(it) } ?: -1}"
-        fun apply(k: String) {
-            val a = k.split('|'); quote = a.getOrNull(0)?.takeIf { it.isNotEmpty() }?.firstOrNull()
-            blockCommentRule = null
-        }
+    data class PieceState(var quote: Char? = null, var blockCommentRule: Rule? = null, var blockCommentRuleId: Int = -1) {
+        fun key() = "${quote ?: ""}|$blockCommentRuleId"
+        fun copy() = PieceState(quote, blockCommentRule, blockCommentRuleId)
     }
 
-    private data class ScanState(var quote: Char? = null, var quoteRule: Rule? = null, var blockCommentRule: Rule? = null)
+    private data class ScanState(var quote: Char? = null, var quoteRule: Rule? = null, var blockCommentRule: Rule? = null, var blockCommentRuleId: Int = -1)
 
     /** 只应在后台调用；超长单行整行降级，不执行插件正则，避免灾难性回溯。 */
     fun tokenize(text: String, plugin: SyntaxPlugin, initial: PieceState = PieceState()): List<SyntaxToken> {
@@ -211,6 +216,7 @@ object SyntaxTokenizer {
             val word = Pattern.compile("[\\p{L}\\p{N}_]+")
             val tokens = ArrayList<SyntaxToken>()
             val state = ScanState(initial.quote, null, initial.blockCommentRule)
+            state.blockCommentRuleId = initial.blockCommentRuleId
             var lineStart = 0
             while (lineStart <= text.length) {
                 val nl = text.indexOf('\n', lineStart)
@@ -227,6 +233,7 @@ object SyntaxTokenizer {
             }
             initial.quote = state.quote
             initial.blockCommentRule = state.blockCommentRule
+            initial.blockCommentRuleId = state.blockCommentRuleId
             tokens.filter { it.start >= 0 && it.start < it.end && it.end <= text.length }.sortedBy { it.start }
         }.getOrElse { emptyList() }
     }
@@ -237,14 +244,20 @@ object SyntaxTokenizer {
     ) {
         if (lo >= hi || depth > MAX_DEPTH) return
         var pos = lo
-        state.blockCommentRule?.let { rule ->
-            val close = rule.close
-            if (close != null) {
+        val carried = state.blockCommentRule
+        if (carried != null) {
+            val close = carried.close
+            if (close == null) {
+                // The entry state pointed at a rule that cannot resume: drop it instead of re-adding comment forever.
+                state.blockCommentRule = null
+                state.blockCommentRuleId = -1
+            } else {
                 val m = close.matcher(text).region(pos, hi).useAnchoringBounds(false)
                 if (m.find()) {
                     val stop = m.end()
                     out.add(SyntaxToken(pos, stop, "comment"))
                     state.blockCommentRule = null
+                    state.blockCommentRuleId = -1
                     pos = stop
                 } else {
                     out.add(SyntaxToken(pos, hi, "comment"))
@@ -304,6 +317,7 @@ object SyntaxTokenizer {
                 else {
                     innerEnd = hi; end = hi
                     state.blockCommentRule = best
+                    state.blockCommentRuleId = rules.indexOf(best)
                 }
             } else if (best.single) {
                 quoteChar = when { best.open.pattern().contains("\"") -> '"'; best.open.pattern().contains("'") -> '\''; else -> null }
@@ -551,26 +565,42 @@ class IncrementalSyntaxTransformation(
     private val cancel = AtomicReference<CancellationToken?>()
     override fun filter(text: AnnotatedString): TransformedText {
         val raw = text.text
-        if (requested.getAndSet(raw) != raw) {
-            cancel.getAndSet(null)?.cancel()
-            if (raw.isNotEmpty()) schedule(raw)
-        }
+        val changed = requested.getAndSet(raw) != raw
+        if (changed) cancel.getAndSet(null)?.cancel()
+        if (raw.isNotEmpty() && (changed || lastSubmitted.get() != raw)) schedule(raw)
         val out = rendered.value
         return TransformedText(if (out != null && out.text == raw) out else text, OffsetMapping.Identity)
     }
+    private val runningJob = java.util.concurrent.atomic.AtomicBoolean(false)
+    private val lastSubmitted = AtomicReference<String?>(null)
     private fun schedule(raw: String) {
-        val token = CancellationToken()
-        cancel.set(token)
+        lastSubmitted.set(raw)
+        // Collapse bursts: at most one queued job; it reads the latest requested text when it starts.
+        if (!runningJob.compareAndSet(false, true)) return
         tokenPool.execute(Runnable {
-            if (token.isCancelled() || onMain()) return@Runnable
+            try {
+            if (onMain()) return@Runnable
+            val latest = requested.get() ?: return@Runnable
             val result = runCatching {
-                val tokens = engine.tokenize(raw, token)
-                renderSyntaxTokensV2(raw, engine.lastPlugin, tokens, fallback)
-            }.getOrElse { AnnotatedString(raw) }
-            if (!token.isCancelled() && requested.get() == raw) {
+                val live = CancellationToken()
+                cancel.set(live)
+                val tokens = engine.tokenize(latest, live)
+                if (live.isCancelled() || requested.get() != latest) return@Runnable
+                renderSyntaxTokensV2(latest, engine.lastPlugin, tokens, fallback)
+            }.getOrElse { AnnotatedString(latest) }
+            if (requested.get() == latest) {
                 Handler(Looper.getMainLooper()).post(Runnable {
-                    if (requested.get() == raw) { rendered.value = result; readyTick.onReady() }
+                    if (requested.get() == latest) { rendered.value = result; readyTick.onReady() }
                 })
+            }
+            } finally {
+                runningJob.set(false)
+                val latest = requested.get()
+                if (latest != null && latest != lastSubmitted.get()) {
+                    // New input arrived while the run was in flight. Dispatch through the executor,
+                    // never recurse on the current pool thread.
+                    tokenPool.execute(Runnable { schedule(latest) })
+                }
             }
         })
     }
@@ -584,51 +614,62 @@ private fun androidx.compose.runtime.MutableState<Long>.compilerStateUpdate() {
     value = value + 1L
 }
 
-/** 增量/分片引擎：保留片尾字符串、块注释、块规则状态，偏移统一为全文坐标；未改片直接复用。 */
+/** 分块缓存。只有块文本和进入块时的状态都一致才复用，输出使用全文偏移。 */
 class IncrementalHighlighter(private val plugin: SyntaxPlugin) {
     val lastPlugin: SyntaxPlugin get() = plugin
     private var lastText: String = ""
     private var lastTokens: List<SyntaxToken> = emptyList()
-    private var lastPieces: List<Triple<Int, Int, String>> = emptyList()
-    private var lastRanges: List<List<SyntaxToken>> = emptyList()
-    private var lastStates: List<String> = emptyList()
+    private var pieces: List<Triple<Int, Int, String>> = emptyList()
+    private var pieceTokens: List<List<SyntaxToken>> = emptyList()
+    private var pieceInState: List<String> = emptyList()
+    private var pieceOutState: List<SyntaxTokenizer.PieceState> = emptyList()
 
     fun tokenize(text: String, token: CancellationToken = CancellationToken()): List<SyntaxToken> {
         if (onMain() || text === lastText) return lastTokens
         if (token.isCancelled()) return lastTokens
-        val pieces = splitPieces(text)
-        val old = if (lastText.isNotEmpty() && lastPieces.size == pieces.size) lastPieces else null
-        val tokens = ArrayList<SyntaxToken>()
-        val ranges = ArrayList<List<SyntaxToken>>()
-        val states = ArrayList<String>()
+        val nextPieces = splitPieces(text)
+        val outTokens = ArrayList<SyntaxToken>()
+        val outPieceTokens = ArrayList<List<SyntaxToken>>()
+        val outIn = ArrayList<String>()
+        val outOut = ArrayList<SyntaxTokenizer.PieceState>()
         var state = SyntaxTokenizer.PieceState()
-        for (i in pieces.indices) {
+        // Reusable only at the same absolute offset, byte-identical slice and identical entry state.
+        val oldIndex = HashMap<String, Int>()
+        for (j in pieces.indices) {
+            val p = pieces[j]
+            oldIndex["${p.first}:${p.second - p.first}:${pieceInState[j]}"] = j
+        }
+        for (i in nextPieces.indices) {
             if (token.isCancelled()) return lastTokens
-            val (start, end, key) = pieces[i]
-            val prefixState = state.key()
-            if (old != null && old[i] == pieces[i] && lastStates.getOrNull(i) == prefixState) {
-                val copy = lastRanges.getOrNull(i)
-                if (copy != null) {
-                    tokens.addAll(copy)
-                    ranges.add(copy)
-                    state.apply(lastStates.getOrNull(i + 1) ?: prefixState)
-                    states.add(state.key())
-                    continue
-                }
+            val (start, end, part) = nextPieces[i]
+            val inKey = state.key()
+            outIn.add(inKey)
+            val j = oldIndex["$start:${part.length}:$inKey"]
+            if (j != null && pieces[j].third == part && lastText.regionMatches(start, part, 0, part.length)) {
+                val cached = pieceTokens[j]
+                outPieceTokens.add(cached)
+                outTokens.addAll(cached)
+                state = pieceOutState[j].copy()
+                outOut.add(state)
+                continue
             }
             val lineStart = text.lastIndexOf('\n', start - 1) + 1
             val nextNl = text.indexOf('\n', end).let { if (it < 0) text.length else it }
             val lineLimitHit = nextNl - lineStart > LARGE_LINE
-            val part = if (lineLimitHit) listOf(SyntaxToken(0, end - start, "text")) else SyntaxTokenizer.tokenize(text.substring(start, end), plugin, state)
-            for (t in part) tokens.add(SyntaxToken(t.start + start, t.end + start, t.scope))
-            ranges.add(part)
-            states.add(state.key())
+            val local = if (lineLimitHit) listOf(SyntaxToken(0, end - start, "text"))
+                        else SyntaxTokenizer.tokenize(part, plugin, state)
+            val absolute = local.map { SyntaxToken(it.start + start, it.end + start, it.scope) }
+            outPieceTokens.add(absolute)
+            outTokens.addAll(absolute)
+            outOut.add(state.copy())
         }
+        if (token.isCancelled()) return lastTokens
         lastText = text
-        lastPieces = pieces
-        lastTokens = tokens.filter { it.start >= 0 && it.start < it.end && it.end <= text.length }.sortedBy { it.start }
-        lastRanges = ranges
-        lastStates = states
+        lastTokens = outTokens.filter { it.start >= 0 && it.start < it.end && it.end <= text.length }.sortedBy { it.start }
+        pieces = nextPieces
+        pieceTokens = outPieceTokens
+        pieceInState = outIn
+        pieceOutState = outOut
         return lastTokens
     }
 
