@@ -1042,7 +1042,7 @@ object Syntax {
     }
 
     /**
-     * 签名与返回值不变：内部委托给同包的 syntaxTokenTransformation。
+     * 委托给同包 syntaxTokenTransformation；签名与返回类型不变。
      * 每次调用都会新建转换器，主题（CodeColors）变化时重新分词；分词在后台线程完成。
      */
     fun pluginTransformation(plugin: SyntaxPlugin, colors: CodeColors): VisualTransformation =
