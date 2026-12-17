@@ -238,9 +238,12 @@ fun EditorOverlay(
     var lineInfo by remember(file) { mutableStateOf(LineInfo(intArrayOf(0), 0)) }
     var editToolsOpen by remember { mutableStateOf(false) }
 
-    LaunchedEffect(file, state.syncToken, state.loading, value, fullVersion) {
+    // Selection-only changes must not trigger a whole-document line-index scan.
+    // Snapshot the mutable paged buffer on the UI thread before dispatching the scan;
+    // reading StringBuilder from Default while edits mutate it is not thread-safe.
+    LaunchedEffect(file, state.syncToken, state.loading, value.text, fullVersion) {
         if ((pagedMode && fullSb.length > 60_000) || (!pagedMode && value.text.length > 60_000)) delay(200)
-        val snapshot = withContext(Dispatchers.Default) { if (pagedMode) fullSb.toString() else value.text }
+        val snapshot = if (pagedMode) fullSb.toString() else value.text
         val computed = withContext(Dispatchers.Default) {
             val offsets = IntArray(1 + snapshot.count { it == '\n' })
             var n = 1
