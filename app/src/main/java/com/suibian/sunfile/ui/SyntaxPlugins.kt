@@ -357,8 +357,17 @@ object SyntaxPlugins {
         return File(base, DIR).apply { if (!exists()) mkdirs() }
     }
 
-    fun parseFromJson(raw: String): SyntaxPlugin? = com.suibian.sunfile.ui.editor.parseFromJson(raw)
-    fun parseFromMtsx(raw: String): SyntaxPlugin? = com.suibian.sunfile.ui.editor.parseFromMtsx(raw)
+    fun parseFromJson(raw: String): SyntaxPlugin? = convert(com.suibian.sunfile.ui.editor.parseFromJson(raw))
+    fun parseFromMtsx(raw: String): SyntaxPlugin? = convert(com.suibian.sunfile.ui.editor.parseFromMtsx(raw))
+
+    private fun convert(p: com.suibian.sunfile.ui.editor.SyntaxPlugin?): SyntaxPlugin? {
+        if (p == null) return null
+        fun rule(x: com.suibian.sunfile.ui.editor.SyntaxPattern): SyntaxPattern =
+            SyntaxPattern(x.match, x.start, x.end, x.scope, x.builtin, x.include, x.contains.map(::rule))
+        return SyntaxPlugin(p.id, p.name, p.extensions, p.keywords, p.lineComment, p.blockStart,
+            p.blockEnd, p.caseInsensitive, p.patterns.map(::rule),
+            p.defines.mapValues { (_, v) -> v.map(::rule) }, p.colorMap)
+    }
 
     private fun parseFile(name: String, read: () -> String): SyntaxPlugin? = runCatching {
         when (name.substringAfterLast('.', "").lowercase()) {
