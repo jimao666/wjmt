@@ -192,7 +192,6 @@ import com.suibian.sunfile.ui.theme.pageBackground
 import com.suibian.sunfile.ui.theme.SunShapes
 import com.suibian.sunfile.ui.theme.SunSkin
 import com.suibian.sunfile.ui.theme.topBarBackground
-import com.suibian.sunfile.ui.theme.DividerMode
 import com.suibian.sunfile.ui.theme.PressMode
 import com.suibian.sunfile.update.UpdateState
 import com.suibian.sunfile.update.UpdateViewModel
@@ -2317,13 +2316,6 @@ private fun FilesPage(
                     onUp = { onUp(0) },
                     onRefresh = { onRefresh(0) }
                 )
-                // 1dp 分隔线：不占视觉宽度，也不切断两栏的连续性
-                Box(
-                    Modifier
-                        .fillMaxHeight()
-                        .width(1.dp)
-                        .background(SunColors.PaneDivider)
-                )
                 PaneView(
                     index = 1,
                     pane = panes[1],
@@ -3160,7 +3152,6 @@ private fun FileRow(
 ) {
     val style = ListStyleHolder.style
     val skin = SunSkin
-    val hairline = SunColors.Hairline
     val accent = SunColors.Accent
     val isDark = SunColors.dark
     val interaction = remember { MutableInteractionSource() }
@@ -3188,23 +3179,7 @@ val bg by animateColorAsState(
             .fillMaxWidth()
             .height(style.rowHeight)
             .background(bg)
-            .drawBehind {
-                // 分割线画在行内侧底边：不占布局高度，密度切换时行高不会被撑开
-                val t = 0.6.dp.toPx()
-                val y = size.height - t / 2f
-                when (skin.divider) {
-                    DividerMode.EDGE -> drawLine(hairline, Offset(0f, y), Offset(size.width, y), t)
-                    DividerMode.INSET -> drawLine(
-                        hairline,
-                        Offset(insetStart.toPx(), y),
-                        Offset(size.width, y),
-                        t
-                    )
-                    DividerMode.NONE -> Unit
-                }
-                // 选中态只靠整行背景色表达：不画左侧竖条、不描边。
-                // 一屏多选十几项时，描边会连成一圈圈亮线，比背景色吵得多。
-            }
+            // 文件行之间不绘制横向分隔线；选中态只靠整行背景色表达。
             .onGloballyPositioned { coords ->
                 val pos = coords.localToRoot(Offset.Zero)
                 rowOrigin = Offset(pos.x + 40f, pos.y + coords.size.height / 2f)
