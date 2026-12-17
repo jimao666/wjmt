@@ -89,7 +89,9 @@ import com.suibian.sunfile.data.FileRepo
 import com.suibian.sunfile.data.Revision
 import com.suibian.sunfile.ui.components.CircularReveal
 import com.suibian.sunfile.ui.components.DrawCheck
-import com.suibian.sunfile.ui.editor.*
+import com.suibian.sunfile.ui.editor.Syntax
+import com.suibian.sunfile.ui.editor.SyntaxPlugins as EditorSyntaxPlugins
+import com.suibian.sunfile.ui.editor.CodeColors
 import com.suibian.sunfile.ui.theme.*
 import com.suibian.sunfile.util.Fmt
 import com.suibian.sunfile.vm.EditorViewModel
@@ -532,7 +534,7 @@ fun EditorOverlay(
         val a = lineIndexOf(value.text, value.selection.min) - 1
         val b = lineIndexOf(value.text, value.selection.max) - 1
         clipboard.setPrimaryClip(ClipData.newPlainText("line", lines.subList(a, b + 1).joinToString("\n")))
-        Toast.makeText(context, "已复制行", Toast.LENGTH_SHORT).show()
+        Toast.makeText(context, "已复制 ${b - a + 1} 行", Toast.LENGTH_SHORT).show()
     }
 
     fun cutLine() {
@@ -543,7 +545,7 @@ fun EditorOverlay(
         val removeFrom = offsetOfLine(value.text, a + 1)
         val removeTo = minOf(value.text.length, lineEndOffset(value.text, b + 1) + if (b + 1 < lines.size) 1 else 0)
         commit(TextFieldValue(value.text.removeRange(removeFrom, removeTo), TextRange(removeFrom.coerceAtMost(value.text.length))))
-        Toast.makeText(context, "已剪切行", Toast.LENGTH_SHORT).show()
+        Toast.makeText(context, "已剪切 ${b - a + 1} 行", Toast.LENGTH_SHORT).show()
     }
 
     fun deleteLine() {
@@ -553,6 +555,7 @@ fun EditorOverlay(
         val removeFrom = offsetOfLine(value.text, a + 1)
         val removeTo = minOf(value.text.length, lineEndOffset(value.text, b + 1) + if (b + 1 < lines.size) 1 else 0)
         commit(TextFieldValue(value.text.removeRange(removeFrom, removeTo), TextRange(removeFrom.coerceAtMost(value.text.length))))
+        Toast.makeText(context, "已删除 ${b - a + 1} 行", Toast.LENGTH_SHORT).show()
     }
 
     fun clearLine() {
@@ -561,7 +564,7 @@ fun EditorOverlay(
         val b = lineIndexOf(value.text, value.selection.max) - 1
         for (i in a..b) lines[i] = ""
         commit(TextFieldValue(lines.joinToString("\n"), TextRange(0)))
-        Toast.makeText(context, "已清空行", Toast.LENGTH_SHORT).show()
+        Toast.makeText(context, "已清空 ${b - a + 1} 行", Toast.LENGTH_SHORT).show()
     }
 
     fun transformLine(upper: Boolean) {
@@ -570,6 +573,7 @@ fun EditorOverlay(
         val b = lineIndexOf(value.text, value.selection.max) - 1
         for (i in a..b) lines[i] = if (upper) lines[i].uppercase() else lines[i].lowercase()
         commit(TextFieldValue(lines.joinToString("\n"), TextRange(0)))
+        Toast.makeText(context, if (upper) "已转换为大写" else "已转换为小写", Toast.LENGTH_SHORT).show()
     }
 
     fun selectLines(line: Int) {
@@ -872,11 +876,11 @@ fun EditorOverlay(
             )
         )
     }
-    SyntaxPlugins.ensureLoaded(context)
-    val syntaxRevision = SyntaxPlugins.revision
+    EditorSyntaxPlugins.ensureLoaded(context)
+    val syntaxRevision = EditorSyntaxPlugins.revision
     val syntaxFileName = (state.file ?: file).name
     val plugin = remember(state.plugin, syntaxFileName, syntaxRevision) {
-        SyntaxPlugins.byId(state.plugin) ?: SyntaxPlugins.specFor(syntaxFileName)
+        EditorSyntaxPlugins.byId(state.plugin) ?: EditorSyntaxPlugins.specFor(syntaxFileName)
     }
     val highlight = remember(state.lang, plugin, syntaxRevision, codeColors) {
         if (plugin != null) Syntax.pluginTransformation(plugin, codeColors)
@@ -974,7 +978,11 @@ fun EditorOverlay(
                                 menuOpen = false
                                 val sel = value.selection
                                 val result = toggleComment(value.text, lineIndexOf(value.text, sel.min), lineIndexOf(value.text, (sel.max - 1).coerceAtLeast(sel.min)), commentPrefix(state.lang))
-                                if (result != null) commit(TextFieldValue(result.first, selectionOf(result.second, result.first.length)))
+                                if (result != null) {
+                                    commit(TextFieldValue(result.first, selectionOf(result.second, result.first.length)))
+                                } else {
+                                    Toast.makeText(context, "当前语言不支持行注释切换", Toast.LENGTH_SHORT).show()
+                                }
                             }
                             EditorMenu("切换书签", Icons.Default.Bookmark) {
                                 menuOpen = false
@@ -1407,10 +1415,16 @@ val displayTotal = totalLines
                         )
                         Spacer(Modifier.width(6.dp))
                         Text(if (matches.isEmpty()) "0/0" else "${if (matches.isEmpty()) 0 else findIndex.coerceIn(matches.indices) + 1}/${matches.size}", color = Color.Gray, fontSize = 11.sp)
-                        IconButton(onClick = { if (matches.isNotEmpty()) jumpTo(findIndex - 1) }, modifier = Modifier.size(28.dp)) {
+                        IconButton(onClick = {
+                            if (matches.isNotEmpty()) jumpTo(findIndex - 1)
+                            else Toast.makeText(context, "没有匹配结果", Toast.LENGTH_SHORT).show()
+                        }, modifier = Modifier.size(28.dp)) {
                             Icon(Icons.Default.KeyboardArrowUp, "上一个", tint = Color.DarkGray, modifier = Modifier.size(18.dp))
                         }
-                        IconButton(onClick = { if (matches.isNotEmpty()) jumpTo(findIndex + 1) }, modifier = Modifier.size(28.dp)) {
+                        IconButton(onClick = {
+                            if (matches.isNotEmpty()) jumpTo(findIndex + 1)
+                            else Toast.makeText(context, "没有匹配结果", Toast.LENGTH_SHORT).show()
+                        }, modifier = Modifier.size(28.dp)) {
                             Icon(Icons.Default.KeyboardArrowDown, "下一个", tint = Color.DarkGray, modifier = Modifier.size(18.dp))
                         }
                         IconButton(onClick = { replaceOpen = !replaceOpen }, modifier = Modifier.size(28.dp)) {
@@ -1456,7 +1470,12 @@ val displayTotal = totalLines
                                             val at = start + replaceQuery.length
                                             reveal = (at - pageStart).coerceIn(0, value.text.length)
                                             preferredMatch = at
+                                            Toast.makeText(context, "已替换 1 处", Toast.LENGTH_SHORT).show()
+                                        } else {
+                                            Toast.makeText(context, "没有可替换的位置", Toast.LENGTH_SHORT).show()
                                         }
+                                    } else {
+                                        Toast.makeText(context, "请先查找并定位匹配项", Toast.LENGTH_SHORT).show()
                                     }
                                 },
                                 contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
@@ -1467,14 +1486,23 @@ val displayTotal = totalLines
                                 onClick = {
                                     if (findQuery.isNotEmpty()) {
                                         val oldText = editedFullString()
+                                        // Count actual non-overlapping hits; String.replace has no count API.
+                                        var hits = 0
+                                        var at = oldText.indexOf(findQuery, 0, ignoreCase = true)
+                                        while (at >= 0) { hits++; at = oldText.indexOf(findQuery, at + findQuery.length, ignoreCase = true) }
                                         val newText = oldText.replace(findQuery, replaceQuery, ignoreCase = true)
-                                        if (newText != oldText) {
-                                            val at = ((matches.firstOrNull() ?: 0) + replaceQuery.length).coerceAtMost(newText.length)
+                                        if (hits > 0 && newText != oldText) {
+                                            val cursor = ((matches.firstOrNull() ?: 0) + replaceQuery.length).coerceAtMost(newText.length)
                                             snippetStops = emptyList()
-                                            setFullText(newText, at)
-                                            reveal = (at - pageStart).coerceIn(0, value.text.length)
-                                            preferredMatch = at
+                                            setFullText(newText, cursor)
+                                            reveal = (cursor - pageStart).coerceIn(0, value.text.length)
+                                            preferredMatch = cursor
+                                            Toast.makeText(context, "已替换 $hits 处", Toast.LENGTH_SHORT).show()
+                                        } else {
+                                            Toast.makeText(context, "没有可替换的内容", Toast.LENGTH_SHORT).show()
                                         }
+                                    } else {
+                                        Toast.makeText(context, "请先输入查找内容", Toast.LENGTH_SHORT).show()
                                     }
                                 },
                                 contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
@@ -1625,8 +1653,8 @@ val displayTotal = totalLines
 
     // 👇 恢复语法插件弹窗
     if (pluginInfo) {
-        val dir = remember { SyntaxPlugins.userDir(context).absolutePath }
-        val installed = remember(syntaxRevision) { SyntaxPlugins.all() }
+        val dir = remember { EditorSyntaxPlugins.userDir(context).absolutePath }
+        val installed = remember(syntaxRevision) { EditorSyntaxPlugins.all() }
         AlertDialog(
             onDismissRequest = { pluginInfo = false },
             containerColor = SunColors.Surface4,
