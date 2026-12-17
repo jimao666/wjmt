@@ -357,8 +357,8 @@ object SyntaxPlugins {
         return File(base, DIR).apply { if (!exists()) mkdirs() }
     }
 
-    fun parseFromJson(raw: String): SyntaxPlugin? = com.suibian.sunfile.ui.parseFromJson(raw)
-    fun parseFromMtsx(raw: String): SyntaxPlugin? = com.suibian.sunfile.ui.parseFromMtsx(raw)
+    fun parseFromJson(raw: String): SyntaxPlugin? = com.suibian.sunfile.ui.editor.parseFromJson(raw)
+    fun parseFromMtsx(raw: String): SyntaxPlugin? = com.suibian.sunfile.ui.editor.parseFromMtsx(raw)
 
     private fun parseFile(name: String, read: () -> String): SyntaxPlugin? = runCatching {
         when (name.substringAfterLast('.', "").lowercase()) {
@@ -464,19 +464,6 @@ object SyntaxPlugins {
 /** 每个转换器独立持有主题和结果。主题改变时创建新实例，不复用旧主题的分词。 */
 fun syntaxTokenTransformation(plugin: SyntaxPlugin, isDark: Boolean): VisualTransformation =
     AsyncSyntaxTransformation(plugin, if (isDark) syntaxPalette.mapValues { Color(it.value.second) } else syntaxPalette.mapValues { Color(it.value.first) })
-
-/** 兼容旧调用：直接用 CodeColors 作为未显式配色 scope 的兜底。 */
-fun syntaxTokenTransformation(
-    plugin: SyntaxPlugin,
-    base: CodeColors
-): VisualTransformation = AsyncSyntaxTransformation(plugin, mapOf(
-    "keyword" to base.keyword, "string" to base.string, "comment" to base.comment,
-    "number" to base.number, "annotation" to base.annotation, "meta" to base.annotation,
-    "tag" to base.tag, "meta.tag" to base.tag, "function" to base.function, "type" to base.type,
-    "property" to base.property, "literal" to base.literal, "operator" to base.operator,
-    "punctuation" to base.punctuation, "variable" to base.variable, "id" to base.variable,
-    "heading" to base.heading, "link" to base.link, "text" to base.function
-))
 
 private class AsyncSyntaxTransformation(
     private val plugin: SyntaxPlugin,
