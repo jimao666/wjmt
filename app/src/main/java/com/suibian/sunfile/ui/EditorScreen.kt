@@ -237,9 +237,9 @@ fun EditorOverlay(
     var lineInfo by remember(file) { mutableStateOf(LineInfo(intArrayOf(0), 0)) }
     var editToolsOpen by remember { mutableStateOf(false) }
 
-    LaunchedEffect(file, state.syncToken, state.loading, state.text.length, value.text.length, fullVersion) {
-        val snapshot = if (pagedMode) runCatching { fullSb.toString() }.getOrDefault("") else value.text
-        if (snapshot.length > 60_000) delay(200)
+    LaunchedEffect(file, state.syncToken, state.loading, value, fullVersion) {
+        if ((pagedMode && fullSb.length > 60_000) || (!pagedMode && value.text.length > 60_000)) delay(200)
+        val snapshot = withContext(Dispatchers.Default) { if (pagedMode) fullSb.toString() else value.text }
         val computed = withContext(Dispatchers.Default) {
             val offsets = IntArray(1 + snapshot.count { it == '\n' })
             var n = 1
@@ -363,13 +363,14 @@ fun EditorOverlay(
         val pageIdx = target / PAGE_MAX_CHARS
         var s = pageIdx * PAGE_MAX_CHARS
         var e = min(len, s + PAGE_MAX_CHARS)
-        if (s > 0) {
+        // Adjust to line boundaries without losing target or allowing empty/duplicate spans.
+        if (s > 0 && s <= target) {
             val nl = fullSb.indexOf('\n', s)
-            if (nl >= 0 && nl - s < 2000 && nl + 1 <= target) s = nl + 1
+            if (nl >= 0 && nl + 1 <= target && nl - s < 2000) s = nl + 1
         }
-        if (e < len) {
+        if (e < len && e > target) {
             val nl = fullSb.lastIndexOf('\n', e - 1)
-            if (nl >= s && e - nl < 2000 && nl + 1 > target) e = nl + 1
+            if (nl >= s && nl + 1 > target && e - nl <= 2000) e = nl + 1
         }
         if (e <= s) e = min(len, s + PAGE_MAX_CHARS)
         pageStart = s
@@ -613,7 +614,6 @@ fun EditorOverlay(
 
     LaunchedEffect(file) {
         visible = true
-        vm.setEncoding("UTF-8")
         vm.open(file)
     }
 
@@ -622,9 +622,13 @@ fun EditorOverlay(
         if (initialPending && state.file != file) return@LaunchedEffect
         val first = initialPending
         initialPending = false
-        val current = if (pagedMode) fullSb.toString() else value.text
-        if (first || state.text != current) {
-            val text = state.text
+        // Only compare contents when the document could have changed. In paged mode, loading
+        // additional chunks is not a document replacement and must not copy or reset the buffer.
+        val incoming = state.text
+        val contentChanged = if (!pagedMode) incoming != value.text
+            else editedLen() != incoming.length
+        if (first || contentChanged) {
+            val text = incoming
             val target = if (first) offsetOfLine(text, initialLine)
                 else (pageStart + value.selection.end).coerceIn(0, text.length)
             if (text.length > PAGE_MODE_THRESHOLD || state.totalBytes > PAGE_MODE_THRESHOLD) {
@@ -746,7 +750,9 @@ fun EditorOverlay(
 
     val heavy = value.text.length > 60_000 || state.totalBytes > 2L * 1024 * 1024
     val giantLine = lineInfo.maxLine > GIANT_LINE_LIMIT
-    val heavyMode = (!pagedMode && (heavy || state.totalBytes > 200_000)) || giantLine
+    // Paged mode already bounds the visible text; only an actual over-long line needs disabling.
+    val heavyMode = (!pagedMode && (value.text.length > 60_000 || state.totalBytes > 200_000)) || giantLine
+    // Kept for UI decisions only; visualTransformation uses the paged text, not the whole file.
     val wrapMode = wrap || giantLine
 
     fun applyCompletion(item: CompletionItem) {
@@ -1354,11 +1360,15 @@ val displayTotal = totalLines
                     if (!pagedMode || state.loadingMore) return@LaunchedEffect
                     val atEnd = vScroll.maxValue > 0 && vScroll.value >= vScroll.maxValue - lineHpx * 4
                     if (!atEnd) return@LaunchedEffect
-                    val next = pageStart + value.text.length
+                    val next = (pageStart + value.text.length).coerceAtMost(fullSb.length)
                     if (next < fullSb.length) {
-                        loadPage(next); vScroll.scrollTo(0)
+                        val before = pageStart
+                        val candidate = ((next / PAGE_MAX_CHARS) + 1).coerceAtLeast((before / PAGE_MAX_CHARS) + 1) * PAGE_MAX_CHARS
+                        if (candidate < fullSb.length) { loadPage(candidate); vScroll.scrollTo(0) }
+                        else { loadPage(next); vScroll.scrollTo(0) }
                     } else if (state.hasMore && editedLen() < AUTO_DISPLAY_LIMIT) {
-                        vm.loadMore { chunk -> appendChunk(chunk, manual = false); loadPage(next) }
+                        val anchor = pageStart + value.text.length
+                        vm.loadMore { chunk -> appendChunk(chunk, manual = false); loadPage(anchor) }
                     }
                 }
             }
