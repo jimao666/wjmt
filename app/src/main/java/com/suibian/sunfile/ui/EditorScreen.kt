@@ -89,9 +89,8 @@ import com.suibian.sunfile.data.FileRepo
 import com.suibian.sunfile.data.Revision
 import com.suibian.sunfile.ui.components.CircularReveal
 import com.suibian.sunfile.ui.components.DrawCheck
-import com.suibian.sunfile.ui.editor.Syntax
+import com.suibian.sunfile.ui.editor.*
 import com.suibian.sunfile.ui.editor.SyntaxPlugins as EditorSyntaxPlugins
-import com.suibian.sunfile.ui.editor.CodeColors
 import com.suibian.sunfile.ui.theme.*
 import com.suibian.sunfile.util.Fmt
 import com.suibian.sunfile.vm.EditorViewModel
