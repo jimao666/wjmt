@@ -137,14 +137,21 @@ object SyntaxTokenizer {
         val shield: Boolean = scope.substringBefore('.').lowercase() in setOf("comment", "string")
     )
 
-    // Cache compiled rules per plugin/flags; avoids rebuilding patterns for every chunk.
-    private val ruleCache = java.util.concurrent.ConcurrentHashMap<String, List<Rule>>()
+    // Cache compiled rules per plugin/flags. The cache is keyed by the immutable plugin
+    // instance, so every chunk of one highlighter reuses one compiled rule set.
+    private val cacheLock = Any()
+    private val ruleCache = java.util.WeakHashMap<SyntaxPlugin, MutableMap<Int, List<Rule>>>()
 
     private fun rulesOf(plugin: SyntaxPlugin, flags: Int): List<Rule> {
-        val cacheKey = "$flags:${plugin.id}:${plugin.patterns.hashCode()}:${plugin.defines.hashCode()}"
-        ruleCache[cacheKey]?.let { return it }
-        if (ruleCache.size > 64) ruleCache.clear()
-        return buildRules(plugin, flags).also { ruleCache[cacheKey] = it }
+        synchronized(cacheLock) {
+            ruleCache[plugin]?.get(flags)?.let { return it }
+        }
+        val built = buildRules(plugin, flags)
+        synchronized(cacheLock) {
+            ruleCache.getOrPut(plugin) { HashMap() }[flags] = built
+            if (ruleCache.size > 24) ruleCache.clear()
+        }
+        return built
     }
 
     private fun buildRules(plugin: SyntaxPlugin, flags: Int): List<Rule> {
