@@ -14,6 +14,8 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
@@ -145,6 +147,7 @@ import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -2830,25 +2833,51 @@ private fun PaneList(
         }
     }
     
+    // 滚动位置只在"同一目录内的刷新"时保留；从外部打开文件返回、切换目录都应回到顶部。
     var restored by remember(pane.path) { mutableStateOf(false) }
-    LaunchedEffect(pane.path, pane.entries.size) {
-        if (!restored && pane.entries.isNotEmpty()) {
-            val saved = scrollMemory[pane.path]
+    var lastToken by remember(pane.path) { mutableStateOf(-1) }
+    var lastPath by remember { mutableStateOf(pane.path) }
+    LaunchedEffect(pane.path, pane.token, pane.entries.size) {
+        if (pane.entries.isEmpty()) return@LaunchedEffect
+        val firstArrive = !restored
+        val externalRefresh = pane.token != lastToken
+        if (firstArrive || externalRefresh) {
+            // 首次进入目录或从文件管理器外部返回（如打开文件后回到前台）：
+            // 旧实现无条件套用 scrollMemory，导致列表停在打开前的位置。
+            // 只有"同一目录内的刷新"才沿用旧位置；换目录/外部返回一律回到顶部。
+            val sameDirRefresh = !firstArrive && pane.path == lastPath
+            val saved = if (sameDirRefresh) scrollMemory[pane.path] else null
             if (saved != null && saved in pane.entries.indices) {
                 listState.scrollToItem(saved)
+            } else {
+                listState.scrollToItem(0)
             }
             restored = true
         }
+        lastToken = pane.token
+        lastPath = pane.path
     }
+    // 记录滚动位置仅用于"目录内点击文件/新建后刷新"这一场景；
+    // 用户主动返回上级、跳转、外部打开返回都会重置，避免列表卡在旧位置。
     LaunchedEffect(listState, pane.path) {
         snapshotFlow { listState.firstVisibleItemIndex }.collect { idx ->
             if (pane.entries.isNotEmpty()) scrollMemory[pane.path] = idx
         }
     }
 
-    // 👇 核心状态
-    var pullDistance by remember { mutableStateOf(0f) }
-    var isRefreshing by remember { mutableStateOf(false) }
+    // 每个窗格独立的下拉刷新状态，左右互不影响
+    var pullTarget by remember(pane.path) { mutableStateOf(0f) }
+    var isRefreshing by remember(pane.path) { mutableStateOf(false) }
+    // 用动画值驱动位移：拖动与松手回弹、刷新结束收起都平滑，不闪跳
+    val pullAnim by animateFloatAsState(
+        targetValue = pullTarget,
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioNoBouncy,
+            stiffness = Spring.StiffnessMediumLow
+        ),
+        label = "pullDistance"
+    )
+    val pullDistance = pullAnim
 
     AnimatedContent(
         targetState = pane.path,
@@ -3028,12 +3057,12 @@ private fun PaneList(
                                             val cur = indexAt(c.position.y)
                                             if (cur >= 0 && anchor >= 0) onDragSelect(anchor, cur, deselect)
                                         } else {
-                                            // 2. 如果没触发多选，判断是否在下拉刷新
-                                            // 只有当手指从顶部（比如 100dp 以内）开始，且列表在最顶时，才允许下拉
-                                            if (down.position.y < 120.dp.toPx() && !listState.canScrollBackward && !isRefreshing) {
-                                                if (d.y > 0 || pullDistance > 0) {
+                                            // 2. 没触发多选时判断下拉刷新：整个列表只要在最顶端，
+                                            //    任意位置向下拖动都能拉，不再限制必须从屏幕顶部 120dp 内起手
+                                            if (!listState.canScrollBackward && !isRefreshing) {
+                                                if (d.y > 0 || pullTarget > 0) {
                                                     isDragRefresh = true
-                                                    pullDistance = (pullDistance + d.y * 0.5f).coerceAtLeast(0f)
+                                                    pullTarget = (pullTarget + d.y * 0.5f).coerceAtLeast(0f)
                                                     c.consume() // 吃掉手势，不让列表滚
                                                 }
                                             }
@@ -3041,18 +3070,18 @@ private fun PaneList(
                                     }
                                     
                                     // 👇 松手后的逻辑（彻底解决卡住不回弹）
-                                    if (isDragRefresh || pullDistance > 0f) {
+                                    if (isDragRefresh || pullTarget > 0f) {
                                         if (pullDistance > 100f && !isRefreshing) {
                                             isRefreshing = true
-                                            pullDistance = 60f
+                                            pullTarget = 60f
                                             onRetry()
                                             scope.launch {
                                                 kotlinx.coroutines.delay(1000)
                                                 isRefreshing = false
-                                                pullDistance = 0f // 回弹
+                                                pullTarget = 0f // 动画回弹
                                             }
                                         } else {
-                                            pullDistance = 0f // 回弹
+                                            pullTarget = 0f // 未达阈值：交给动画回弹
                                         }
                                     }
                                 }
@@ -3082,15 +3111,18 @@ private fun PaneList(
                             }
                         }
 
-                        // 3. 水滴层
-                        if (pullDistance > 0f || isRefreshing) {
+                        // 3. 粘性水滴层：位移用动画值，回弹/收起时不会闪没
+                        if (pullAnim > 0f || isRefreshing) {
+                            val stickyY = with(LocalDensity.current) { 8.dp.toPx() }
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .height(100.dp)
                                     .align(Alignment.TopCenter)
                                     .graphicsLayer {
-                                        translationY = pullDistance - 40f
+                                        // 粘性水滴：跟手移动，但顶部吸附——刷新阈值后固定在顶部不再被推走
+                                        val follow = if (isRefreshing) stickyY else (pullDistance * 0.55f - 40f)
+                                        translationY = follow.coerceAtLeast(if (isRefreshing) stickyY else -40f)
                                     },
                                 contentAlignment = Alignment.Center
                             ) {
