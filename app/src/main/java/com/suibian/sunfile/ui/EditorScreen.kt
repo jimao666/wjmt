@@ -756,9 +756,8 @@ fun EditorOverlay(
 
     val heavy = value.text.length > 60_000 || state.totalBytes > 2L * 1024 * 1024
     val giantLine = lineInfo.maxLine > GIANT_LINE_LIMIT
-    // Paged mode already bounds the visible text; only an actual over-long line needs disabling.
-    val heavyMode = (!pagedMode && (value.text.length > 60_000 || state.totalBytes > 200_000)) || giantLine
-    // Kept for UI decisions only; visualTransformation uses the paged text, not the whole file.
+    // 分页模式限制了可见编辑片段；超长行仍使用语法高亮，仅保留自动换行的安全策略。
+    val heavyMode = false
     val wrapMode = wrap || giantLine
 
     fun applyCompletion(item: CompletionItem) {
@@ -882,7 +881,7 @@ fun EditorOverlay(
     val syntaxRevision = EditorSyntaxPlugins.revision
     val syntaxFileName = (state.file ?: file).name
     val plugin = remember(state.plugin, syntaxFileName, syntaxRevision) {
-        EditorSyntaxPlugins.byId(state.plugin) ?: EditorSyntaxPlugins.specFor(syntaxFileName)
+        if (state.plugin != null) EditorSyntaxPlugins.byId(state.plugin) else EditorSyntaxPlugins.specFor(syntaxFileName)
     }
     val highlight = remember(state.lang, plugin, syntaxRevision, codeColors) {
         if (plugin != null) Syntax.pluginTransformation(plugin, codeColors)
@@ -1003,7 +1002,7 @@ fun EditorOverlay(
                                 if (formatted != null) { commit(TextFieldValue(formatted, TextRange(0))); Toast.makeText(context, "已格式化", Toast.LENGTH_SHORT).show() }
                                 else Toast.makeText(context, "不支持格式化", Toast.LENGTH_SHORT).show()
                             }
-                            EditorMenu("语法插件…", Icons.Default.Code) { menuOpen = false; pluginInfo = true }
+                            EditorMenu("语法…", Icons.Default.Code) { menuOpen = false; pluginInfo = true }
                         }
                     }
                 }
@@ -1125,7 +1124,7 @@ val displayTotal = totalLines
                                 value = value,
                                 onValueChange = { nv ->
                                     val oldText = value.text
-                                    val smart = if (heavyMode) nv else Syntax.smartEdit(nv, value)
+                                    val smart = Syntax.smartEdit(nv, value)
                                     if (snippetStops.isNotEmpty() && smart.text != oldText) {
                                         snippetStops = shiftStops(oldText, smart.text, snippetStops)
                                     }
@@ -1134,7 +1133,7 @@ val displayTotal = totalLines
                                 },
                                 textStyle = textStyle,
                                 cursorBrush = SolidColor(SunColors.Accent),
-                                visualTransformation = if (heavyMode) androidx.compose.ui.text.input.VisualTransformation.None else highlight,
+                                visualTransformation = highlight,
                                 onTextLayout = { layout = it },
                                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text, imeAction = ImeAction.Default),
                                 modifier = Modifier.fillMaxSize().heightIn(min = minFieldHeight)
@@ -1653,27 +1652,44 @@ val displayTotal = totalLines
         }
     }
 
-    // 👇 恢复语法插件弹窗
+    // 语法列表采用 MT 内置语法/编辑器语言，不再展示独立语法插件安装说明。
     if (pluginInfo) {
-        val dir = remember { EditorSyntaxPlugins.userDir(context).absolutePath }
-        val installed = remember(syntaxRevision) { EditorSyntaxPlugins.all() }
         AlertDialog(
             onDismissRequest = { pluginInfo = false },
             containerColor = SunColors.Surface4,
             shape = SunShapes.Dialog,
-            title = { Text("语法插件", color = SunColors.TextPrimary, fontSize = 16.sp) },
+            title = { Text("语法", color = SunColors.TextPrimary, fontSize = 16.sp) },
             text = {
-                Column {
-                    Text(if (installed.isEmpty()) "还没有插件" else "已加载 " + installed.joinToString("、") { it.name }, color = SunColors.TextSecondary, fontSize = 12.5.sp)
-                    Spacer(Modifier.height(10.dp))
-                    Text("把 .json 放进下面这个目录，重新打开编辑器生效：", color = SunColors.TextTertiary, fontSize = 11.5.sp)
-                    Spacer(Modifier.height(4.dp))
-                    Text(dir, color = SunColors.Accent, fontSize = 10.5.sp, fontFamily = FontFamily.Monospace)
-                    Spacer(Modifier.height(10.dp))
-                    Text("字段：id / name / extensions / keywords / lineComment / blockStart / blockEnd / caseInsensitive", color = SunColors.TextTertiary, fontSize = 10.5.sp, lineHeight = 15.sp)
+                Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState())) {
+                    Lang.entries.forEach { lang ->
+                        Row(
+                            Modifier.fillMaxWidth().clickable {
+                                vm.setLanguage(lang)
+                                pluginInfo = false
+                            }.padding(vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(lang.label, color = if (state.lang == lang && state.plugin.isNullOrEmpty()) SunColors.Accent else SunColors.TextPrimary, fontSize = 13.sp)
+                            if (state.lang == lang && state.plugin.isNullOrEmpty()) Spacer(Modifier.weight(1f))
+                            if (state.lang == lang && state.plugin.isNullOrEmpty()) Text("✓", color = SunColors.Accent)
+                        }
+                    }
+                    EditorSyntaxPlugins.all().forEach { syntax ->
+                        Row(
+                            Modifier.fillMaxWidth().clickable {
+                                vm.setSyntaxPlugin(syntax.id)
+                                pluginInfo = false
+                            }.padding(vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("MT · ${syntax.name}", color = if (state.plugin == syntax.id) SunColors.Accent else SunColors.TextPrimary, fontSize = 13.sp)
+                            if (state.plugin == syntax.id) Spacer(Modifier.weight(1f))
+                            if (state.plugin == syntax.id) Text("✓", color = SunColors.Accent)
+                        }
+                    }
                 }
             },
-            confirmButton = { TextButton(onClick = { pluginInfo = false }) { Text("知道了", color = SunColors.Accent, fontSize = 13.sp) } }
+            confirmButton = { TextButton(onClick = { pluginInfo = false }) { Text("关闭", color = SunColors.Accent, fontSize = 13.sp) } }
         )
     }
 }
