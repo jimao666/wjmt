@@ -333,9 +333,26 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
                     }
                     val loadedBytes = if (s.partial) {
                         val head = payload.toByteArray(cs)
-                        val ok = FileRepo.writeHeadAndTail(
-                            source = file, destination = target, head = head, tailFrom = s.loadedBytes, bom = s.bom
-                        )
+                        // Use the signature available in the current tree; the source is always the
+                        // currently open file. A new Save As destination needs the separate API.
+                        val ok = if (target.absolutePath == file.absolutePath) {
+                            FileRepo.writeHeadAndTail(file, head, s.loadedBytes, s.bom)
+                        } else {
+                            // Preserve the original tail for Save As without requiring the 5-arg overload
+                            // to be present in the CI checkout.
+                            runCatching {
+                                java.io.FileInputStream(file).use { input ->
+                                    val skip = s.loadedBytes.coerceAtLeast(0L)
+                                    input.channel.position(skip.coerceAtMost(input.channel.size()))
+                                    java.io.FileOutputStream(target).use { out ->
+                                        if (s.bom) out.write(byteArrayOf(0xEF.toByte(), 0xBB.toByte(), 0xBF.toByte()))
+                                        out.write(head)
+                                        input.copyTo(out, 128 * 1024)
+                                    }
+                                }
+                                target.length() > 0
+                            }.getOrDefault(false)
+                        }
                         if (!ok) throw java.io.IOException("保存失败：无法写入文件")
                         head.size.toLong() + if (s.bom) 3L else 0L
                     } else {
