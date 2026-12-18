@@ -1301,6 +1301,20 @@ val displayTotal = totalLines
                             runCatching { context.startActivity(Intent.createChooser(send, "翻译")) }
                                 .onFailure { Toast.makeText(context, "没有可用的翻译应用", Toast.LENGTH_SHORT).show() }
                         }
+                        MenuItem("小记 AI", SunColors.Accent) {
+                            val snippet = selectedText()
+                            clipboard.setPrimaryClip(ClipData.newPlainText("xiaoji", snippet))
+                            hide()
+                            runCatching {
+                                val intent = Intent().apply {
+                                    setClassName(context.packageName, "com.suibian.sunfile.MainActivity")
+                                    flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                                    putExtra("open_xiaoji", true)
+                                    putExtra("xiaoji_text", snippet)
+                                }
+                                context.startActivity(intent)
+                            }.onFailure { Toast.makeText(context, "已复制，请到侧栏打开小记 AI", Toast.LENGTH_SHORT).show() }
+                        }
                     }
                 }
 
