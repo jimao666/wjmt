@@ -326,21 +326,34 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
                         throw java.io.IOException("同名文件已存在")
                     }
                     val cs = runCatching { Charset.forName(s.encoding) }.getOrDefault(Charsets.UTF_8)
-                    if (s.partial) {
-                        FileRepo.writeHeadAndTail(target, content.toByteArray(cs), s.loadedBytes, s.bom)
-                        Unit
+                    val payload = if (s.newline == "CRLF") {
+                        content.replace("\r\n", "\n").replace("\n", "\r\n")
                     } else {
-                        FileRepo.writeText(target, content, s.encoding)
+                        content.replace("\r\n", "\n")
                     }
-                    target
+                    val loadedBytes = if (s.partial) {
+                        val head = payload.toByteArray(cs)
+                        val ok = FileRepo.writeHeadAndTail(
+                            file, target, head, s.loadedBytes, s.bom
+                        )
+                        if (!ok) throw java.io.IOException("保存失败：无法写入文件")
+                        head.size.toLong() + if (s.bom) 3L else 0L
+                    } else {
+                        FileRepo.writeText(target, payload, s.encoding)
+                        target.length()
+                    }
+                    target to loadedBytes
                 }
             }
-            result.onSuccess { target ->
+            result.onSuccess { (target, loadedBytes) ->
                 _state.value = _state.value.copy(
                     file = target,
                     text = content,
                     baseline = content,
                     saving = false,
+                    totalBytes = target.length(),
+                    loadedBytes = loadedBytes,
+                    partial = loadedBytes < target.length(),
                     lang = Syntax.langFor(target.name),
                     plugin = SyntaxPlugins.specFor(target.name)?.id,
                     readOnly = false
@@ -387,6 +400,20 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         if (name == _state.value.encoding) return
         open(f, name)
         _toast.tryEmit("已按 $name 重新读取")
+    }
+
+    /**
+     * 用户从语法列表显式选择内置语言。plugin 置空串用于区分“自动按扩展名匹配”的状态。
+     */
+    fun setLanguage(lang: Lang) {
+        _state.value = _state.value.copy(lang = lang, plugin = "")
+    }
+
+    /**
+     * 用户从语法列表显式选择 MT 语法插件；传 null 时恢复按扩展名匹配。
+     */
+    fun setSyntaxPlugin(id: String?) {
+        _state.value = _state.value.copy(plugin = id)
     }
 
     fun setNewline(mode: String) {
