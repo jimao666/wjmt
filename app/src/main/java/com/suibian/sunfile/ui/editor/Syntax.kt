@@ -93,6 +93,54 @@ object Syntax {
 
     // 内置语法着色已移除：文本着色统一由 MT 语法（见 SyntaxPlugins.kt）完成。
 
+    // ---------------- 语言识别 ----------------
+
+    /** 按文件名后缀判断语言：只用于编辑器状态、补全与格式化入口，不再驱动任何自带着色。 */
+    fun langFor(fileName: String): Lang {
+        val name = fileName.lowercase()
+        val ext = name.substringAfterLast('.', "")
+        return when {
+            name == "dockerfile" || name.startsWith("dockerfile.") -> Lang.DOCKER
+            name == "makefile" || name == "cmakelists.txt" -> Lang.SHELL
+            name == "gradle.properties" -> Lang.PROPERTIES
+            ext == "kt" || ext == "kts" -> Lang.KOTLIN
+            ext == "java" -> Lang.JAVA
+            ext == "js" || ext == "mjs" || ext == "cjs" || ext == "jsx" || ext == "vue" || ext == "svelte" -> Lang.JAVASCRIPT
+            ext == "ts" || ext == "tsx" || ext == "mts" || ext == "cts" -> Lang.TYPESCRIPT
+            ext == "py" || ext == "pyw" -> Lang.PYTHON
+            ext == "sh" || ext == "bash" || ext == "zsh" || ext == "bat" || ext == "cmd" ||
+                ext == "ps1" || ext == "fish" -> Lang.SHELL
+            ext == "c" || ext == "h" -> Lang.C
+            ext == "cpp" || ext == "cc" || ext == "cxx" || ext == "hpp" || ext == "hh" ||
+                ext == "hxx" -> Lang.CPP
+            ext == "cs" -> Lang.CSHARP
+            ext == "go" -> Lang.GO
+            ext == "rs" -> Lang.RUST
+            ext == "php" -> Lang.PHP
+            ext == "rb" -> Lang.RUBY
+            ext == "swift" -> Lang.SWIFT
+            ext == "json" || ext == "json5" || ext == "jsonc" -> Lang.JSON
+            ext == "xml" || ext == "plist" || ext == "svg" || ext == "xhtml" -> Lang.XML
+            ext == "html" || ext == "htm" -> Lang.HTML
+            ext == "css" || ext == "scss" || ext == "less" -> Lang.CSS
+            ext == "sql" -> Lang.SQL
+            ext == "yml" || ext == "yaml" -> Lang.YAML
+            ext == "properties" || ext == "conf" || ext == "cfg" || ext == "env" -> Lang.PROPERTIES
+            ext == "ini" || ext == "toml" -> Lang.INI
+            ext == "md" || ext == "markdown" || ext == "mdx" -> Lang.MARKDOWN
+            ext == "gradle" || ext == "groovy" -> Lang.GRADLE
+            ext == "lua" -> Lang.LUA
+            ext == "dart" -> Lang.DART
+            ext == "asm" || ext == "s" || ext == "inc" -> Lang.C
+            ext == "proto" || ext == "thrift" || ext == "m" || ext == "mm" -> Lang.CPP
+            ext == "r" || ext == "pl" || ext == "pm" || ext == "tcl" -> Lang.PYTHON
+            ext == "awk" || ext == "sed" || ext == "bashrc" || ext == "zshrc" -> Lang.SHELL
+            ext == "ktm" || ext == "ktm2" -> Lang.KOTLIN
+            ext == "lock" || ext == "sum" || ext == "gitignore" || ext == "editorconfig" -> Lang.PLAIN
+            else -> Lang.PLAIN
+        }
+    }
+
     // ---------------- 兼容旧接口 ----------------
 
     fun snippetsFor(lang: Lang): List<SnippetDef> = CompletionEngine.snippetsFor(lang)
