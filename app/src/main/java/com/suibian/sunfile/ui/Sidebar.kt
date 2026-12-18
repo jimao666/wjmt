@@ -28,6 +28,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Apps
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Code
+import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Dns
@@ -120,11 +121,12 @@ GOD_HAND("god_hand", "上帝之手", Icons.Outlined.Security),
     STREAM("stream", "流媒体播放器", Icons.Outlined.PlayCircleOutline, network = true),
     PAYLOAD("payload", "远程 Payload", Icons.Outlined.Send, network = true),
     SYSINFO("sysinfo", "系统信息", Icons.Outlined.Memory),
-    TRASH("trash", "回收站", Icons.Outlined.Delete);
+    TRASH("trash", "回收站", Icons.Outlined.Delete),
+    XIAOJI("xiaoji", "小记 AI 助手", Icons.Outlined.AutoAwesome);
 
     companion object {
         /** 首次安装默认露出的几个，其余在「管理工具」里开 */
-        val DEFAULTS = listOf(PLUGINS, TERMINAL, REMOTE, APPS, EDITOR, MCP, GOD_HAND,SYSINFO)
+        val DEFAULTS = listOf(PLUGINS, TERMINAL, REMOTE, APPS, EDITOR, MCP, GOD_HAND,XIAOJI,SMALI,SIGN,COLOR,PASSWORD,SYSINFO)
 
         fun byId(id: String): AppTool? = entries.firstOrNull { it.id == id }
 
@@ -214,7 +216,7 @@ fun SidebarContent(
                 if (appIcon != null) {
                     androidx.compose.foundation.Image(
                         bitmap = appIcon,
-                        contentDescription = "SunDocument",
+                        contentDescription = "WJ管理器",
                         modifier = Modifier.size(26.dp).clip(RoundedCornerShape(7.dp))
                     )
                 } else {
