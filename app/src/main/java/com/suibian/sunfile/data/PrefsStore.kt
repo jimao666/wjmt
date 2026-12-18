@@ -118,7 +118,15 @@ data class AppPrefs(
 
     // ---------- 侧边栏 ----------
     /** 侧边栏工具栏显示哪些工具；空列表表示全部启用 */
-    val sidebarTools: List<String> = emptyList()
+    val sidebarTools: List<String> = emptyList(),
+
+    // ---------- 小记 AI（OpenAI 兼容接口） ----------
+    val aiBaseUrl: String = "https://api.openai.com/v1",
+    val aiApiKey: String = "",
+    val aiModel: String = "gpt-4o-mini",
+    val aiTemperature: Float = 0.7f,
+    val aiMaxTokens: Int = 2048,
+    val aiMaxRetries: Int = 3
 )
 
 /**
@@ -235,7 +243,13 @@ class PrefsStore private constructor(context: Context) {
 
         language = sp.getString("language", "zh") ?: "zh",
         sidebarTools = (sp.getString("sidebar_tools", "") ?: "")
-            .split(',').filter { it.isNotBlank() }
+            .split(',').filter { it.isNotBlank() },
+        aiBaseUrl = sp.getString("ai_base_url", "https://api.openai.com/v1") ?: "https://api.openai.com/v1",
+        aiApiKey = sp.getString("ai_api_key", "") ?: "",
+        aiModel = sp.getString("ai_model", "gpt-4o-mini") ?: "gpt-4o-mini",
+        aiTemperature = sp.getFloat("ai_temperature", 0.7f),
+        aiMaxTokens = sp.getInt("ai_max_tokens", 2048),
+        aiMaxRetries = sp.getInt("ai_max_retries", 3).coerceIn(0, 5)
     )
 
     private fun decodeOpenWith(raw: String): Map<String, OpenMode> {
@@ -471,6 +485,12 @@ class PrefsStore private constructor(context: Context) {
             .putInt("network_timeout", p.networkTimeoutSec)
             .putString("language", p.language)
             .putString("sidebar_tools", p.sidebarTools.joinToString(","))
+            .putString("ai_base_url", p.aiBaseUrl)
+            .putString("ai_api_key", p.aiApiKey)
+            .putString("ai_model", p.aiModel)
+            .putFloat("ai_temperature", p.aiTemperature)
+            .putInt("ai_max_tokens", p.aiMaxTokens)
+            .putInt("ai_max_retries", p.aiMaxRetries)
             .apply()
     }
 }
