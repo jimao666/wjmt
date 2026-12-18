@@ -430,6 +430,36 @@ fun MainScreen(
         }
     }
 
+    // 编辑器里的「小记 AI」入口通过桥接对象回到这里的页面导航。
+    DisposableEffect(Unit) {
+        XiaojiEntry.onOpen = { text ->
+            val pending = zipEdit
+            zipEdit = null
+            editorVm.reset()
+            editorTarget = null
+            editorLine = 0
+            if (pending != null) {
+                scope.launch {
+                    val now = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                        runCatching { hashOf(pending.temp) }.getOrDefault("")
+                    }
+                    if (now != pending.hash) {
+                        val bytes = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                            runCatching { pending.temp.readBytes() }.getOrNull()
+                        }
+                        if (bytes != null) vm.zipPutEntry(pending.zip, pending.entry, bytes) { archiveVersion++ }
+                    }
+                }
+            }
+            vm.refreshAll()
+            xiaojiInitialText = text
+            xiaojiRequest++
+            if (page == Page.EditorPage) pageStack = listOf(Page.Files)
+            go(Page.Xiaoji)
+        }
+        onDispose { XiaojiEntry.onOpen = null }
+    }
+
     // Shizuku 的授权框由它自己弹，结果在这里统一收口：
     // 授权成功后立刻把文件操作切到 Shizuku 引擎，并重读当前目录。
     DisposableEffect(Unit) {
@@ -942,33 +972,6 @@ fun MainScreen(
                     if (page == Page.EditorPage) goBack()
                     showViewer(Viewer.Compare(revision, current))
                 },
-                onOpenXiaoji = { text ->
-                    // EditorOverlay saves dirty text before invoking this callback. Complete the
-                    // same archive-entry writeback as the normal close path before navigation.
-                    val pending = zipEdit
-                    zipEdit = null
-                    editorVm.reset()
-                    editorTarget = null
-                    editorLine = 0
-                    if (pending != null) {
-                        scope.launch {
-                            val now = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                                runCatching { hashOf(pending.temp) }.getOrDefault("")
-                            }
-                            if (now != pending.hash) {
-                                val bytes = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                                    runCatching { pending.temp.readBytes() }.getOrNull()
-                                }
-                                if (bytes != null) vm.zipPutEntry(pending.zip, pending.entry, bytes) { archiveVersion++ }
-                            }
-                        }
-                    }
-                    vm.refreshAll()
-                    xiaojiInitialText = text
-                    xiaojiRequest++
-                    if (page == Page.EditorPage) pageStack = listOf(Page.Files)
-                    go(Page.Xiaoji)
-                },
                 onClose = {
                     val pending = zipEdit
                     zipEdit = null
@@ -1166,7 +1169,21 @@ is Viewer.Web -> WebPreviewOverlay(
 
                     Page.SysInfo -> SystemInfoPage(onBack = { goBack() })
 
-                    Page.Xiaoji -> XiaojiAiPage(onBack = { goBack(); xiaojiInitialText = "" }, initialText = xiaojiInitialText, requestKey = xiaojiRequest, onInitialTextConsumed = { xiaojiInitialText = "" })
+                    Page.Xiaoji -> XiaojiAiPage(
+                        onBack = { goBack(); xiaojiInitialText = "" },
+                        initialText = xiaojiInitialText,
+                        requestKey = xiaojiRequest,
+                        onInitialTextConsumed = { xiaojiInitialText = "" },
+                        onSendToEditor = { text ->
+                            val tmp = File(context.cacheDir, "小记-${System.currentTimeMillis()}.md")
+                            if (runCatching { tmp.writeText(text) }.isSuccess) {
+                                editorOrigin = Offset.Zero
+                                editorTarget = tmp
+                            } else {
+                                Toast.makeText(context, "无法创建临时文件", Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    )
 
                     Page.Plugins -> PluginPage(onBack = { goBack() }, onMtPlugins = { go(Page.MtPlugins) })
 
