@@ -29,6 +29,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
@@ -204,6 +205,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import kotlin.math.roundToInt
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.unit.Velocity
@@ -2316,6 +2318,7 @@ private fun FilesPage(
                     onUp = { onUp(0) },
                     onRefresh = { onRefresh(0) }
                 )
+                Box(Modifier.fillMaxHeight().width(1.dp).background(SunColors.PaneDivider))
                 PaneView(
                     index = 1,
                     pane = panes[1],
@@ -2822,6 +2825,23 @@ private fun PaneList(
         val saved = scrollMemory[positionKey]
         androidx.compose.foundation.lazy.LazyListState(saved?.first ?: 0, saved?.second ?: 0)
     }
+    var listScrollbarVisible by remember(positionKey) { mutableStateOf(false) }
+    var listScrollbarVersion by remember(positionKey) { mutableIntStateOf(0) }
+    LaunchedEffect(listState, positionKey) {
+        snapshotFlow { listState.isScrollInProgress to listState.firstVisibleItemIndex to listState.firstVisibleItemScrollOffset }
+            .collect { moving ->
+                if (moving.first.first) {
+                    listScrollbarVisible = true
+                    listScrollbarVersion++
+                }
+            }
+    }
+    LaunchedEffect(listScrollbarVisible, listScrollbarVersion) {
+        if (!listScrollbarVisible) return@LaunchedEffect
+        delay(900)
+        if (!listState.isScrollInProgress) listScrollbarVisible = false
+    }
+
     val latestPane by rememberUpdatedState(pane)
     val latestRetry by rememberUpdatedState(onRetry)
     val latestQuickSelect by rememberUpdatedState(onQuickSelect)
@@ -3107,6 +3127,44 @@ private fun PaneList(
                                         if (pane.selectionMode) onToggle(entry) else onOpen(entry, origin)
                                     },
                                     onLongClick = { origin -> onLongPress(entry, origin) }
+                                )
+                            }
+                        }
+
+                        if (listScrollbarVisible && listState.layoutInfo.totalItemsCount > 0) {
+                            val total = listState.layoutInfo.totalItemsCount
+                            val visibleCount = listState.layoutInfo.visibleItemsInfo.size.coerceAtLeast(1)
+                            val first = listState.firstVisibleItemIndex
+                            val thumbFraction = (visibleCount.toFloat() / total.coerceAtLeast(visibleCount)).coerceIn(0.08f, 1f)
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.CenterEnd)
+                                    .fillMaxHeight()
+                                    .width(8.dp)
+                                    .padding(start = 2.dp)
+                                    .pointerInput(total, visibleCount, first, thumbFraction) {
+                                        detectVerticalDragGestures { change, drag ->
+                                            change.consume()
+                                            val scrollable = (total - visibleCount).coerceAtLeast(1)
+                                            val perPx = scrollable.toFloat() / size.height.coerceAtLeast(1)
+                                            val target = (first + (drag * perPx).roundToInt()).coerceIn(0, total - visibleCount)
+                                            scope.launch { listState.scrollToItem(target) }
+                                        }
+                                    }
+                            ) {
+                                Box(
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .fillMaxHeight(thumbFraction.coerceAtLeast(0.05f))
+                                        .clip(RoundedCornerShape(2.dp))
+                                        .background(Color(0xFF8A8A8A).copy(alpha = 0.58f))
+                                        .graphicsLayer {
+                                            // translateY 只在地道滑块可移动范围内移动
+                                            val track = size.height
+                                            val maxTravel = track * (1f - thumbFraction)
+                                            val fraction = if (total > visibleCount) first.toFloat() / (total - visibleCount) else 0f
+                                            translationY = maxTravel * fraction.coerceIn(0f, 1f)
+                                        }
                                 )
                             }
                         }
