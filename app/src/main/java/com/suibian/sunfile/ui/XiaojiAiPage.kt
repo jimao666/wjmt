@@ -3,10 +3,23 @@ package com.suibian.sunfile.ui
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
+import android.speech.RecognizerIntent
 import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -33,6 +46,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.outlined.Add
@@ -61,9 +75,16 @@ import org.json.JSONObject
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
@@ -144,7 +165,7 @@ private data class XiaojiTrace(
 )
 
 private enum class TraceStatus(val label: String) {
-    RUNNING("进行中"), OK("成功"), FAILED("失败"), RETRIED("已重试")
+    RUNNING("探索中"), OK("成功"), FAILED("失败"), RETRIED("已重试")
 }
 
 /**
@@ -156,7 +177,8 @@ fun XiaojiAiPage(
     onBack: () -> Unit,
     initialText: String = "",
     requestKey: Int = 0,
-    onInitialTextConsumed: () -> Unit = {}
+    onInitialTextConsumed: () -> Unit = {},
+    onSendToEditor: (String) -> Unit = {}
 ) {
     val context = LocalContext.current
     val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
@@ -183,6 +205,15 @@ fun XiaojiAiPage(
     var tokenCache by remember { mutableIntStateOf(0) }
     var tokenPrompt by remember { mutableIntStateOf(0) }
     var tokenOutput by remember { mutableIntStateOf(0) }
+    var elapsedSec by remember { mutableIntStateOf(0) }
+    LaunchedEffect(generating) {
+        if (!generating) { elapsedSec = 0; return@LaunchedEffect }
+        val start = android.os.SystemClock.elapsedRealtime()
+        while (true) {
+            elapsedSec = ((android.os.SystemClock.elapsedRealtime() - start) / 1000L).toInt()
+            kotlinx.coroutines.delay(1000L)
+        }
+    }
     val messages = remember { mutableStateListOf<XiaojiMessage>().apply { addAll(initialSessions.firstOrNull()?.messages.orEmpty()) } }
     val traces = remember { mutableStateListOf<XiaojiTrace>().apply {
         addAll(initialSessions.firstOrNull()?.traces.orEmpty().map {
@@ -271,6 +302,55 @@ fun XiaojiAiPage(
         traces.add(0, XiaojiTrace(nextId++, title, status, detail, retries, costMs = cost))
     }
     val scope = rememberCoroutineScope()
+
+    // 附件：选择任意文本类文件，截取前 200k 字符作为上下文填入输入框。
+    val attachmentLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            scope.launch {
+                val name = uri.lastPathSegment?.substringAfterLast('/') ?: "附件"
+                val text = withContext(Dispatchers.IO) {
+                    runCatching {
+                        context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { reader ->
+                            val sb = StringBuilder()
+                            val buf = CharArray(8192)
+                            while (sb.length < 200_000) {
+                                val n = reader.read(buf)
+                                if (n <= 0) break
+                                sb.append(buf, 0, minOf(n, 200_000 - sb.length))
+                            }
+                            sb.toString()
+                        }
+                    }.getOrNull()
+                }
+                if (text.isNullOrEmpty()) {
+                    Toast.makeText(context, "无法读取附件或不是文本文件", Toast.LENGTH_SHORT).show()
+                } else {
+                    draft = TextFieldValue(
+                        draft.text + (if (draft.text.isBlank()) "" else "\n\n") +
+                            "【附件 $name】\n" + text
+                    )
+                }
+            }
+        }
+    }
+
+    // 语音输入：交给系统语音识别界面，结果追加到输入框。
+    val voiceLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        if (result.resultCode == android.app.Activity.RESULT_OK) {
+            val spoken = result.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()
+            if (!spoken.isNullOrBlank()) draft = TextFieldValue(draft.text + spoken)
+        }
+    }
+    fun startVoiceInput() {
+        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE, java.util.Locale.getDefault().toLanguageTag())
+            putExtra(RecognizerIntent.EXTRA_PROMPT, "小记正在听…")
+        }
+        runCatching { voiceLauncher.launch(intent) }
+            .onFailure { Toast.makeText(context, "没有可用的语音识别服务", Toast.LENGTH_SHORT).show() }
+    }
+
     // Flush any last streamed fragment when navigating away or rotating the activity.
     val flushOnDispose by rememberUpdatedState({ stopGeneration() })
     DisposableEffect(Unit) { onDispose { flushOnDispose() } }
@@ -440,9 +520,11 @@ fun XiaojiAiPage(
         Box(Modifier.weight(1f).fillMaxWidth()) {
             if (tab == 0) {
                 val listState = rememberLazyListState()
-                LaunchedEffect(messages.size, messages.lastOrNull()?.text) {
+                LaunchedEffect(messages.size, messages.lastOrNull()?.text, generating) {
                     if (messages.isNotEmpty()) {
-                        runCatching { listState.animateScrollToItem(messages.lastIndex) }
+                        val target = (messages.lastIndex + if (generating) 1 else 0)
+                        // 流式输出时直接跟到底，避免每个 token 都启动一次滚动动画。
+                        runCatching { if (generating) listState.scrollToItem(target) else listState.animateScrollToItem(target) }
                     }
                 }
                 if (messages.isEmpty()) {
@@ -476,8 +558,37 @@ fun XiaojiAiPage(
                                         addTrace("重新生成 · ${lastUser.take(16)}", TraceStatus.OK, "重新请求模型")
                                         send(lastUser)
                                     }
-                                }
+                                },
+                                onSendToEditor = { onSendToEditor(msg.text) }
                             )
+                        }
+                        val activeTrace = traces.firstOrNull { it.status == TraceStatus.RUNNING || it.status == TraceStatus.RETRIED }
+                        if (activeTrace != null) {
+                            item(key = "tool-${activeTrace.id}") {
+                                ToolCallCard(
+                                    trace = activeTrace,
+                                    expanded = activeTrace.id in expandedTraces,
+                                    onToggle = {
+                                        if (activeTrace.id in expandedTraces) expandedTraces.remove(activeTrace.id)
+                                        else expandedTraces.add(activeTrace.id)
+                                    }
+                                )
+                            }
+                        }
+                        if (generating) {
+                            item(key = "xiaoji-generating") {
+                                Row(
+                                    Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    BirdLoader(Modifier.size(18.dp))
+                                    Spacer(Modifier.width(8.dp))
+                                    Text(
+                                        "小记深入探索中，用时 ${formatElapsed(elapsedSec)}",
+                                        color = SunColors.Accent, fontSize = 10.5.sp
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -520,7 +631,7 @@ fun XiaojiAiPage(
         // ---- 底部输入区 ----
         Column(Modifier.fillMaxWidth().background(SunColors.Surface2).padding(horizontal = 8.dp, vertical = 6.dp)) {
             Row(verticalAlignment = Alignment.Bottom) {
-                IconButton(onClick = { Toast.makeText(context, "附件：后续接入文件选择", Toast.LENGTH_SHORT).show() }, modifier = Modifier.size(36.dp)) {
+                IconButton(onClick = { attachmentLauncher.launch(arrayOf("text/*", "application/json", "application/xml", "application/octet-stream")) }, modifier = Modifier.size(36.dp)) {
                     Icon(Icons.Outlined.Add, "附件", tint = SunColors.TextSecondary, modifier = Modifier.size(20.dp))
                 }
                 Box(
@@ -540,6 +651,9 @@ fun XiaojiAiPage(
                         cursorBrush = androidx.compose.ui.graphics.SolidColor(SunColors.Accent),
                         modifier = Modifier.fillMaxWidth()
                     )
+                }
+                IconButton(onClick = { startVoiceInput() }, modifier = Modifier.size(36.dp)) {
+                    Icon(Icons.Default.Mic, "语音输入", tint = SunColors.TextSecondary, modifier = Modifier.size(19.dp))
                 }
                 Spacer(Modifier.width(6.dp))
                 Box(
@@ -711,7 +825,8 @@ private fun MessageBubble(
     msg: XiaojiMessage,
     onCopy: () -> Unit,
     onDelete: () -> Unit,
-    onRegenerate: () -> Unit
+    onRegenerate: () -> Unit,
+    onSendToEditor: () -> Unit
 ) {
     var showThinking by remember { mutableStateOf(false) }
     var hoverCopy by remember { mutableStateOf(false) }
@@ -729,10 +844,8 @@ private fun MessageBubble(
         ) {
             if (msg.text.isBlank() && !msg.failed) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                    androidx.compose.material3.CircularProgressIndicator(
-                        modifier = Modifier.size(13.dp), strokeWidth = 1.5.dp, color = SunColors.Accent
-                    )
-                    Text("正在生成…", color = SunColors.TextTertiary, fontSize = 10.5.sp)
+                    BirdLoader(Modifier.size(16.dp))
+                    Text("小记深入探索中…", color = SunColors.TextTertiary, fontSize = 10.5.sp)
                 }
             }
             if (msg.thinking.isNotEmpty()) {
@@ -746,17 +859,22 @@ private fun MessageBubble(
                     Spacer(Modifier.height(6.dp))
                 }
             }
-            Text(
-                msg.text,
-                color = if (msg.failed) SunColors.Danger else SunColors.TextPrimary,
-                fontSize = 12.5.sp,
-                lineHeight = 19.sp
-            )
+            if (msg.failed) {
+                Text(
+                    msg.text,
+                    color = SunColors.Danger,
+                    fontSize = 12.5.sp,
+                    lineHeight = 19.sp
+                )
+            } else {
+                MarkdownMessage(msg.text)
+            }
         }
     }
     DropdownMenu(expanded = hoverCopy, onDismissRequest = { hoverCopy = false }) {
         DropdownMenuItem(text = { Text("复制") }, onClick = { hoverCopy = false; onCopy() })
         DropdownMenuItem(text = { Text("重新生成") }, onClick = { hoverCopy = false; onRegenerate() })
+        DropdownMenuItem(text = { Text("发送到编辑器") }, onClick = { hoverCopy = false; onSendToEditor() })
         DropdownMenuItem(text = { Text("删除本条") }, onClick = { hoverCopy = false; onDelete() })
     }
 }
@@ -783,7 +901,8 @@ private fun TraceRow(
             .padding(horizontal = 10.dp, vertical = 8.dp)
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("›", color = color, fontSize = 12.sp)
+            if (trace.status == TraceStatus.RUNNING) BirdLoader(Modifier.size(11.dp))
+            else Text("›", color = color, fontSize = 12.sp)
             Spacer(Modifier.width(6.dp))
             Text(
                 trace.title,
@@ -800,6 +919,205 @@ private fun TraceRow(
             Spacer(Modifier.height(6.dp))
             Text(trace.detail, color = SunColors.TextSecondary, fontSize = 10.sp, lineHeight = 15.sp, fontFamily = FontFamily.Monospace)
         }
+    }
+}
+
+private sealed interface MdBlock {
+    data class Prose(val text: String) : MdBlock
+    data class Code(val lang: String, val code: String) : MdBlock
+}
+
+/** 轻量 Markdown：围栏代码块单独渲染，普通段落做行内样式。 */
+private fun parseMarkdown(text: String): List<MdBlock> {
+    val blocks = ArrayList<MdBlock>()
+    val prose = StringBuilder()
+    fun flush() {
+        val body = prose.toString().trim('\n')
+        if (body.isNotEmpty()) blocks.add(MdBlock.Prose(body))
+        prose.setLength(0)
+    }
+    val lines = text.split('\n')
+    var i = 0
+    while (i < lines.size) {
+        val trimmed = lines[i].trimStart()
+        if (trimmed.startsWith("```")) {
+            flush()
+            val lang = trimmed.removePrefix("```").trim()
+            val code = StringBuilder()
+            i++
+            while (i < lines.size && !lines[i].trimStart().startsWith("```")) {
+                code.append(lines[i])
+                if (i < lines.size - 1) code.append('\n')
+                i++
+            }
+            if (i < lines.size) i++
+            blocks.add(MdBlock.Code(lang.ifBlank { "code" }, code.toString()))
+        } else {
+            prose.append(lines[i]).append('\n')
+            i++
+        }
+    }
+    flush()
+    return blocks
+}
+
+private fun inlineMarkdown(text: String): AnnotatedString = buildAnnotatedString {
+    var i = 0
+    while (i < text.length) {
+        when {
+            text.startsWith("**", i) -> {
+                val end = text.indexOf("**", i + 2)
+                if (end > i) {
+                    withStyle(SpanStyle(fontWeight = FontWeight.Bold)) { append(text.substring(i + 2, end)) }
+                    i = end + 2
+                } else {
+                    append(text[i]); i++
+                }
+            }
+            text[i] == '`' -> {
+                val end = text.indexOf('`', i + 1)
+                if (end > i) {
+                    withStyle(SpanStyle(fontFamily = FontFamily.Monospace)) {
+                        append(text.substring(i + 1, end))
+                    }
+                    i = end + 1
+                } else {
+                    append(text[i]); i++
+                }
+            }
+            else -> {
+                append(text[i]); i++
+            }
+        }
+    }
+}
+
+@Composable
+private fun MarkdownMessage(text: String, modifier: Modifier = Modifier) {
+    val blocks = remember(text) { parseMarkdown(text) }
+    Column(modifier, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        blocks.forEach { block ->
+            when (block) {
+                is MdBlock.Prose -> Text(
+                    inlineMarkdown(block.text),
+                    color = SunColors.TextPrimary, fontSize = 12.5.sp, lineHeight = 19.sp
+                )
+                is MdBlock.Code -> CodeBlock(block.lang, block.code)
+            }
+        }
+    }
+}
+
+@Composable
+private fun CodeBlock(lang: String, code: String) {
+    val context = LocalContext.current
+    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+    Column(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(SunColors.Surface2)
+    ) {
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 3.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(lang, color = SunColors.TextTertiary, fontSize = 9.sp, modifier = Modifier.weight(1f))
+            Text(
+                "复制", color = SunColors.Accent, fontSize = 9.5.sp,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(6.dp))
+                    .clickable {
+                        copyToClipboard(clipboard, code)
+                        Toast.makeText(context, "代码已复制", Toast.LENGTH_SHORT).show()
+                    }
+                    .padding(horizontal = 6.dp, vertical = 3.dp)
+            )
+        }
+        Text(
+            code.trimEnd(),
+            color = SunColors.TextPrimary, fontSize = 10.5.sp,
+            fontFamily = FontFamily.Monospace, lineHeight = 15.sp,
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 8.dp, vertical = 6.dp)
+        )
+    }
+}
+
+@Composable
+private fun ToolCallCard(trace: XiaojiTrace, expanded: Boolean, onToggle: () -> Unit) {
+    val color = when (trace.status) {
+        TraceStatus.FAILED -> SunColors.Danger
+        TraceStatus.RUNNING -> SunColors.Accent
+        else -> SunColors.TextSecondary
+    }
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .background(SunColors.Surface2)
+            .clickable { onToggle() }
+            .padding(horizontal = 10.dp, vertical = 8.dp)
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            if (trace.status == TraceStatus.RUNNING) BirdLoader(Modifier.size(12.dp))
+            else Text("›", color = color, fontSize = 12.sp)
+            Spacer(Modifier.width(6.dp))
+            Text("工具调用", color = SunColors.TextTertiary, fontSize = 9.sp)
+            Spacer(Modifier.width(6.dp))
+            Text(
+                trace.title, color = SunColors.TextPrimary, fontSize = 11.sp,
+                maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f)
+            )
+            Text(trace.status.label, color = color, fontSize = 9.sp)
+        }
+        if (expanded && trace.detail.isNotEmpty()) {
+            Spacer(Modifier.height(6.dp))
+            Text(
+                trace.detail, color = SunColors.TextSecondary, fontSize = 10.sp,
+                lineHeight = 15.sp, fontFamily = FontFamily.Monospace
+            )
+        }
+    }
+}
+
+private fun formatElapsed(seconds: Int): String =
+    if (seconds < 60) "${seconds} 秒"
+    else "${seconds / 60} 分 ${seconds % 60} 秒"
+
+/** 小记的标志：一只扇翅膀的小鸟。 */
+@Composable
+private fun BirdLoader(modifier: Modifier = Modifier) {
+    val transition = rememberInfiniteTransition(label = "bird")
+    val flap by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 420, easing = LinearEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "wing"
+    )
+    Canvas(modifier) {
+        val w = size.width
+        val h = size.height
+        val cx = w / 2f
+        val cy = h * 0.56f
+        val color = SunColors.Accent
+        val wingLift = h * (0.10f + 0.30f * flap)
+        val stroke = (w * 0.08f).coerceAtLeast(1f)
+        val left = Path().apply {
+            moveTo(cx, cy)
+            quadraticBezierTo(cx - w * 0.18f, cy - wingLift, cx - w * 0.42f, cy - wingLift * 0.15f)
+            quadraticBezierTo(cx - w * 0.20f, cy + h * 0.08f, cx, cy + h * 0.04f)
+        }
+        val right = Path().apply {
+            moveTo(cx, cy)
+            quadraticBezierTo(cx + w * 0.18f, cy - wingLift, cx + w * 0.42f, cy - wingLift * 0.15f)
+            quadraticBezierTo(cx + w * 0.20f, cy + h * 0.08f, cx, cy + h * 0.04f)
+        }
+        drawPath(left, color, style = Stroke(width = stroke))
+        drawPath(right, color, style = Stroke(width = stroke))
+        drawCircle(color, radius = w * 0.06f, center = Offset(cx, cy + h * 0.12f))
     }
 }
 
