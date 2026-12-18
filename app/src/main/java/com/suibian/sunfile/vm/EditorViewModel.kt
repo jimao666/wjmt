@@ -334,7 +334,7 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
                     val loadedBytes = if (s.partial) {
                         val head = payload.toByteArray(cs)
                         val ok = FileRepo.writeHeadAndTail(
-                            file, target, head, s.loadedBytes, s.bom
+                            source = file, destination = target, head = head, tailFrom = s.loadedBytes, bom = s.bom
                         )
                         if (!ok) throw java.io.IOException("保存失败：无法写入文件")
                         head.size.toLong() + if (s.bom) 3L else 0L
