@@ -14,6 +14,7 @@ import java.io.File
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicReference
 import java.util.regex.Pattern
+import org.json.JSONArray
 import org.json.JSONObject
 
 data class SyntaxPlugin(
@@ -53,6 +54,13 @@ private fun safePattern(src: String, flags: Int = 0): Pattern? {
     if (bad.containsMatchIn(src)) return null
     return runCatching { Pattern.compile(src, flags) }.getOrNull()
 }
+private fun JSONObject.str(key: String) = (opt(key) as? String)?.takeIf { it.isNotBlank() }
+private fun items(v: Any?): List<Any> = when (v) {
+    is JSONArray -> (0 until v.length()).mapNotNull { v.opt(it) }
+    null, JSONObject.NULL -> emptyList()
+    else -> listOf(v)
+}
+
 // MT is a data DSL, not JavaScript. Parse without executing plugin code.
 fun parseFromMtsx(raw: String): SyntaxPlugin? {
     if (onMain()) return null
