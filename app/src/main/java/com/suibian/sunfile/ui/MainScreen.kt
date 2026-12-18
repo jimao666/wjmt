@@ -2826,7 +2826,7 @@ private fun PaneList(
         androidx.compose.foundation.lazy.LazyListState(saved?.first ?: 0, saved?.second ?: 0)
     }
     var listScrollbarVisible by remember(positionKey) { mutableStateOf(false) }
-    var listScrollbarVersion by remember(positionKey) { mutableIntStateOf(0) }
+    var listScrollbarVersion by remember(positionKey) { androidx.compose.runtime.mutableIntStateOf(0) }
     LaunchedEffect(listState, positionKey) {
         snapshotFlow { listState.isScrollInProgress to listState.firstVisibleItemIndex to listState.firstVisibleItemScrollOffset }
             .collect { moving ->
