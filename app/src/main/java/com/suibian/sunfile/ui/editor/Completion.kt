@@ -551,7 +551,7 @@ object CompletionEngine {
                         )
                     )
                 }
-                Syntax.keywordsOf(lang).forEach { kw ->
+                keywordDocs.keys.forEach { kw ->
                     add(
                         scored(
                             kw, kw, "关键字", CompletionKind.KEYWORD, typed, 600,
