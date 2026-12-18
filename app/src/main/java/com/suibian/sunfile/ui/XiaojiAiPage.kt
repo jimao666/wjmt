@@ -1097,12 +1097,13 @@ private fun BirdLoader(modifier: Modifier = Modifier) {
         ),
         label = "wing"
     )
+    // SunColors 是 @Composable 属性，只能在组合作用域取值，不能放进 Canvas 绘制 lambda。
+    val color = SunColors.Accent
     Canvas(modifier) {
         val w = size.width
         val h = size.height
         val cx = w / 2f
         val cy = h * 0.56f
-        val color = SunColors.Accent
         val wingLift = h * (0.10f + 0.30f * flap)
         val stroke = (w * 0.08f).coerceAtLeast(1f)
         val left = Path().apply {
