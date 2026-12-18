@@ -2151,7 +2151,7 @@ private fun toolPage(tool: AppTool): Page = when (tool) {
     AppTool.TRASH -> Page.Trash
     AppTool.EDITOR -> Page.Files
 AppTool.GOD_HAND -> Page.GodHand
-    AppTool.XIAOJI -> Page.Xiaoji
+    else -> if (tool.id == "xiaoji") Page.Xiaoji else Page.Files
 }
 
 private data class ZipEdit(val zip: File, val entry: String, val temp: File, val hash: String)
