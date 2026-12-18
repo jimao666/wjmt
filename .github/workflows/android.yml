@@ -1,30 +1,24 @@
-name: Build SunDocument APK
-
+name: Build WJ管理器 APK
 on:
   push:
     branches: [ main ]
     tags: [ 'v*' ]
   workflow_dispatch:
-
 permissions:
   contents: write
-
 jobs:
   build:
     name: Build & Release
     runs-on: ubuntu-latest
-
     steps:
       - name: Checkout
         uses: actions/checkout@v4
-
       - name: Set up JDK 17
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
           cache: gradle
-
       - name: Resolve version
         id: ver
         run: |
@@ -38,7 +32,6 @@ jobs:
           fi
           echo "name=${NAME}" >> "$GITHUB_OUTPUT"
           echo "Resolved version: ${NAME}"
-
       - name: Decode signing keystore
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
@@ -50,10 +43,8 @@ jobs:
           else
             echo "::warning::KEYSTORE_BASE64 未配置，本次构建将使用 debug 签名（无法覆盖安装正式版）"
           fi
-
       - name: Run unit tests
         run: ./gradlew testDebugUnitTest --no-daemon
-
       - name: Build release APK
         env:
           SIGNING_KEYSTORE: ${{ github.workspace }}/keystore/release.jks
@@ -65,43 +56,36 @@ jobs:
           ./gradlew assembleRelease --no-daemon --stacktrace \
             -PappVersionName="${{ steps.ver.outputs.name }}" \
             -PappVersionCode="${{ github.run_number }}"
-
       - name: Verify signature
         run: |
           APK=app/build/outputs/apk/release/app-release.apk
           APKSIGNER=$(ls -d "$ANDROID_HOME"/build-tools/*/apksigner | tail -1)
           "$APKSIGNER" verify --print-certs "$APK" | head -20
-
       - name: Package APK
         run: |
           mkdir -p dist
-          cp app/build/outputs/apk/release/app-release.apk "dist/SunDocument-${{ steps.ver.outputs.name }}.apk"
+          cp app/build/outputs/apk/release/app-release.apk "dist/WJ管理器-${{ steps.ver.outputs.name }}.apk"
           cd dist && sha256sum *.apk | tee SHA256SUMS.txt
-
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
-          name: SunDocument-${{ steps.ver.outputs.name }}
+          name: WJ管理器-${{ steps.ver.outputs.name }}
           path: dist/*
           retention-days: 30
-
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v${{ steps.ver.outputs.name }}
-          name: SunDocument ${{ steps.ver.outputs.name }}
+          name: WJ管理器 ${{ steps.ver.outputs.name }}
           draft: false
           prerelease: false
           files: |
-            dist/SunDocument-${{ steps.ver.outputs.name }}.apk
+            dist/WJ管理器-${{ steps.ver.outputs.name }}.apk
             dist/SHA256SUMS.txt
           body: |
-            ## SunDocument ${{ steps.ver.outputs.name }}
-
+            ## WJ管理器 ${{ steps.ver.outputs.name }}
             Android 双栏文件管理器，由 GitHub Actions 自动编译、使用固定密钥签名。
-
             - 版本号：`v${{ steps.ver.outputs.name }}`
             - 版本代码：`${{ github.run_number }}`
             - 构建提交：`${{ github.sha }}`
-
             应用内「检查更新」会读取本 Release，支持多线路加速下载、进度显示与下载完成后自动调起系统安装程序。
