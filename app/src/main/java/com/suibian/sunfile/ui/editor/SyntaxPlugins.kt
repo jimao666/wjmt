@@ -14,7 +14,6 @@ import java.io.File
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicReference
 import java.util.regex.Pattern
-import org.json.JSONArray
 import org.json.JSONObject
 
 data class SyntaxPlugin(
@@ -44,7 +43,6 @@ object SyntaxBuiltin {
 
 private const val MAX_DEPTH = 32
 private const val MAX_CHUNK = 4096
-private const val LARGE_LINE = 20_000 // exceeds this, skip regex for that line
 private val tokenPool = Executors.newFixedThreadPool(2)
 private val pluginPool = Executors.newFixedThreadPool(2)
 private fun onMain() = Looper.myLooper() == Looper.getMainLooper()
@@ -55,68 +53,6 @@ private fun safePattern(src: String, flags: Int = 0): Pattern? {
     if (bad.containsMatchIn(src)) return null
     return runCatching { Pattern.compile(src, flags) }.getOrNull()
 }
-private fun JSONObject.str(key: String) = (opt(key) as? String)?.takeIf { it.isNotBlank() }
-private fun items(v: Any?): List<Any> = when (v) {
-    is JSONArray -> (0 until v.length()).mapNotNull { v.opt(it) }
-    null, JSONObject.NULL -> emptyList()
-    else -> listOf(v)
-}
-private fun colorInt(v: Any?, depth: Int = 0): Int? = runCatching {
-    if (depth > 4) return@runCatching null
-    when (v) {
-        is Number -> v.toLong().toInt()
-        is JSONArray -> colorInt(v.opt(0), depth + 1)
-        is JSONObject -> colorInt(v.opt("light"), depth + 1)
-        is String -> {
-            val s = v.trim()
-            if (s.startsWith("0x", true)) s.drop(2).toLong(16).toInt()
-            else if (!s.startsWith('#')) s.toLongOrNull()?.toInt() ?: android.graphics.Color.parseColor(s)
-            else {
-                val h = s.drop(1).let { if (it.length in 3..4) it.map { c -> "$c$c" }.joinToString("") else it }
-                require(h.length == 6 || h.length == 8)
-                (if (h.length == 6) "ff$h" else h).toLong(16).toInt()
-            }
-        }
-        else -> null
-    }
-}.getOrNull()
-
-private fun parseRules(raw: Any?, depth: Int): List<SyntaxPattern> {
-    if (depth > MAX_DEPTH) return emptyList()
-    return items(raw).mapNotNull { v ->
-        val o = v as? JSONObject
-        val literal = v as? String
-        fun regex(k: String) = o?.str(k) ?: o?.optJSONObject(k)?.str("match")
-        val match = regex("match")
-        val ref = literal ?: o?.str("include") ?: match
-        val builtin = o?.str("builtin") ?: ref?.takeIf { it.startsWith("__BUILTIN__") || (it.startsWith('#') && it.endsWith('#') && it.length > 2) }
-        if (o == null && literal == null) return@mapNotNull null
-        val children = o?.opt("contains") ?: o?.opt("patterns")
-        SyntaxPattern(match = match, start = regex("start"), end = regex("end"),
-            scope = o?.str("scope") ?: o?.str("color").orEmpty(), builtin = builtin,
-            include = if (builtin == null) o?.str("include") ?: literal else null,
-            contains = if (children == null) emptyList() else parseRules(children, depth + 1))
-    }
-}
-
-fun parseFromJson(raw: String): SyntaxPlugin? = runCatching {
-    val o = JSONObject(raw.removePrefix("\uFEFF"))
-    val id = requireNotNull(o.str("id")).trim()
-    val defines = linkedMapOf<String, List<SyntaxPattern>>()
-    o.optJSONObject("defines")?.let { d -> for (key in d.keys()) defines[key] = parseRules(d.opt(key), 0) }
-    val colors = linkedMapOf<String, Int>()
-    runCatching {
-        o.optJSONObject("colorMap")?.let { c ->
-            for (key in c.keys()) runCatching { colorInt(c.opt(key))?.let { colors[key] = it } }
-        }
-    }
-    SyntaxPlugin(id, o.str("name") ?: id,
-        items(o.opt("extensions")).filterIsInstance<String>().map { it.trim().removePrefix("*.").trimStart('.').lowercase() }.filter { it.isNotEmpty() }.distinct(),
-        items(o.opt("keywords")).filterIsInstance<String>().filter { it.isNotEmpty() }.toSet(),
-        o.str("lineComment"), o.str("blockStart"), o.str("blockEnd"), o.optBoolean("caseInsensitive", false),
-        parseRules(o.opt("patterns") ?: o.opt("contains"), 0), defines, colors)
-}.getOrNull()
-
 // MT is a data DSL, not JavaScript. Parse without executing plugin code.
 fun parseFromMtsx(raw: String): SyntaxPlugin? {
     if (onMain()) return null
@@ -213,7 +149,7 @@ object SyntaxTokenizer {
 
     private data class ScanState(var quote: Char? = null, var quoteRule: Rule? = null, var blockCommentRule: Rule? = null, var blockCommentRuleId: Int = -1)
 
-    /** 只应在后台调用；超长单行整行降级，不执行插件正则，避免灾难性回溯。 */
+    /** 只应在后台调用；插件正则在输入内容上运行。 */
     fun tokenize(text: String, plugin: SyntaxPlugin, initial: PieceState = PieceState()): List<SyntaxToken> {
         if (onMain()) return emptyList()
         return runCatching {
@@ -228,13 +164,9 @@ object SyntaxTokenizer {
             while (lineStart <= text.length) {
                 val nl = text.indexOf('\n', lineStart)
                 val lineEnd = if (nl < 0) text.length else nl
-                if (lineEnd - lineStart > LARGE_LINE) {
-                    tokens.add(SyntaxToken(lineStart, lineEnd, "text"))
-                } else {
-                    val list = ArrayList<SyntaxToken>()
-                    scanRange(text, lineStart, lineEnd, rules, keywords, word, list, state, 0)
-                    tokens.addAll(list)
-                }
+                val list = ArrayList<SyntaxToken>()
+                scanRange(text, lineStart, lineEnd, rules, keywords, word, list, state, 0)
+                tokens.addAll(list)
                 if (nl < 0) break
                 lineStart = nl + 1
             }
@@ -347,22 +279,6 @@ private val syntaxPalette = mapOf(
     "id" to (0xff006c7c to 0xff6dd9e8), "text" to (0xff202733 to 0xffe2e8f0)
 )
 
-fun renderSyntaxTokens(text: String, plugin: SyntaxPlugin, tokens: List<SyntaxToken>, isDark: Boolean): AnnotatedString {
-    val out = AnnotatedString.Builder(text)
-    val styles = hashMapOf<String, SpanStyle>()
-    fun style(scope: String) = styles.getOrPut(scope) {
-        val pair = syntaxPalette[scope.lowercase()] ?: syntaxPalette.getValue("text")
-        val argb = runCatching { plugin.colorMap[scope] }.getOrNull() ?: (if (isDark) pair.second else pair.first).toInt()
-        SpanStyle(color = Color(argb))
-    }
-    if (text.isNotEmpty()) out.addStyle(style("text"), 0, text.length)
-    for (t in tokens) {
-        val a = t.start.coerceIn(0, text.length); val b = t.end.coerceIn(0, text.length)
-        if (a < b) out.addStyle(style(t.scope), a, b)
-    }
-    return out.toAnnotatedString()
-}
-
 private fun styleFor(plugin: SyntaxPlugin, fallback: Map<String, Color>, scope: String): SpanStyle {
     val key = scope.lowercase()
     val custom = runCatching { plugin.colorMap[key] ?: plugin.colorMap[scope] }.getOrNull()
@@ -434,14 +350,9 @@ object SyntaxPlugins {
         val base = context.getExternalFilesDir(null) ?: context.filesDir
         return File(base, DIR).apply { if (!exists()) mkdirs() }
     }
-    fun parseFromJson(raw: String): SyntaxPlugin? = com.suibian.sunfile.ui.editor.parseFromJson(raw)
     fun parseFromMtsx(raw: String): SyntaxPlugin? = com.suibian.sunfile.ui.editor.parseFromMtsx(raw)
     private fun parseFile(name: String, read: () -> String): SyntaxPlugin? = runCatching {
-        when (name.substringAfterLast('.', "").lowercase()) {
-            "json" -> parseFromJson(read())
-            "mtsx" -> parseFromMtsx(read())
-            else -> null
-        }
+        if (name.substringAfterLast('.', "").lowercase() != "mtsx") null else parseFromMtsx(read())
     }.getOrNull()
 
     private fun categoryOf(p: SyntaxPlugin): Int = when {
@@ -470,12 +381,6 @@ object SyntaxPlugins {
         runCatching {
             File(context.filesDir, "plugins").listFiles()?.sortedBy { it.name }?.forEach { dir ->
                 runCatching { if (dir.isDirectory && !File(dir, ".disabled").exists()) collectPackage(dir, sources) }
-            }
-        }
-        runCatching {
-            installSample(context)
-            userDir(context).listFiles()?.sortedBy { it.name }?.forEach { file ->
-                if (file.isFile) sources.add(file.name to { parseFile(file.name) { file.readText() } })
             }
         }
         runCatching {
@@ -517,34 +422,18 @@ object SyntaxPlugins {
                             parseFile(file.name) { file.readText() }
                         }
                         obj == null -> null
-                        obj.str("source") != null -> parseFile("syntax." + (obj.str("format") ?: "json")) { obj.getString("source") }
-                        else -> { obj.put("id", id).put("name", name); parseFromJson(obj.toString()) }
+                        obj.str("source") != null -> {
+                            val format = obj.str("format")?.lowercase()
+                            if (format != "mtsx") null else parseFromMtsx(obj.getString("source"))
+                        }
+                        // Inline legacy JSON syntax definitions are intentionally unsupported.
+                        else -> null
                     }
                 }.getOrNull()
             })
         }
     }
 
-    private fun installSample(context: Context) {
-        runCatching {
-            val dir = userDir(context)
-            if (dir.listFiles()?.isEmpty() != true) return@runCatching
-            File(dir, "toml.json").writeText("""
-                {
-                  "id":"toml", "name":"TOML", "extensions":["toml","lock"],
-                  "keywords":["true","false","table","array","key","value","datetime"],
-                  "lineComment":"#", "caseInsensitive":false,
-                  "defines":{"values":[{"builtin":"JAVA_QUOTED_STRING"},{"builtin":"JAVA_NUMBER"}]},
-                  "patterns":[{"include":"values"}], "colorMap":{"number":"#b45309"}
-                }
-            """.trimIndent())
-            File(dir, "README.txt").writeText("""
-                语法插件：放入 UTF-8 的 .json 或 .mtsx 后重新加载插件。
-                JSON 示例见 toml.json。patterns 支持 match、start/end、contains、scope、include、builtin。
-                加载优先级：已启用插件包 > 用户目录 > assets。
-            """.trimIndent())
-        }
-    }
 }
 
 /** 分片转换器：后台线程分词，过时结果取消，不堆积任务。 */
@@ -569,47 +458,65 @@ class IncrementalSyntaxTransformation(
     )
     private val rendered = mutableStateOf<AnnotatedString?>(null)
     private val requested = AtomicReference<String?>(null)
-    private val cancel = AtomicReference<CancellationToken?>()
+    private val workerLock = Any()
+    private var workerRunning = false
+    private var activeToken: CancellationToken? = null
+
     override fun filter(text: AnnotatedString): TransformedText {
         val raw = text.text
-        val changed = requested.getAndSet(raw) != raw
-        if (changed) cancel.getAndSet(null)?.cancel()
-        if (raw.isNotEmpty() && (changed || lastSubmitted.get() != raw)) schedule(raw)
+        val changed: Boolean
+        synchronized(workerLock) {
+            changed = requested.get() != raw
+            if (changed) {
+                requested.set(raw)
+                activeToken?.cancel()
+            }
+        }
+        if (changed && raw.isNotEmpty()) schedule()
         val out = rendered.value
         return TransformedText(if (out != null && out.text == raw) out else text, OffsetMapping.Identity)
     }
-    private val runningJob = java.util.concurrent.atomic.AtomicBoolean(false)
-    private val lastSubmitted = AtomicReference<String?>(null)
-    private fun schedule(raw: String) {
-        lastSubmitted.set(raw)
-        // Collapse bursts: at most one queued job; it reads the latest requested text when it starts.
-        if (!runningJob.compareAndSet(false, true)) return
-        tokenPool.execute(Runnable {
-            try {
-            if (onMain()) return@Runnable
-            val latest = requested.get() ?: return@Runnable
-            val result = runCatching {
+
+    /** Single worker drains the latest request; replacing input cancels work but never loses the replacement. */
+    private fun schedule() {
+        synchronized(workerLock) {
+            if (workerRunning) return
+            workerRunning = true
+        }
+        tokenPool.execute {
+            while (true) {
+                val latest: String
                 val live = CancellationToken()
-                cancel.set(live)
-                val tokens = engine.tokenize(latest, live)
-                if (live.isCancelled() || requested.get() != latest) return@Runnable
-                renderSyntaxTokensV2(latest, engine.lastPlugin, tokens, fallback)
-            }.getOrElse { AnnotatedString(latest) }
-            if (requested.get() == latest) {
-                Handler(Looper.getMainLooper()).post(Runnable {
-                    if (requested.get() == latest) { rendered.value = result; readyTick.onReady() }
-                })
-            }
-            } finally {
-                runningJob.set(false)
-                val latest = requested.get()
-                if (latest != null && latest != lastSubmitted.get()) {
-                    // New input arrived while the run was in flight. Dispatch through the executor,
-                    // never recurse on the current pool thread.
-                    tokenPool.execute(Runnable { schedule(latest) })
+                synchronized(workerLock) {
+                    latest = requested.get() ?: ""
+                    if (latest.isEmpty()) {
+                        activeToken = null
+                        workerRunning = false
+                        return@execute
+                    }
+                    activeToken = live
                 }
+                val result = runCatching {
+                    val tokens = engine.tokenize(latest, live)
+                    if (live.isCancelled()) null
+                    else renderSyntaxTokensV2(latest, engine.lastPlugin, tokens, fallback)
+                }.getOrNull()
+                val publish = synchronized(workerLock) {
+                    if (activeToken === live) activeToken = null
+                    if (!live.isCancelled() && requested.get() == latest && result != null) {
+                        workerRunning = false
+                        true
+                    } else false
+                }
+                if (publish) {
+                    Handler(Looper.getMainLooper()).post {
+                        if (requested.get() == latest) { rendered.value = result; readyTick.onReady() }
+                    }
+                    return@execute
+                }
+                // Input changed or this attempt was cancelled. Loop and pick up the newest request.
             }
-        })
+        }
     }
 }
 private object readyTick {
@@ -660,11 +567,7 @@ class IncrementalHighlighter(private val plugin: SyntaxPlugin) {
                 outOut.add(state)
                 continue
             }
-            val lineStart = text.lastIndexOf('\n', start - 1) + 1
-            val nextNl = text.indexOf('\n', end).let { if (it < 0) text.length else it }
-            val lineLimitHit = nextNl - lineStart > LARGE_LINE
-            val local = if (lineLimitHit) listOf(SyntaxToken(0, end - start, "text"))
-                        else SyntaxTokenizer.tokenize(part, plugin, state)
+            val local = SyntaxTokenizer.tokenize(part, plugin, state)
             val absolute = local.map { SyntaxToken(it.start + start, it.end + start, it.scope) }
             outPieceTokens.add(absolute)
             outTokens.addAll(absolute)
