@@ -883,9 +883,10 @@ fun EditorOverlay(
     val plugin = remember(state.plugin, syntaxFileName, syntaxRevision) {
         if (state.plugin != null) EditorSyntaxPlugins.byId(state.plugin) else EditorSyntaxPlugins.specFor(syntaxFileName)
     }
-    val highlight = remember(state.lang, plugin, syntaxRevision, codeColors) {
+    val highlight = remember(plugin, syntaxRevision, codeColors) {
+        // 完全使用 MT 语法；没有匹配到 MT 语法时保持纯文本，不再回退到自带语法着色器。
         if (plugin != null) Syntax.pluginTransformation(plugin, codeColors)
-        else Syntax.CodeHighlightTransformation(state.lang, codeColors)
+        else androidx.compose.ui.text.input.VisualTransformation.None
     }
 
     CircularReveal(origin = origin, visible = visible, modifier = Modifier.fillMaxSize()) {
@@ -1609,7 +1610,16 @@ val displayTotal = totalLines
     if (saveAsOpen) {
         InputDialog(title = "另存为", label = "文件名", initial = (state.file ?: file).name, confirmText = "保存", onDismiss = { saveAsOpen = false }, onConfirm = { name ->
             saveAsOpen = false
-            vm.saveAs(name, editedFullString()) { ok -> if (ok) burstKey++ }
+            vm.saveAs(name, editedFullString()) { ok ->
+                if (ok) {
+                    burstKey++
+                    // 另存为后文件路径与语法可能变化：按新路径重新载入，把光标定位回原位置。
+                    val target = File((state.file ?: file).parentFile, name)
+                    val caretFull = pageStart + value.selection.end
+                    vm.open(target)
+                    reveal = caretFull.coerceIn(0, if (pagedMode) fullSb.length else value.text.length)
+                }
+            }
         })
     }
 
