@@ -44,10 +44,16 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.runtime.mutableLongStateOf
 import com.suibian.sunfile.data.PrefsStore
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.job
+import java.util.concurrent.atomic.AtomicReference
+import kotlin.coroutines.DisposableHandle
 import java.net.HttpURLConnection
 import java.net.URL
 import org.json.JSONArray
@@ -71,10 +77,51 @@ import com.suibian.sunfile.ui.theme.topBarBackground
 /*
  * 小记 AI 助手：界面骨架（对话 / 轨迹 两个标签页）。
  *
- * 说明：这一版只实现界面与本地交互（消息列表、输入、轨迹记录、会话内清空/导出/复制），
- * 不包含真实网络请求与模型调用 —— 项目原本没有 AI 后端，这里不伪造“已接入”的能力。
- * 请求、重试、token 统计等数据结构已经预留，接入后端时只需在 send() 里发起调用。
+ * 支持 OpenAI 兼容接口的流式对话、重试、token 粗略统计，以及本地会话历史。
  */
+
+/** 本地保存的一次会话 */
+private data class XiaojiSession(
+    val id: Long,
+    val title: String,
+    val messages: List<XiaojiMessage>,
+    val traces: List<XiaojiTrace>
+)
+
+private fun loadSessions(sp: android.content.SharedPreferences): List<XiaojiSession> = runCatching {
+    val arr = JSONArray(sp.getString("sessions", "[]") ?: "[]")
+    (0 until arr.length()).mapNotNull { i ->
+        val o = arr.optJSONObject(i) ?: return@mapNotNull null
+        val msgs = o.optJSONArray("messages") ?: JSONArray()
+        val trs = o.optJSONArray("traces") ?: JSONArray()
+        XiaojiSession(
+            id = o.optLong("id", 0L),
+            title = o.optString("title", "新的对话"),
+            messages = (0 until msgs.length()).mapNotNull { j ->
+                val m = msgs.optJSONObject(j) ?: return@mapNotNull null
+                XiaojiMessage(m.optLong("id", 0L), m.optBoolean("fromUser"), m.optString("text"), m.optString("thinking"), m.optBoolean("failed"))
+            },
+            traces = (0 until trs.length()).mapNotNull { j ->
+                val t = trs.optJSONObject(j) ?: return@mapNotNull null
+                XiaojiTrace(t.optLong("id", 0L), t.optString("title"), runCatching { TraceStatus.valueOf(t.optString("status", "OK")) }.getOrDefault(TraceStatus.OK), t.optString("detail"), t.optInt("retries", 0), t.optInt("maxRetries", 5), t.optLong("costMs", 0L))
+            }
+        )
+    }
+}.getOrDefault(emptyList())
+
+private fun serializeSessions(sessions: List<XiaojiSession>): String {
+    val arr = JSONArray()
+    sessions.forEach { s ->
+        val o = JSONObject().apply {
+            put("id", s.id)
+            put("title", s.title)
+            put("messages", JSONArray().apply { s.messages.forEach { m -> put(JSONObject().put("id", m.id).put("fromUser", m.fromUser).put("text", m.text).put("thinking", m.thinking).put("failed", m.failed)) } })
+            put("traces", JSONArray().apply { s.traces.forEach { t -> put(JSONObject().put("id", t.id).put("title", t.title).put("status", t.status.name).put("detail", t.detail).put("retries", t.retries).put("maxRetries", t.maxRetries).put("costMs", t.costMs)) } })
+        }
+        arr.put(o)
+    }
+    return arr.toString()
+}
 
 /** 会话中的一条消息 */
 private data class XiaojiMessage(
@@ -108,116 +155,211 @@ private enum class TraceStatus(val label: String) {
 fun XiaojiAiPage(
     onBack: () -> Unit,
     initialText: String = "",
-    requestKey: Int = 0
+    requestKey: Int = 0,
+    onInitialTextConsumed: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-
+    val prefsStore = remember { PrefsStore.get(context) }
+    val store = remember { context.getSharedPreferences("xiaoji_ai_sessions", Context.MODE_PRIVATE) }
+    val initialSessions = remember(store) { loadSessions(store) }
+    val sessions = remember { mutableStateListOf<XiaojiSession>().apply { addAll(initialSessions) } }
+    var activeSessionId by remember { mutableLongStateOf(initialSessions.firstOrNull()?.id ?: 0L) }
     var tab by remember { mutableIntStateOf(0) }
-    var title by remember(initialText) { mutableStateOf(if (initialText.isNotBlank()) initialText.take(12) else "新的对话") }
+    var title by remember { mutableStateOf(initialSessions.firstOrNull()?.title ?: "新的对话") }
     var renaming by remember { mutableStateOf(false) }
     var menuOpen by remember { mutableStateOf(false) }
     var configOpen by remember { mutableStateOf(false) }
-    var draft by remember(initialText) { mutableStateOf(TextFieldValue(initialText)) }
+    var draft by remember { mutableStateOf(TextFieldValue("")) }
     var generating by remember { mutableStateOf(false) }
-    var nextId by remember { mutableLongStateOf(1L) }
+    var activeJob by remember { mutableStateOf<Job?>(null) }
+    var generation by remember { mutableLongStateOf(0L) }
+    var nextId by remember {
+        mutableLongStateOf((initialSessions.maxOfOrNull { session ->
+            maxOf(session.id, session.messages.maxOfOrNull { it.id } ?: 0L,
+                session.traces.maxOfOrNull { it.id } ?: 0L)
+        } ?: 0L) + 1L)
+    }
     var tokenCache by remember { mutableIntStateOf(0) }
     var tokenPrompt by remember { mutableIntStateOf(0) }
     var tokenOutput by remember { mutableIntStateOf(0) }
-
-    val messages = remember { mutableStateListOf<XiaojiMessage>() }
-    val traces = remember { mutableStateListOf<XiaojiTrace>() }
+    val messages = remember { mutableStateListOf<XiaojiMessage>().apply { addAll(initialSessions.firstOrNull()?.messages.orEmpty()) } }
+    val traces = remember { mutableStateListOf<XiaojiTrace>().apply {
+        addAll(initialSessions.firstOrNull()?.traces.orEmpty().map {
+            if (it.status == TraceStatus.RUNNING) it.copy(status = TraceStatus.FAILED, detail = "上次请求已中断") else it
+        })
+    } }
     val expandedTraces = remember { mutableStateListOf<Long>() }
-    // 从编辑器带过来的选中内容只在进入页面时写入一次，避免重组重复添加消息。
+    fun saveSessions() {
+        store.edit().putLong("active_session", activeSessionId)
+            .putString("sessions", serializeSessions(sessions)).apply()
+    }
+    fun syncCurrentSession() {
+        if (activeSessionId == 0L) return
+        val session = XiaojiSession(activeSessionId, title, messages.toList(), traces.toList())
+        val idx = sessions.indexOfFirst { it.id == activeSessionId }
+        if (idx >= 0) sessions[idx] = session else sessions.add(0, session)
+        saveSessions()
+    }
+    fun recountTokens() {
+        tokenCache = 0
+        tokenPrompt = messages.filter { it.fromUser }.sumOf { estimateTokens(it.text) }
+        tokenOutput = messages.filter { !it.fromUser }.sumOf { estimateTokens(it.text) }
+    }
+    fun stopGeneration() {
+        generation++ // Invalidate queued deltas before switching/clearing any state.
+        activeJob?.cancel()
+        activeJob = null
+        generating = false
+        traces.indices.forEach { i ->
+            if (traces[i].status == TraceStatus.RUNNING) {
+                traces[i] = traces[i].copy(status = TraceStatus.FAILED, detail = "生成已中断")
+            }
+        }
+        recountTokens()
+        syncCurrentSession()
+    }
+    fun startNewSession() {
+        stopGeneration()
+        activeSessionId = nextId++
+        title = "新的对话"
+        draft = TextFieldValue("")
+        messages.clear(); traces.clear(); expandedTraces.clear()
+        recountTokens()
+        syncCurrentSession()
+    }
+    fun selectSession(session: XiaojiSession) {
+        stopGeneration()
+        // stopGeneration may have updated the selected active session.
+        val selected = sessions.firstOrNull { it.id == session.id } ?: return
+        activeSessionId = selected.id
+        title = selected.title
+        draft = TextFieldValue("")
+        messages.clear(); messages.addAll(selected.messages)
+        traces.clear(); traces.addAll(selected.traces)
+        expandedTraces.clear()
+        recountTokens()
+        saveSessions()
+    }
+    fun deleteSession(id: Long) {
+        if (activeSessionId == id) stopGeneration()
+        sessions.removeAll { it.id == id }
+        if (activeSessionId == id) {
+            activeSessionId = 0L // Do not resurrect the deleted session in stopGeneration.
+            messages.clear(); traces.clear()
+            val next = sessions.firstOrNull()
+            if (next != null) selectSession(next) else startNewSession()
+        }
+        saveSessions()
+    }
+    LaunchedEffect(Unit) {
+        val restored = sessions.firstOrNull { it.id == store.getLong("active_session", activeSessionId) }
+        if (sessions.isEmpty()) startNewSession() else selectSession(restored ?: sessions.first())
+    }
     LaunchedEffect(initialText, requestKey) {
         if (initialText.isNotBlank()) {
-            messages.clear()
-            traces.clear()
-            tokenPrompt = 0
-            tokenOutput = 0
-            messages.add(XiaojiMessage(nextId++, true, initialText))
-            tokenPrompt += estimateTokens(initialText)
-            traces.add(XiaojiTrace(nextId++, "从编辑器发送选区", TraceStatus.OK, "已接收 ${initialText.length} 个字符", costMs = 0L))
+            startNewSession()
+            title = initialText.take(12)
+            draft = TextFieldValue(initialText)
+            traces.add(XiaojiTrace(nextId++, "从编辑器导入选区", TraceStatus.OK,
+                "已填入 ${initialText.length} 个字符，点击发送后请求模型"))
+            syncCurrentSession()
+            onInitialTextConsumed()
         }
     }
-
     fun addTrace(title: String, status: TraceStatus, detail: String = "", retries: Int = 0, cost: Long = 0L) {
         traces.add(0, XiaojiTrace(nextId++, title, status, detail, retries, costMs = cost))
     }
-
-    val scope = androidx.compose.runtime.rememberCoroutineScope()
-    var activeJob by remember { mutableStateOf<Job?>(null) }
+    val scope = rememberCoroutineScope()
+    // Flush any last streamed fragment when navigating away or rotating the activity.
+    val flushOnDispose by rememberUpdatedState({ stopGeneration() })
+    DisposableEffect(Unit) { onDispose { flushOnDispose() } }
 
     fun send(overrideText: String? = null) {
         val text = (overrideText ?: draft.text).trim()
         if (text.isEmpty() || generating) return
-        val prefs = PrefsStore.get(context).prefs.value
-        messages.add(XiaojiMessage(nextId++, true, text))
-        tokenPrompt += estimateTokens(text)
-        draft = TextFieldValue("")
-        if (title == "新的对话") title = text.take(12)
-        if (prefs.aiApiKey.isBlank()) {
-            Toast.makeText(context, "请先在设置中填写小记 AI 的 API Key", Toast.LENGTH_SHORT).show()
-            addTrace("发送失败 · 未配置 API Key", TraceStatus.FAILED, "请到 设置 > 小记 AI 填写接口地址、Key 和模型")
+        val prefs = prefsStore.prefs.value
+        if (prefs.aiApiKey.isBlank() || prefs.aiBaseUrl.isBlank()) {
+            Toast.makeText(context, "请先在模型参数中填写 API Key", Toast.LENGTH_SHORT).show()
+            configOpen = true
             return
         }
-        val base = prefs.aiBaseUrl.trimEnd('/')
+        messages.add(XiaojiMessage(nextId++, true, text))
+        draft = TextFieldValue("")
+        if (title == "新的对话") title = text.take(12)
+        val requestMessages = messages.filter { it.text.isNotBlank() && !it.failed }.toList()
+        val base = prefs.aiBaseUrl.trim().trimEnd('/')
         val model = prefs.aiModel.ifBlank { "gpt-4o-mini" }
         val started = System.currentTimeMillis()
+        val sessionId = activeSessionId
+        val requestGeneration = ++generation
+        fun isCurrent() = sessionId == activeSessionId && requestGeneration == generation
         generating = true
-        addTrace("请求模型 · $model", TraceStatus.RUNNING, "POST $base/chat/completions")
-        val assistantId: Long = nextId++
+        val traceId = nextId++
+        traces.add(0, XiaojiTrace(traceId, "请求模型 · $model", TraceStatus.RUNNING,
+            "POST $base/chat/completions", maxRetries = prefs.aiMaxRetries.coerceIn(0, 5)))
+        val assistantId = nextId++
         messages.add(XiaojiMessage(assistantId, false, ""))
+        recountTokens()
+        syncCurrentSession()
         activeJob = scope.launch {
             var lastError = "请求失败"
-            val maxRetries = prefs.aiMaxRetries.coerceIn(0, 5)
-            var attempt = 0
             var accumulated = ""
-            while (attempt <= maxRetries) {
-                try {
+            var lastSave = android.os.SystemClock.elapsedRealtime()
+            val maxRetries = prefs.aiMaxRetries.coerceIn(0, 5)
+            try {
+                for (attempt in 0..maxRetries) {
                     val body = JSONObject().apply {
-                        put("model", model)
-                        put("stream", true)
+                        put("model", model); put("stream", true)
                         put("temperature", prefs.aiTemperature.toDouble())
                         put("max_tokens", prefs.aiMaxTokens)
                         put("messages", JSONArray().apply {
-                            put(JSONObject().put("role", "user").put("content", text))
+                            requestMessages.forEach { message ->
+                                put(JSONObject().put("role", if (message.fromUser) "user" else "assistant")
+                                    .put("content", message.text))
+                            }
                         })
                     }
-                    val result = withContext(Dispatchers.IO) {
-                        requestChat(base, prefs.aiApiKey, body) { delta ->
-                            if (delta.isNotEmpty()) {
+                    val result = requestChat(base, prefs.aiApiKey, body) { delta ->
+                        withContext(Dispatchers.Main.immediate) {
+                            if (isCurrent()) {
                                 accumulated += delta
                                 val idx = messages.indexOfFirst { it.id == assistantId }
                                 if (idx >= 0) messages[idx] = messages[idx].copy(text = accumulated)
+                                val now = android.os.SystemClock.elapsedRealtime()
+                                if (now - lastSave >= 500L) { syncCurrentSession(); lastSave = now }
                             }
                         }
                     }
+                    if (!isCurrent()) return@launch
                     if (result.ok) {
-                        tokenOutput += estimateTokens(result.fullText)
-                        addTrace("模型回复完成 · $model", TraceStatus.OK, "耗时 ${System.currentTimeMillis() - started}ms，共 ${result.fullText.length} 字符", retries = attempt, cost = System.currentTimeMillis() - started)
-                        generating = false
+                        val idx = traces.indexOfFirst { it.id == traceId }
+                        if (idx >= 0) traces[idx] = traces[idx].copy(status = TraceStatus.OK,
+                            detail = "回复完成，共 ${accumulated.length} 字符", retries = attempt,
+                            costMs = System.currentTimeMillis() - started)
                         return@launch
                     }
                     lastError = result.error
-                    if (attempt < maxRetries) {
-                        addTrace("已重试模型请求 (${attempt + 1}/$maxRetries)", TraceStatus.RETRIED, lastError, retries = attempt + 1, cost = System.currentTimeMillis() - started)
-                        kotlinx.coroutines.delay(800L * (attempt + 1))
-                    }
-                } catch (e: Exception) {
-                    lastError = e.message ?: "请求异常"
-                    if (attempt < maxRetries) {
-                        addTrace("已重试模型请求 (${attempt + 1}/$maxRetries)", TraceStatus.RETRIED, lastError, retries = attempt + 1, cost = System.currentTimeMillis() - started)
-                        kotlinx.coroutines.delay(800L * (attempt + 1))
-                    }
+                    // Never replay a partially received completion: it would duplicate output.
+                    if (accumulated.isNotEmpty() || attempt == maxRetries) break
+                    addTrace("已重试模型请求 (${attempt + 1}/$maxRetries)", TraceStatus.RETRIED, lastError, attempt + 1)
+                    kotlinx.coroutines.delay(800L * (attempt + 1))
                 }
-                attempt++
+                val idx = messages.indexOfFirst { it.id == assistantId }
+                if (idx >= 0) messages[idx] = messages[idx].copy(
+                    text = accumulated.ifBlank { "请求失败：$lastError" }, failed = true)
+                val traceIdx = traces.indexOfFirst { it.id == traceId }
+                if (traceIdx >= 0) traces[traceIdx] = traces[traceIdx].copy(status = TraceStatus.FAILED, detail = lastError)
+            } catch (e: CancellationException) {
+                throw e
+            } finally {
+                if (isCurrent()) {
+                    generating = false
+                    activeJob = null
+                    recountTokens()
+                    syncCurrentSession()
+                }
             }
-            addTrace("模型请求失败 · $model", TraceStatus.FAILED, lastError, retries = maxRetries, cost = System.currentTimeMillis() - started)
-            val failIdx = messages.indexOfFirst { it.id == assistantId }
-            val failedMsg = XiaojiMessage(assistantId, false, "请求失败：$lastError", failed = true)
-            if (failIdx >= 0) messages[failIdx] = failedMsg else messages.add(failedMsg)
-            generating = false
         }
     }
 
@@ -240,6 +382,9 @@ fun XiaojiAiPage(
                         color = SunColors.OnTopBarMuted, fontSize = 9.5.sp, maxLines = 1
                     )
                 }
+                IconButton(onClick = { startNewSession() }, modifier = Modifier.size(42.dp)) {
+                    Icon(Icons.Outlined.Add, "新建对话", tint = SunColors.OnTopBar, modifier = Modifier.size(20.dp))
+                }
                 Box {
                     IconButton(onClick = { menuOpen = true }, modifier = Modifier.size(42.dp)) {
                         Icon(Icons.Default.MoreVert, "会话操作", tint = SunColors.OnTopBar, modifier = Modifier.size(20.dp))
@@ -256,12 +401,13 @@ fun XiaojiAiPage(
                         })
                         DropdownMenuItem(text = { Text("清空会话") }, onClick = {
                             menuOpen = false
-                            messages.clear(); traces.clear(); tokenPrompt = 0; tokenOutput = 0
+                            stopGeneration()
+                            messages.clear(); traces.clear(); tokenPrompt = 0; tokenOutput = 0; tokenCache = 0
+                            syncCurrentSession()
                         })
                         DropdownMenuItem(text = { Text("删除会话") }, onClick = {
                             menuOpen = false
-                            messages.clear(); traces.clear(); title = "新的对话"
-                            Toast.makeText(context, "会话已清空（本地未持久化）", Toast.LENGTH_SHORT).show()
+                            deleteSession(activeSessionId)
                         })
                         DropdownMenuItem(text = { Text("导出全部轨迹日志") }, onClick = {
                             menuOpen = false
@@ -276,6 +422,17 @@ fun XiaojiAiPage(
                 TabChip("对话", tab == 0) { tab = 0 }
                 Spacer(Modifier.width(8.dp))
                 TabChip("轨迹", tab == 1) { tab = 1 }
+                Spacer(Modifier.width(8.dp))
+                var historyOpen by remember { mutableStateOf(false) }
+                Box {
+                    Text("历史", color = SunColors.TextSecondary, fontSize = 11.5.sp, modifier = Modifier.clip(RoundedCornerShape(9.dp)).clickable { historyOpen = true }.padding(horizontal = 10.dp, vertical = 5.dp))
+                    DropdownMenu(expanded = historyOpen, onDismissRequest = { historyOpen = false }) {
+                        sessions.forEach { session ->
+                            DropdownMenuItem(text = { Text(session.title.ifBlank { "新的对话" }) }, onClick = { selectSession(session); historyOpen = false })
+                            DropdownMenuItem(text = { Text("删除：${session.title.ifBlank { "新的对话" }}") }, onClick = { deleteSession(session.id); historyOpen = false })
+                        }
+                    }
+                }
             }
         }
 
@@ -283,6 +440,11 @@ fun XiaojiAiPage(
         Box(Modifier.weight(1f).fillMaxWidth()) {
             if (tab == 0) {
                 val listState = rememberLazyListState()
+                LaunchedEffect(messages.size, messages.lastOrNull()?.text) {
+                    if (messages.isNotEmpty()) {
+                        runCatching { listState.animateScrollToItem(messages.lastIndex) }
+                    }
+                }
                 if (messages.isEmpty()) {
                     Column(
                         Modifier.fillMaxSize().padding(24.dp),
@@ -292,7 +454,7 @@ fun XiaojiAiPage(
                         Text("小记 AI 助手", color = SunColors.TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.Medium)
                         Spacer(Modifier.height(6.dp))
                         Text(
-                            "可以问我代码问题、让它读文件或排错。\n当前版本未接入模型接口，先展示界面能力。",
+                            "可以问我代码问题、让它读文件或排错。",
                             color = SunColors.TextTertiary, fontSize = 11.5.sp, lineHeight = 17.sp
                         )
                     }
@@ -307,7 +469,7 @@ fun XiaojiAiPage(
                             MessageBubble(
                                 msg = msg,
                                 onCopy = { copyToClipboard(clipboard, msg.text); Toast.makeText(context, "已复制", Toast.LENGTH_SHORT).show() },
-                                onDelete = { messages.remove(msg) },
+                                onDelete = { stopGeneration(); messages.removeAll { it.id == msg.id }; recountTokens(); syncCurrentSession() },
                                 onRegenerate = {
                                     val lastUser = messages.lastOrNull { it.fromUser }?.text
                                     if (lastUser != null) {
@@ -385,9 +547,9 @@ fun XiaojiAiPage(
                         .background(if (generating) SunColors.Danger else SunColors.Accent)
                         .clickable {
                             if (generating) {
-                                activeJob?.cancel()
-                                generating = false
+                                stopGeneration()
                                 addTrace("已停止生成", TraceStatus.OK, "用户中断请求")
+                                syncCurrentSession()
                             } else send()
                         },
                     contentAlignment = Alignment.Center
@@ -427,7 +589,10 @@ fun XiaojiAiPage(
             initial = title,
             confirmText = "保存",
             onDismiss = { renaming = false },
-            onConfirm = { name -> if (name.isNotBlank()) title = name; renaming = false }
+            onConfirm = { name ->
+                if (name.isNotBlank()) { title = name; syncCurrentSession() }
+                renaming = false
+            }
         )
     }
 
@@ -447,6 +612,19 @@ private fun AiConfigDialog(onDismiss: () -> Unit) {
     var temperature by remember { mutableStateOf(prefs.aiTemperature.toString()) }
     var maxTokens by remember { mutableStateOf(prefs.aiMaxTokens.toString()) }
     var maxRetries by remember { mutableStateOf(prefs.aiMaxRetries.toString()) }
+    var models by remember { mutableStateOf<List<String>>(emptyList()) }
+    var modelsLoading by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    fun refreshModels() {
+        if (modelsLoading) return
+        modelsLoading = true
+        scope.launch {
+            models = withContext(Dispatchers.IO) { fetchModels(baseUrl, apiKey) }
+            modelsLoading = false
+            if (models.isEmpty()) Toast.makeText(context, "获取模型列表失败，请检查接口地址和 API Key", Toast.LENGTH_SHORT).show()
+        }
+    }
+    LaunchedEffect(Unit) { refreshModels() }
     androidx.compose.material3.AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("小记 AI 模型参数", color = SunColors.TextPrimary, fontSize = 16.sp) },
@@ -455,6 +633,18 @@ private fun AiConfigDialog(onDismiss: () -> Unit) {
                 ConfigField("接口地址", baseUrl) { baseUrl = it }
                 ConfigField("API Key", apiKey) { apiKey = it }
                 ConfigField("模型", model) { model = it }
+                androidx.compose.material3.TextButton(
+                    onClick = { refreshModels() },
+                    enabled = !modelsLoading
+                ) { Text(if (modelsLoading) "获取中…" else "获取模型列表", fontSize = 10.sp, color = SunColors.Accent) }
+                if (models.isNotEmpty()) {
+                    Text("选择模型列表", color = SunColors.TextTertiary, fontSize = 10.sp)
+                    androidx.compose.foundation.lazy.LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        items(models) { item ->
+                            Text(item, color = if (item == model) SunColors.Accent else SunColors.TextSecondary, fontSize = 10.sp, modifier = Modifier.clip(RoundedCornerShape(8.dp)).background(SunColors.Surface2).clickable { model = item }.padding(horizontal = 8.dp, vertical = 5.dp))
+                        }
+                    }
+                }
                 ConfigField("温度", temperature) { temperature = it }
                 ConfigField("最大输出长度", maxTokens) { maxTokens = it }
                 ConfigField("最大重试次数 (0-5)", maxRetries) { maxRetries = it }
@@ -537,6 +727,14 @@ private fun MessageBubble(
                 )
                 .padding(12.dp)
         ) {
+            if (msg.text.isBlank() && !msg.failed) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                    androidx.compose.material3.CircularProgressIndicator(
+                        modifier = Modifier.size(13.dp), strokeWidth = 1.5.dp, color = SunColors.Accent
+                    )
+                    Text("正在生成…", color = SunColors.TextTertiary, fontSize = 10.5.sp)
+                }
+            }
             if (msg.thinking.isNotEmpty()) {
                 Text(
                     if (showThinking) "收起思考" else "展开思考",
@@ -618,11 +816,12 @@ private suspend fun requestChat(
     baseUrl: String,
     apiKey: String,
     body: JSONObject,
-    onDelta: (String) -> Unit
+    onDelta: suspend (String) -> Unit
 ): ChatResult = withContext(Dispatchers.IO) {
-    var conn: HttpURLConnection? = null
+    val connRef = AtomicReference<HttpURLConnection?>(null)
+    var disconnectOnCancel: DisposableHandle? = null
     try {
-        conn = (URL("$baseUrl/chat/completions").openConnection() as HttpURLConnection).apply {
+        val connection = (URL("$baseUrl/chat/completions").openConnection() as HttpURLConnection).apply {
             requestMethod = "POST"
             connectTimeout = 20_000
             readTimeout = 120_000
@@ -630,16 +829,23 @@ private suspend fun requestChat(
             setRequestProperty("Content-Type", "application/json")
             setRequestProperty("Authorization", "Bearer $apiKey")
         }
-        conn.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
-        val code = conn.responseCode
-        if (code !in 200..299) {
-            val err = conn.errorStream?.bufferedReader()?.use { it.readText() }.orEmpty().take(500)
-            return@withContext ChatResult(false, error = "HTTP $code ${err.ifBlank { conn.responseMessage.orEmpty() }}")
+        connRef.set(connection)
+        val requestJob = currentCoroutineContext().job
+        disconnectOnCancel = requestJob.invokeOnCompletion { cause ->
+            if (cause is CancellationException) runCatching { connRef.get()?.disconnect() }
         }
-        val stream = conn.inputStream.bufferedReader(Charsets.UTF_8)
+        requestJob.ensureActive()
+        connection.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
+        val code = connection.responseCode
+        if (code !in 200..299) {
+            val err = connection.errorStream?.bufferedReader()?.use { it.readText() }.orEmpty().take(500)
+            return@withContext ChatResult(false, error = "HTTP $code ${err.ifBlank { connection.responseMessage.orEmpty() }}")
+        }
+        val stream = connection.inputStream.bufferedReader(Charsets.UTF_8)
         val full = StringBuilder()
         var line: String?
         while (stream.readLine().also { line = it } != null) {
+            currentCoroutineContext().ensureActive()
             val l = line!!.trim()
             if (!l.startsWith("data:")) continue
             val data = l.removePrefix("data:").trim()
@@ -654,11 +860,36 @@ private suspend fun requestChat(
                 onDelta(content)
             }
         }
-        val usage = conn.getHeaderField("x-usage-cache")
+        val usage = connection.getHeaderField("x-usage-cache")
         if (usage != null) { /* reserved */ }
         return@withContext ChatResult(true, full.toString())
+    } catch (e: CancellationException) {
+        throw e
     } catch (e: Exception) {
         ChatResult(false, error = e.message ?: "网络异常")
+    } finally {
+        disconnectOnCancel?.dispose()
+        runCatching { connRef.get()?.disconnect() }
+    }
+}
+
+private suspend fun fetchModels(baseUrl: String, apiKey: String): List<String> = withContext(Dispatchers.IO) {
+    var conn: HttpURLConnection? = null
+    try {
+        conn = (URL("${baseUrl.trimEnd('/')}/models").openConnection() as HttpURLConnection).apply {
+            requestMethod = "GET"
+            connectTimeout = 10_000
+            readTimeout = 15_000
+            setRequestProperty("Authorization", "Bearer ${apiKey.trim()}")
+        }
+        if (conn.responseCode !in 200..299) return@withContext emptyList()
+        val text = conn.inputStream.bufferedReader().use { it.readText() }
+        val arr = JSONObject(text).optJSONArray("data") ?: return@withContext emptyList()
+        (0 until arr.length()).mapNotNull { arr.optJSONObject(it)?.optString("id") }.filter { it.isNotBlank() }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        emptyList()
     } finally {
         runCatching { conn?.disconnect() }
     }
