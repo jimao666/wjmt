@@ -3901,7 +3901,7 @@ fun WaterDropIndicator(
 
             // 高光点
             drawCircle(
-                color = androidx.compose.ui.graphics.Color(0x#FF6463E8).copy(alpha = 0.8f),
+                color = androidx.compose.ui.graphics.Color.White.copy(alpha = 0.8f),
                 radius = radius * 0.25f,
                 center = androidx.compose.ui.geometry.Offset(cx - radius * 0.2f, cy + radius * 0.3f)
             )
