@@ -239,6 +239,7 @@ sealed interface Page {
     data object ColorPick : Page
     data object Music : Page
     data object Thanks : Page
+    data object Xiaoji : Page
 data object GodHand : Page // 👈 加上这行
     /** 编辑器：真正的页面，不是盖在文件列表上的浮层 */
     data object EditorPage : Page
@@ -277,6 +278,8 @@ fun MainScreen(
     hasAccess: Boolean,
     onRequestAccess: () -> Unit,
     initialOpen: File? = null,
+    /** 从编辑器选区传给小记 AI 的文本 */
+    initialXiaojiText: String? = null,
     /** 壁纸在显示时根节点不再铺实底，交给下面的壁纸层透上来 */
     wallpaper: Boolean = false,
     vm: FileManagerViewModel = viewModel(),
@@ -337,6 +340,8 @@ fun MainScreen(
         pageStack = listOf(Page.Files)
     }
     var overflowOpen by remember { mutableStateOf(false) }
+    var xiaojiInitialText by remember { mutableStateOf("") }
+    var xiaojiRequest by remember { mutableStateOf(0) }
     var sheet by remember { mutableStateOf<SheetKind?>(null) }
     var dialog by remember { mutableStateOf<DialogKind?>(null) }
     var editorTarget by remember { mutableStateOf<File?>(null) }
@@ -646,6 +651,14 @@ fun MainScreen(
         if (!f.exists()) return@LaunchedEffect
         delay(260)
         openFromList(f, Offset.Zero)
+    }
+    LaunchedEffect(initialXiaojiText) {
+        val text = initialXiaojiText ?: return@LaunchedEffect
+        if (text.isNotEmpty()) {
+            xiaojiInitialText = text
+            xiaojiRequest++
+            go(Page.Xiaoji)
+        }
     }
 
     fun copyPath(path: String) {
@@ -1124,6 +1137,8 @@ is Viewer.Web -> WebPreviewOverlay(
                     )
 
                     Page.SysInfo -> SystemInfoPage(onBack = { goBack() })
+
+                    Page.Xiaoji -> XiaojiAiPage(onBack = { goBack(); xiaojiInitialText = "" }, initialText = xiaojiInitialText, requestKey = xiaojiRequest)
 
                     Page.Plugins -> PluginPage(onBack = { goBack() }, onMtPlugins = { go(Page.MtPlugins) })
 
@@ -2136,6 +2151,7 @@ private fun toolPage(tool: AppTool): Page = when (tool) {
     AppTool.TRASH -> Page.Trash
     AppTool.EDITOR -> Page.Files
 AppTool.GOD_HAND -> Page.GodHand
+    AppTool.XIAOJI -> Page.Xiaoji
 }
 
 private data class ZipEdit(val zip: File, val entry: String, val temp: File, val hash: String)
@@ -3142,13 +3158,20 @@ private fun PaneList(
                                     .fillMaxHeight()
                                     .width(8.dp)
                                     .padding(start = 2.dp)
-                                    .pointerInput(total, visibleCount, first, thumbFraction) {
+                                    .pointerInput(total, visibleCount) {
                                         detectVerticalDragGestures { change, drag ->
                                             change.consume()
                                             val scrollable = (total - visibleCount).coerceAtLeast(1)
                                             val perPx = scrollable.toFloat() / size.height.coerceAtLeast(1)
-                                            val target = (first + (drag * perPx).roundToInt()).coerceIn(0, total - visibleCount)
-                                            scope.launch { listState.scrollToItem(target) }
+                                            val delta = drag * perPx
+                                            scope.launch {
+                                                val current = listState.firstVisibleItemIndex
+                                                val offset = listState.firstVisibleItemScrollOffset
+                                                val targetPx = (current + delta).coerceIn(0f, scrollable.toFloat())
+                                                val targetIndex = targetPx.toInt().coerceIn(0, total - 1)
+                                                val targetOffset = ((targetPx - targetIndex) * (listState.layoutInfo.visibleItemsInfo.firstOrNull()?.size ?: 1)).toInt()
+                                                runCatching { listState.scrollToItem(targetIndex, targetOffset) }
+                                            }
                                         }
                                     }
                             ) {
