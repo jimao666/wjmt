@@ -53,7 +53,7 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.job
 import java.util.concurrent.atomic.AtomicReference
-import kotlin.coroutines.DisposableHandle
+import kotlinx.coroutines.DisposableHandle
 import java.net.HttpURLConnection
 import java.net.URL
 import org.json.JSONArray
