@@ -42,6 +42,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
+import androidx.compose.runtime.mutableLongStateOf
 import com.suibian.sunfile.data.PrefsStore
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -119,7 +120,7 @@ fun XiaojiAiPage(
     var configOpen by remember { mutableStateOf(false) }
     var draft by remember(initialText) { mutableStateOf(TextFieldValue(initialText)) }
     var generating by remember { mutableStateOf(false) }
-    var nextId by remember { mutableIntStateOf(1) }
+    var nextId by remember { mutableLongStateOf(1L) }
     var tokenCache by remember { mutableIntStateOf(0) }
     var tokenPrompt by remember { mutableIntStateOf(0) }
     var tokenOutput by remember { mutableIntStateOf(0) }
@@ -136,7 +137,7 @@ fun XiaojiAiPage(
             tokenOutput = 0
             messages.add(XiaojiMessage(nextId++, true, initialText))
             tokenPrompt += estimateTokens(initialText)
-            traces.add(XiaojiTrace(nextId++, "从编辑器发送选区", TraceStatus.OK, "已接收 ${initialText.length} 个字符", costMs = 0))
+            traces.add(XiaojiTrace(nextId++, "从编辑器发送选区", TraceStatus.OK, "已接收 ${initialText.length} 个字符", costMs = 0L))
         }
     }
 
@@ -165,7 +166,7 @@ fun XiaojiAiPage(
         val started = System.currentTimeMillis()
         generating = true
         addTrace("请求模型 · $model", TraceStatus.RUNNING, "POST $base/chat/completions")
-        val assistantId = nextId++
+        val assistantId: Long = nextId++
         messages.add(XiaojiMessage(assistantId, false, ""))
         activeJob = scope.launch {
             var lastError = "请求失败"
@@ -194,25 +195,25 @@ fun XiaojiAiPage(
                     }
                     if (result.ok) {
                         tokenOutput += estimateTokens(result.fullText)
-                        addTrace("模型回复完成 · $model", TraceStatus.OK, "耗时 ${System.currentTimeMillis() - started}ms，共 ${result.fullText.length} 字符", attempt, System.currentTimeMillis() - started)
+                        addTrace("模型回复完成 · $model", TraceStatus.OK, "耗时 ${System.currentTimeMillis() - started}ms，共 ${result.fullText.length} 字符", retries = attempt, cost = System.currentTimeMillis() - started)
                         generating = false
                         return@launch
                     }
                     lastError = result.error
                     if (attempt < maxRetries) {
-                        addTrace("已重试模型请求 (${attempt + 1}/$maxRetries)", TraceStatus.RETRIED, lastError, attempt + 1, System.currentTimeMillis() - started)
+                        addTrace("已重试模型请求 (${attempt + 1}/$maxRetries)", TraceStatus.RETRIED, lastError, retries = attempt + 1, cost = System.currentTimeMillis() - started)
                         kotlinx.coroutines.delay(800L * (attempt + 1))
                     }
                 } catch (e: Exception) {
                     lastError = e.message ?: "请求异常"
                     if (attempt < maxRetries) {
-                        addTrace("已重试模型请求 (${attempt + 1}/$maxRetries)", TraceStatus.RETRIED, lastError, attempt + 1, System.currentTimeMillis() - started)
+                        addTrace("已重试模型请求 (${attempt + 1}/$maxRetries)", TraceStatus.RETRIED, lastError, retries = attempt + 1, cost = System.currentTimeMillis() - started)
                         kotlinx.coroutines.delay(800L * (attempt + 1))
                     }
                 }
                 attempt++
             }
-            addTrace("模型请求失败 · $model", TraceStatus.FAILED, lastError, maxRetries, System.currentTimeMillis() - started)
+            addTrace("模型请求失败 · $model", TraceStatus.FAILED, lastError, retries = maxRetries, cost = System.currentTimeMillis() - started)
             val failIdx = messages.indexOfFirst { it.id == assistantId }
             val failedMsg = XiaojiMessage(assistantId, false, "请求失败：$lastError", failed = true)
             if (failIdx >= 0) messages[failIdx] = failedMsg else messages.add(failedMsg)
