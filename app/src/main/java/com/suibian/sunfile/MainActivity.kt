@@ -38,6 +38,7 @@ class MainActivity : ComponentActivity() {
 
     /** 从「打开方式 / 分享到」送进来的文件，复制到缓存后交给文件列表打开 */
     private val incomingFile = mutableStateOf<File?>(null)
+    private val incomingXiaojiText = mutableStateOf<String?>(null)
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
@@ -47,6 +48,10 @@ class MainActivity : ComponentActivity() {
 
     private fun handleIncoming(intent: Intent?) {
         if (intent == null) return
+        if (intent.getBooleanExtra("open_xiaoji", false)) {
+            incomingXiaojiText.value = intent.getStringExtra("xiaoji_text").orEmpty()
+            return
+        }
         val picked: Uri? = when (intent.action) {
             Intent.ACTION_VIEW -> intent.data
             Intent.ACTION_SEND -> @Suppress("DEPRECATION") intent.getParcelableExtra(Intent.EXTRA_STREAM)
@@ -184,6 +189,7 @@ class MainActivity : ComponentActivity() {
                     MainScreen(
                         hasAccess = hasAccess,
                         initialOpen = incomingFile.value,
+                        initialXiaojiText = incomingXiaojiText.value,
                         wallpaper = wallpaper,
                         onRequestAccess = {
                             if (Permissions.needsRuntimeStoragePermission()) {
