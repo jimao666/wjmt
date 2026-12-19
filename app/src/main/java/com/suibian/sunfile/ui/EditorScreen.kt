@@ -94,6 +94,8 @@ import com.suibian.sunfile.ui.editor.SyntaxPlugins as EditorSyntaxPlugins
 import com.suibian.sunfile.ui.theme.*
 import com.suibian.sunfile.util.Fmt
 import com.suibian.sunfile.vm.EditorViewModel
+import org.json.JSONArray
+import org.json.JSONObject
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -300,6 +302,9 @@ fun EditorOverlay(
     var gotoOpen by remember { mutableStateOf(false) }
     var saveAsOpen by remember { mutableStateOf(false) }
     var xiaojiBubble by remember { mutableStateOf<String?>(null) }
+    var xiaojiQuestion by remember { mutableStateOf("") }
+    var xiaojiReply by remember { mutableStateOf("") }
+    var xiaojiAsking by remember { mutableStateOf(false) }
     var showHistory by remember { mutableStateOf(false) }
     var commandOpen by remember { mutableStateOf(false) }
     var pluginInfo by remember { mutableStateOf(false) }
@@ -1315,8 +1320,11 @@ val displayTotal = totalLines
                             val snippet = selectedText()
                             hide()
                             if (snippet.length <= 2000) {
-                                // 短文本先用气泡就地查看，不打断编辑。
+                                // 短文本先用气泡就地对话，不打断编辑。
                                 xiaojiBubble = snippet
+                                xiaojiQuestion = ""
+                                xiaojiReply = ""
+                                xiaojiAsking = false
                             } else if (editedDirty || (!pagedMode && value.text != state.baseline)) {
                                 // 超长文本需要整页助手；先保存，保存成功才离开编辑器。
                                 saveGuarded { ok ->
@@ -1594,15 +1602,73 @@ val displayTotal = totalLines
                         modifier = Modifier.verticalScroll(rememberScrollState())
                     )
                 }
-                Spacer(Modifier.height(10.dp))
+                Spacer(Modifier.height(8.dp))
+                BasicTextField(
+                    value = xiaojiQuestion,
+                    onValueChange = { xiaojiQuestion = it },
+                    textStyle = TextStyle(color = SunColors.TextPrimary, fontSize = 12.sp),
+                    cursorBrush = androidx.compose.ui.graphics.SolidColor(SunColors.Accent),
+                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp))
+                        .background(SunColors.Surface3).padding(horizontal = 10.dp, vertical = 8.dp)
+                )
+                if (xiaojiReply.isNotEmpty()) {
+                    Spacer(Modifier.height(8.dp))
+                    Box(
+                        Modifier.fillMaxWidth().heightIn(max = 160.dp)
+                            .clip(RoundedCornerShape(8.dp)).background(SunColors.Surface2).padding(10.dp)
+                    ) {
+                        Text(
+                            xiaojiReply, color = SunColors.TextPrimary, fontSize = 11.sp,
+                            lineHeight = 16.sp,
+                            modifier = Modifier.verticalScroll(rememberScrollState())
+                        )
+                    }
+                }
+                if (xiaojiAsking) {
+                    Spacer(Modifier.height(6.dp))
+                    Text("小记正在思考…", color = SunColors.TextTertiary, fontSize = 10.sp)
+                }
+                Spacer(Modifier.height(8.dp))
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                     TextButton(onClick = {
-                        clipboard.setPrimaryClip(ClipData.newPlainText("text", snippet))
+                        clipboard.setPrimaryClip(ClipData.newPlainText("text", if (xiaojiReply.isNotEmpty()) xiaojiReply else snippet))
                         Toast.makeText(context, "已复制", Toast.LENGTH_SHORT).show()
                     }) { Text("复制", color = SunColors.TextSecondary, fontSize = 12.sp) }
                     TextButton(onClick = {
+                        val q = xiaojiQuestion.trim()
+                        if (q.isEmpty() || xiaojiAsking) return@TextButton
+                        if (prefs.aiApiKey.isBlank()) {
+                            Toast.makeText(context, "请先在小记设置里填写 API Key", Toast.LENGTH_SHORT).show()
+                            return@TextButton
+                        }
+                        xiaojiAsking = true
+                        xiaojiReply = ""
+                        scope.launch {
+                            val body = JSONObject().apply {
+                                put("model", prefs.aiModel.ifBlank { "gpt-4o-mini" })
+                                put("stream", false)
+                                put("temperature", prefs.aiTemperature.toDouble())
+                                put("max_tokens", prefs.aiMaxTokens)
+                                put("messages", JSONArray().apply {
+                                    put(JSONObject().put("role", "user").put("content",
+                                        "选中的代码：\n```\n$snippet\n```\n\n问题：$q"))
+                                })
+                            }
+                            val base = prefs.aiBaseUrl.trim().trimEnd('/')
+                            val result = withContext(Dispatchers.IO) {
+                                requestChat(base, prefs.aiApiKey, body) { }
+                            }
+                            xiaojiAsking = false
+                            xiaojiReply = if (result.ok) result.fullText else "请求失败：${result.error}"
+                        }
+                    }) { Text("发送", color = SunColors.Accent, fontSize = 12.sp) }
+                    TextButton(onClick = {
                         xiaojiBubble = null
-                        XiaojiEntry.open(snippet)
+                        val combined = buildString {
+                            append(snippet)
+                            if (xiaojiQuestion.isNotBlank()) append("\n\n").append(xiaojiQuestion.trim())
+                        }
+                        XiaojiEntry.open(combined)
                     }) { Text("打开小记助手", color = SunColors.Accent, fontSize = 12.sp) }
                 }
             }
