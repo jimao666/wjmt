@@ -126,7 +126,15 @@ data class AppPrefs(
     val aiModel: String = "gpt-4o-mini",
     val aiTemperature: Float = 0.7f,
     val aiMaxTokens: Int = 2048,
-    val aiMaxRetries: Int = 3
+    val aiMaxRetries: Int = 3,
+
+    // ---------- 压缩包 ----------
+    /** 修改包内文件后直接写回，不再逐个确认 */
+    val archiveAutoWrite: Boolean = false,
+    /** 写回压缩包前生成 .bak 备份 */
+    val archiveBackup: Boolean = true,
+    /** 退出压缩包页面时提醒未保存改动 */
+    val archiveExitWarn: Boolean = true
 )
 
 /**
@@ -249,7 +257,10 @@ class PrefsStore private constructor(context: Context) {
         aiModel = sp.getString("ai_model", "gpt-4o-mini") ?: "gpt-4o-mini",
         aiTemperature = sp.getFloat("ai_temperature", 0.7f),
         aiMaxTokens = sp.getInt("ai_max_tokens", 2048),
-        aiMaxRetries = sp.getInt("ai_max_retries", 3).coerceIn(0, 5)
+        aiMaxRetries = sp.getInt("ai_max_retries", 3).coerceIn(0, 5),
+        archiveAutoWrite = sp.getBoolean("archive_auto_write", false),
+        archiveBackup = sp.getBoolean("archive_backup", true),
+        archiveExitWarn = sp.getBoolean("archive_exit_warn", true)
     )
 
     private fun decodeOpenWith(raw: String): Map<String, OpenMode> {
@@ -491,6 +502,9 @@ class PrefsStore private constructor(context: Context) {
             .putFloat("ai_temperature", p.aiTemperature)
             .putInt("ai_max_tokens", p.aiMaxTokens)
             .putInt("ai_max_retries", p.aiMaxRetries)
+            .putBoolean("archive_auto_write", p.archiveAutoWrite)
+            .putBoolean("archive_backup", p.archiveBackup)
+            .putBoolean("archive_exit_warn", p.archiveExitWarn)
             .apply()
     }
 }
