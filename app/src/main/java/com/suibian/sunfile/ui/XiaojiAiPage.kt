@@ -9,6 +9,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateIntAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
@@ -36,6 +37,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -80,6 +82,7 @@ import org.json.JSONObject
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
@@ -94,6 +97,7 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -264,6 +268,7 @@ fun XiaojiAiPage(
     var tab by remember { mutableIntStateOf(0) }
     var title by remember { mutableStateOf(initialSessions.firstOrNull()?.title ?: "新的对话") }
     var renaming by remember { mutableStateOf(false) }
+    var newChatConfirm by remember { mutableStateOf(false) }
     var menuOpen by remember { mutableStateOf(false) }
     var configOpen by remember { mutableStateOf(false) }
     var draft by remember { mutableStateOf(TextFieldValue("")) }
@@ -571,6 +576,7 @@ fun XiaojiAiPage(
         }
     }
 
+    Box(Modifier.fillMaxSize()) {
     Column(Modifier.fillMaxSize().pageBackground().navigationBarsPadding().imePadding()) {
         // ---- 顶部标题栏 ----
         Column(Modifier.fillMaxWidth().topBarBackground().statusBarsPadding()) {
@@ -590,7 +596,7 @@ fun XiaojiAiPage(
                         color = SunColors.OnTopBarMuted, fontSize = 9.5.sp, maxLines = 1
                     )
                 }
-                IconButton(onClick = { startNewSession() }, modifier = Modifier.size(42.dp)) {
+                IconButton(onClick = { newChatConfirm = true }, modifier = Modifier.size(42.dp)) {
                     Icon(Icons.Outlined.Add, "新建对话", tint = SunColors.OnTopBar, modifier = Modifier.size(20.dp))
                 }
                 Box {
@@ -631,30 +637,7 @@ fun XiaojiAiPage(
                 Spacer(Modifier.width(8.dp))
                 TabChip("轨迹", tab == 1) { tab = 1 }
                 Spacer(Modifier.width(8.dp))
-                var historyOpen by remember { mutableStateOf(false) }
-                Box {
-                    Text("历史", color = SunColors.TextSecondary, fontSize = 11.5.sp, modifier = Modifier.clip(RoundedCornerShape(9.dp)).clickable { historyOpen = true }.padding(horizontal = 10.dp, vertical = 5.dp))
-                    DropdownMenu(expanded = historyOpen, onDismissRequest = { historyOpen = false }) {
-                        sessions.forEach { session ->
-                            Row(
-                                Modifier.fillMaxWidth().clickable { selectSession(session); historyOpen = false }
-                                    .padding(horizontal = 12.dp, vertical = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    session.title.ifBlank { "新的对话" },
-                                    color = if (session.id == activeSessionId) SunColors.Accent else SunColors.TextPrimary,
-                                    fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f)
-                                )
-                                Text(
-                                    "×", color = SunColors.TextTertiary, fontSize = 14.sp,
-                                    modifier = Modifier.clickable { deleteSession(session.id) }.padding(horizontal = 6.dp)
-                                )
-                            }
-                        }
-                    }
-                }
+                TabChip("历史", tab == 2) { tab = 2 }
             }
         }
 
@@ -734,7 +717,7 @@ fun XiaojiAiPage(
                         }
                     }
                 }
-            } else {
+            } else if (tab == 1) {
                 LazyColumn(
                     Modifier.fillMaxSize(),
                     contentPadding = PaddingValues(12.dp),
@@ -754,55 +737,65 @@ fun XiaojiAiPage(
                         )
                     }
                 }
+            } else {
+                LazyColumn(
+                    Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    items(sessions, key = { it.id }) { session ->
+                        Row(
+                            Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
+                                .background(if (session.id == activeSessionId) SunColors.AccentSoft else SunColors.Surface2)
+                                .border(1.dp, SunColors.PaneDivider, RoundedCornerShape(10.dp))
+                                .clickable { selectSession(session) }
+                                .padding(horizontal = 10.dp, vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    session.title.ifBlank { "新的对话" },
+                                    color = if (session.id == activeSessionId) SunColors.Accent else SunColors.TextPrimary,
+                                    fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    "${session.messages.size} 条消息 · ${session.traces.size} 步",
+                                    color = SunColors.TextTertiary, fontSize = 9.sp
+                                )
+                            }
+                            Text(
+                                "×", color = SunColors.TextTertiary, fontSize = 16.sp,
+                                modifier = Modifier.clickable { deleteSession(session.id) }.padding(horizontal = 8.dp)
+                            )
+                        }
+                    }
+                }
             }
         }
 
-        // ---- 底部状态栏 / 工作区信息 ----
+        // ---- 底部状态栏 ----
         val totalTokens = tokenPrompt + tokenOutput
         val contextLimit = currentProfile().contextTokens.coerceAtLeast(1)
         val cachePercent = (tokenCache * 100 / contextLimit).coerceIn(0, 100)
-        Column(Modifier.fillMaxWidth().background(SunColors.Surface1)) {
-            if (statusPanel != null) {
-                Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp)) {
-                    Text("工作区", color = SunColors.TextPrimary, fontSize = 11.sp, fontWeight = FontWeight.Medium)
-                    Spacer(Modifier.height(4.dp))
-                    StatRow("轮次", "${messages.count { it.fromUser }}", Icons.Outlined.Forum, SunColors.Accent)
-                    StatRow("步骤", "${traces.size}", Icons.Outlined.Layers, SunColors.Folder)
-                    StatRow("缓存上下文", "$tokenCache token · $cachePercent%", Icons.Outlined.Cached, SunColors.Success)
-                    StatRow("总 token", "$totalTokens", Icons.Outlined.Memory, SunColors.CodeKeyword)
-                    StatRow("输入", "$tokenPrompt token", color = SunColors.CodeString)
-                    StatRow("输出", "$tokenOutput token", color = SunColors.CodeNumber)
-                    StatRow("会话", "${sessions.size} 个 · 当前 ${title.ifBlank { "新的对话" }}", color = SunColors.TextSecondary)
-                }
-            }
-            Row(
-                Modifier.fillMaxWidth()
-                    .clickable { statusPanel = if (statusPanel == null) "workspace" else null }
-                    .pointerInput(statusPanel) {
-                        if (statusPanel == null) return@pointerInput
-                        var dragY = 0f
-                        detectVerticalDragGestures(
-                            onDragStart = { dragY = 0f },
-                            onDragEnd = { if (dragY > 36f) statusPanel = null },
-                            onDragCancel = { dragY = 0f }
-                        ) { change, dragAmount ->
-                            change.consume()
-                            dragY += dragAmount
-                        }
-                    }
-                    .padding(horizontal = 12.dp, vertical = 5.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                StatusMetric(Icons.Outlined.Forum, "${messages.count { it.fromUser }}", SunColors.Accent)
-                Spacer(Modifier.width(10.dp))
-                StatusMetric(Icons.Outlined.Layers, "${traces.size}", SunColors.Folder)
-                Spacer(Modifier.width(10.dp))
-                StatusMetric(Icons.Outlined.Cached, "$cachePercent%", SunColors.Success)
-                Spacer(Modifier.width(10.dp))
-                StatusMetric(Icons.Outlined.Memory, "$totalTokens", SunColors.CodeKeyword)
-                Spacer(Modifier.weight(1f))
-                Text(if (statusPanel == null) "查看 ▴" else "下拉关闭 ▾", color = SunColors.Accent, fontSize = 9.sp)
-            }
+        val roundsAnim by animateIntAsState(messages.count { it.fromUser }, label = "rounds")
+        val stepsAnim by animateIntAsState(traces.size, label = "steps")
+        val cacheAnim by animateIntAsState(cachePercent, label = "cache")
+        val totalAnim by animateIntAsState(totalTokens, label = "total")
+        Row(
+            Modifier.fillMaxWidth().background(SunColors.Surface1)
+                .clickable { statusPanel = if (statusPanel == null) "workspace" else null }
+                .padding(horizontal = 12.dp, vertical = 5.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            StatusMetric(Icons.Outlined.Forum, "$roundsAnim", SunColors.Accent)
+            Spacer(Modifier.width(10.dp))
+            StatusMetric(Icons.Outlined.Layers, "$stepsAnim", SunColors.Folder)
+            Spacer(Modifier.width(10.dp))
+            StatusMetric(Icons.Outlined.Cached, "$cacheAnim%", SunColors.Success)
+            Spacer(Modifier.width(10.dp))
+            StatusMetric(Icons.Outlined.Memory, "$totalAnim", SunColors.CodeKeyword)
+            Spacer(Modifier.weight(1f))
+            Text(if (statusPanel == null) "查看 ▴" else "收起 ▾", color = SunColors.Accent, fontSize = 9.sp)
         }
 
         // ---- 底部输入区 ----
@@ -965,6 +958,81 @@ fun XiaojiAiPage(
         }
     }
 
+    // ---- 工作区浮层：主题色底，可下滑关闭、点空白处关闭 ----
+    if (statusPanel != null) {
+        val totalTokens = tokenPrompt + tokenOutput
+        val contextLimit = currentProfile().contextTokens.coerceAtLeast(1)
+        val cachePercent = (tokenCache * 100 / contextLimit).coerceIn(0, 100)
+        var dragY by remember { mutableStateOf(0f) }
+        Box(Modifier.fillMaxSize().background(Color(0x66000000))) {
+            // 上半部分是可点击的遮罩：点空白处关闭工作区面板。
+            Box(Modifier.fillMaxSize().clickable { statusPanel = null })
+            Column(
+                Modifier.align(Alignment.BottomCenter).fillMaxWidth()
+                    .clip(RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp))
+                    .background(SunColors.AccentSoft)
+                    .border(1.dp, SunColors.AccentLine, RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp))
+                    .pointerInput(Unit) {
+                        detectVerticalDragGestures(
+                            onDragStart = { dragY = 0f },
+                            onDragEnd = { if (dragY > 40f) statusPanel = null; dragY = 0f },
+                            onDragCancel = { dragY = 0f }
+                        ) { change, dragAmount ->
+                            change.consume()
+                            dragY += dragAmount
+                        }
+                    }
+                    .padding(horizontal = 16.dp, vertical = 10.dp)
+            ) {
+                Box(Modifier.align(Alignment.CenterHorizontally).width(36.dp).height(4.dp)
+                    .clip(RoundedCornerShape(2.dp)).background(SunColors.AccentLine))
+                Spacer(Modifier.height(8.dp))
+                Text("工作区", color = SunColors.Accent, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                Spacer(Modifier.height(6.dp))
+                StatRow("轮次", "${messages.count { it.fromUser }}", Icons.Outlined.Forum, SunColors.Accent)
+                StatRow("步骤", "${traces.size}", Icons.Outlined.Layers, SunColors.Folder)
+                StatRow("缓存上下文", "$tokenCache token · $cachePercent%", Icons.Outlined.Cached, SunColors.Success)
+                StatRow("总 token", "$totalTokens", Icons.Outlined.Memory, SunColors.CodeKeyword)
+                StatRow("输入", "$tokenPrompt token", color = SunColors.CodeString)
+                StatRow("输出", "$tokenOutput token", color = SunColors.CodeNumber)
+                StatRow("会话", "${sessions.size} 个 · 当前 ${title.ifBlank { "新的对话" }}", color = SunColors.TextSecondary)
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    "下滑关闭 · 点击空白处关闭",
+                    color = SunColors.TextTertiary, fontSize = 9.sp,
+                    modifier = Modifier.align(Alignment.CenterHorizontally)
+                )
+            }
+        }
+    }
+    }
+
+    if (newChatConfirm) {
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { newChatConfirm = false },
+            containerColor = SunColors.Surface4,
+            title = { Text("新建对话", color = SunColors.TextPrimary, fontSize = 16.sp) },
+            text = {
+                Text(
+                    if (messages.isEmpty()) "创建一个新的对话？"
+                    else "当前对话有 ${messages.size} 条消息，新建后仍保存在历史记录里。",
+                    color = SunColors.TextSecondary, fontSize = 12.sp
+                )
+            },
+            confirmButton = {
+                androidx.compose.material3.TextButton(onClick = {
+                    newChatConfirm = false
+                    startNewSession()
+                }) { Text("新建", color = SunColors.Accent, fontSize = 13.sp) }
+            },
+            dismissButton = {
+                androidx.compose.material3.TextButton(onClick = { newChatConfirm = false }) {
+                    Text("取消", color = SunColors.TextSecondary, fontSize = 13.sp)
+                }
+            }
+        )
+    }
+
     if (renaming) {
         InputDialog(
             title = "重命名会话",
@@ -1010,13 +1078,14 @@ private fun XiaojiSettingsDialog(
 ) {
     val context = LocalContext.current
     var editorTarget by remember { mutableStateOf<AiProfile?>(null) }
-    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Column(
-            Modifier.fillMaxSize().background(SunColors.Surface1)
-                .statusBarsPadding().navigationBarsPadding()
-        ) {
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Column(Modifier.fillMaxSize().background(SunColors.Surface1).navigationBarsPadding()) {
             Row(
-                Modifier.fillMaxWidth().background(SunColors.Surface2).padding(horizontal = 6.dp, vertical = 4.dp),
+                Modifier.fillMaxWidth().topBarBackground().statusBarsPadding()
+                    .padding(horizontal = 6.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 IconButton(onClick = onDismiss, modifier = Modifier.size(42.dp)) {
@@ -1310,7 +1379,7 @@ private fun StatRow(
 ) {
     Row(Modifier.fillMaxWidth().padding(vertical = 1.5.dp), verticalAlignment = Alignment.CenterVertically) {
         if (icon != null) {
-            Icon(icon, null, tint = color, modifier = Modifier.size(11.dp))
+            PulsingIcon(icon, color, 11.dp)
             Spacer(Modifier.width(5.dp))
         }
         Text(label, color = SunColors.TextTertiary, fontSize = 10.sp)
@@ -1322,9 +1391,35 @@ private fun StatRow(
 @Composable
 private fun StatusMetric(icon: ImageVector, text: String, color: Color) {
     Row(verticalAlignment = Alignment.CenterVertically) {
-        Icon(icon, null, tint = color, modifier = Modifier.size(10.dp))
+        PulsingIcon(icon, color, 10.dp)
         Spacer(Modifier.width(3.dp))
         Text(text, color = color, fontSize = 9.sp, fontFamily = FontFamily.Monospace)
+    }
+}
+
+/** 图标光影：内圈图标呼吸，外圈同色光晕缓慢扩散。 */
+@Composable
+private fun PulsingIcon(icon: ImageVector, color: Color, iconSize: Dp) {
+    val transition = rememberInfiniteTransition(label = "icon-glow")
+    val pulse by transition.animateFloat(
+        initialValue = 0.35f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1100, easing = LinearEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "glow"
+    )
+    Box(Modifier.size(iconSize * 1.5f), contentAlignment = Alignment.Center) {
+        Box(
+            Modifier.size(iconSize)
+                .graphicsLayer { alpha = pulse * 0.40f; scaleX = 1.7f; scaleY = 1.7f }
+                .background(color, CircleShape)
+        )
+        Icon(
+            icon, null, tint = color.copy(alpha = 0.5f + 0.5f * pulse),
+            modifier = Modifier.size(iconSize)
+        )
     }
 }
 
