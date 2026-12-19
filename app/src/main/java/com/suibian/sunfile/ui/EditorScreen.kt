@@ -302,6 +302,7 @@ fun EditorOverlay(
     var gotoOpen by remember { mutableStateOf(false) }
     var saveAsOpen by remember { mutableStateOf(false) }
     var xiaojiBubble by remember { mutableStateOf<String?>(null) }
+    var xiaojiFull by remember { mutableStateOf<String?>(null) }
     var xiaojiQuestion by remember { mutableStateOf("") }
     var xiaojiReply by remember { mutableStateOf("") }
     var xiaojiAsking by remember { mutableStateOf(false) }
@@ -1328,11 +1329,11 @@ val displayTotal = totalLines
                             } else if (editedDirty || (!pagedMode && value.text != state.baseline)) {
                                 // 超长文本需要整页助手；先保存，保存成功才离开编辑器。
                                 saveGuarded { ok ->
-                                    if (ok) XiaojiEntry.open(snippet)
+                                    if (ok) xiaojiFull = snippet
                                     else Toast.makeText(context, "保存失败，仍停留在编辑器", Toast.LENGTH_SHORT).show()
                                 }
                             } else {
-                                XiaojiEntry.open(snippet)
+                                xiaojiFull = snippet
                             }
                         }
                     }
@@ -1668,11 +1669,24 @@ val displayTotal = totalLines
                             append(snippet)
                             if (xiaojiQuestion.isNotBlank()) append("\n\n").append(xiaojiQuestion.trim())
                         }
-                        XiaojiEntry.open(combined)
+                        xiaojiFull = combined
                     }) { Text("打开小记助手", color = SunColors.Accent, fontSize = 12.sp) }
                 }
             }
             }
+        }
+    }
+
+    xiaojiFull?.let { text ->
+        Dialog(
+            onDismissRequest = { xiaojiFull = null },
+            properties = DialogProperties(usePlatformDefaultWidth = false)
+        ) {
+            XiaojiAiPage(
+                onBack = { xiaojiFull = null },
+                initialText = text,
+                requestKey = text.hashCode()
+            )
         }
     }
 
