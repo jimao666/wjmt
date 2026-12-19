@@ -306,6 +306,7 @@ fun XiaojiAiPage(
     var statusPanel by remember { mutableStateOf<String?>(null) }
     val modelCatalog = remember { mutableStateMapOf<Long, List<String>>() }
     var catalogLoading by remember { mutableStateOf(false) }
+    var catalogError by remember { mutableStateOf("") }
     fun saveProfiles() {
         profileStore.edit()
             .putString("profiles", serializeProfiles(profiles))
@@ -412,14 +413,21 @@ fun XiaojiAiPage(
     fun refreshCatalog() {
         if (catalogLoading) return
         catalogLoading = true
+        catalogError = ""
         scope.launch {
+            val errors = mutableListOf<String>()
             profiles.forEach { profile ->
                 if (profile.baseUrl.isNotBlank()) {
-                    val list = withContext(Dispatchers.IO) { fetchModels(profile.baseUrl, profile.apiKey) }
-                    if (list.isNotEmpty()) modelCatalog[profile.id] = list
+                    val result = withContext(Dispatchers.IO) { fetchModels(profile.baseUrl, profile.apiKey) }
+                    if (result.models.isNotEmpty()) modelCatalog[profile.id] = result.models
+                    else errors.add("${profile.provider}：${result.error}")
                 }
             }
+            catalogError = errors.joinToString("\n")
             catalogLoading = false
+            if (errors.isNotEmpty()) {
+                Toast.makeText(context, "运行失败：${errors.first()}", Toast.LENGTH_SHORT).show()
+            }
         }
     }
     LaunchedEffect(configOpen) {
@@ -777,6 +785,37 @@ fun XiaojiAiPage(
         val totalTokens = tokenPrompt + tokenOutput
         val contextLimit = currentProfile().contextTokens.coerceAtLeast(1)
         val cachePercent = (tokenCache * 100 / contextLimit).coerceIn(0, 100)
+        if (statusPanel != null) {
+            var dragY by remember { mutableStateOf(0f) }
+            Column(
+                Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp)
+                    .clip(RoundedCornerShape(12.dp)).background(SunColors.AccentSoft)
+                    .border(1.dp, SunColors.AccentLine, RoundedCornerShape(12.dp))
+                    .pointerInput(Unit) {
+                        detectVerticalDragGestures(
+                            onDragStart = { dragY = 0f },
+                            onDragEnd = { if (dragY > 40f) statusPanel = null; dragY = 0f },
+                            onDragCancel = { dragY = 0f }
+                        ) { change, dragAmount ->
+                            change.consume()
+                            dragY += dragAmount
+                        }
+                    }
+                    .padding(horizontal = 12.dp, vertical = 8.dp)
+            ) {
+                Text("工作区", color = SunColors.Accent, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                Spacer(Modifier.height(5.dp))
+                StatRow("轮次", "${messages.count { it.fromUser }}", Icons.Outlined.Forum, SunColors.Accent)
+                StatRow("步骤", "${traces.size}", Icons.Outlined.Layers, SunColors.Folder)
+                StatRow("缓存上下文", "$tokenCache token · $cachePercent%", Icons.Outlined.Cached, SunColors.Success)
+                StatRow("总 token", "$totalTokens", Icons.Outlined.Memory, SunColors.CodeKeyword)
+                StatRow("输入", "$tokenPrompt token", color = SunColors.CodeString)
+                StatRow("输出", "$tokenOutput token", color = SunColors.CodeNumber)
+                StatRow("会话", "${sessions.size} 个 · 当前 ${title.ifBlank { "新的对话" }}", color = SunColors.TextSecondary)
+                Spacer(Modifier.height(3.dp))
+                Text("下滑关闭 · 再点查看收起", color = SunColors.TextTertiary, fontSize = 9.sp)
+            }
+        }
         val roundsAnim by animateIntAsState(messages.count { it.fromUser }, label = "rounds")
         val stepsAnim by animateIntAsState(traces.size, label = "steps")
         val cacheAnim by animateIntAsState(cachePercent, label = "cache")
@@ -957,61 +996,14 @@ fun XiaojiAiPage(
             }
         }
     }
-
-    // ---- 工作区浮层：主题色底，可下滑关闭、点空白处关闭 ----
-    if (statusPanel != null) {
-        val totalTokens = tokenPrompt + tokenOutput
-        val contextLimit = currentProfile().contextTokens.coerceAtLeast(1)
-        val cachePercent = (tokenCache * 100 / contextLimit).coerceIn(0, 100)
-        var dragY by remember { mutableStateOf(0f) }
-        Box(Modifier.fillMaxSize().background(Color(0x66000000))) {
-            // 上半部分是可点击的遮罩：点空白处关闭工作区面板。
-            Box(Modifier.fillMaxSize().clickable { statusPanel = null })
-            Column(
-                Modifier.align(Alignment.BottomCenter).fillMaxWidth()
-                    .clip(RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp))
-                    .background(SunColors.AccentSoft)
-                    .border(1.dp, SunColors.AccentLine, RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp))
-                    .pointerInput(Unit) {
-                        detectVerticalDragGestures(
-                            onDragStart = { dragY = 0f },
-                            onDragEnd = { if (dragY > 40f) statusPanel = null; dragY = 0f },
-                            onDragCancel = { dragY = 0f }
-                        ) { change, dragAmount ->
-                            change.consume()
-                            dragY += dragAmount
-                        }
-                    }
-                    .padding(horizontal = 16.dp, vertical = 10.dp)
-            ) {
-                Box(Modifier.align(Alignment.CenterHorizontally).width(36.dp).height(4.dp)
-                    .clip(RoundedCornerShape(2.dp)).background(SunColors.AccentLine))
-                Spacer(Modifier.height(8.dp))
-                Text("工作区", color = SunColors.Accent, fontSize = 13.sp, fontWeight = FontWeight.Medium)
-                Spacer(Modifier.height(6.dp))
-                StatRow("轮次", "${messages.count { it.fromUser }}", Icons.Outlined.Forum, SunColors.Accent)
-                StatRow("步骤", "${traces.size}", Icons.Outlined.Layers, SunColors.Folder)
-                StatRow("缓存上下文", "$tokenCache token · $cachePercent%", Icons.Outlined.Cached, SunColors.Success)
-                StatRow("总 token", "$totalTokens", Icons.Outlined.Memory, SunColors.CodeKeyword)
-                StatRow("输入", "$tokenPrompt token", color = SunColors.CodeString)
-                StatRow("输出", "$tokenOutput token", color = SunColors.CodeNumber)
-                StatRow("会话", "${sessions.size} 个 · 当前 ${title.ifBlank { "新的对话" }}", color = SunColors.TextSecondary)
-                Spacer(Modifier.height(6.dp))
-                Text(
-                    "下滑关闭 · 点击空白处关闭",
-                    color = SunColors.TextTertiary, fontSize = 9.sp,
-                    modifier = Modifier.align(Alignment.CenterHorizontally)
-                )
-            }
-        }
-    }
     }
 
     if (newChatConfirm) {
         androidx.compose.material3.AlertDialog(
             onDismissRequest = { newChatConfirm = false },
-            containerColor = SunColors.Surface4,
-            title = { Text("新建对话", color = SunColors.TextPrimary, fontSize = 16.sp) },
+            containerColor = SunColors.AccentSoft,
+            shape = RoundedCornerShape(24.dp),
+            title = { Text("新建对话", color = SunColors.Accent, fontSize = 16.sp) },
             text = {
                 Text(
                     if (messages.isEmpty()) "创建一个新的对话？"
@@ -1058,6 +1050,7 @@ fun XiaojiAiPage(
             onChanged = { saveProfiles() },
             modelCatalog = modelCatalog,
             catalogLoading = catalogLoading,
+            catalogError = catalogError,
             onRefreshCatalog = { refreshCatalog() },
             onDismiss = { configOpen = false }
         )
@@ -1073,6 +1066,7 @@ private fun XiaojiSettingsDialog(
     onChanged: () -> Unit,
     modelCatalog: Map<Long, List<String>>,
     catalogLoading: Boolean,
+    catalogError: String,
     onRefreshCatalog: () -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -1084,18 +1078,23 @@ private fun XiaojiSettingsDialog(
     ) {
         Column(Modifier.fillMaxSize().background(SunColors.Surface1).navigationBarsPadding()) {
             Row(
-                Modifier.fillMaxWidth().topBarBackground().statusBarsPadding()
+                Modifier.fillMaxWidth().background(SunColors.AccentSoft).statusBarsPadding()
                     .padding(horizontal = 6.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 IconButton(onClick = onDismiss, modifier = Modifier.size(42.dp)) {
-                    Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回", tint = SunColors.TextPrimary, modifier = Modifier.size(20.dp))
+                    Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回", tint = SunColors.Accent, modifier = Modifier.size(20.dp))
                 }
                 Column(Modifier.weight(1f)) {
-                    Text("小记设置", color = SunColors.TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                    Text("小记设置", color = SunColors.Accent, fontSize = 15.sp, fontWeight = FontWeight.Medium)
                     Text(
-                        if (catalogLoading) "正在获取全部模型…" else "模型供应商与参数",
-                        color = SunColors.TextTertiary, fontSize = 9.5.sp
+                        when {
+                            catalogLoading -> "正在获取全部模型…"
+                            catalogError.isNotBlank() -> "运行失败：${catalogError.lineSequence().firstOrNull() ?: ""}"
+                            else -> "模型供应商与参数"
+                        },
+                        color = if (catalogError.isNotBlank()) SunColors.Danger else SunColors.TextSecondary,
+                        fontSize = 9.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis
                     )
                 }
                 Text(
@@ -1242,6 +1241,7 @@ private fun ProfileEditor(
     var contextTokens by remember(initial.id) { mutableStateOf(initial.contextTokens.toString()) }
     var reasoning by remember(initial.id) { mutableStateOf(initial.reasoning) }
     var fetchedModels by remember(initial.id) { mutableStateOf<List<String>>(emptyList()) }
+    var fetchError by remember(initial.id) { mutableStateOf("") }
     var fetching by remember(initial.id) { mutableStateOf(false) }
     Column(
         Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(SunColors.Surface2).padding(10.dp),
@@ -1265,14 +1265,22 @@ private fun ProfileEditor(
             onClick = {
                 if (fetching) return@TextButton
                 fetching = true
+                fetchError = ""
                 scope.launch {
-                    fetchedModels = withContext(Dispatchers.IO) { fetchModels(baseUrl, apiKey) }
+                    val result = withContext(Dispatchers.IO) { fetchModels(baseUrl, apiKey) }
+                    fetchedModels = result.models
+                    fetchError = result.error
                     fetching = false
-                    if (fetchedModels.isEmpty()) Toast.makeText(context, "没有获取到模型，请检查接口地址和 Key（本地服务可留空）", Toast.LENGTH_SHORT).show()
+                    if (result.models.isEmpty()) {
+                        Toast.makeText(context, "运行失败：${result.error}", Toast.LENGTH_SHORT).show()
+                    }
                 }
             },
             enabled = !fetching
         ) { Text(if (fetching) "获取中…" else "从接口获取模型列表", fontSize = 10.sp, color = SunColors.Accent) }
+        if (fetchError.isNotBlank()) {
+            Text("运行失败：$fetchError", color = SunColors.Danger, fontSize = 9.5.sp, lineHeight = 14.sp)
+        }
         if (fetchedModels.isNotEmpty()) {
             Text("全部可用模型（${fetchedModels.size}）", color = SunColors.TextTertiary, fontSize = 10.sp)
             Column(
@@ -1861,7 +1869,10 @@ internal suspend fun requestChat(
     }
 }
 
-private suspend fun fetchModels(baseUrl: String, apiKey: String): List<String> = withContext(Dispatchers.IO) {
+/** 获取模型列表的结果：失败时带上原因，供界面显示“运行失败”。 */
+internal data class ModelFetchResult(val models: List<String> = emptyList(), val error: String = "")
+
+private suspend fun fetchModels(baseUrl: String, apiKey: String): ModelFetchResult = withContext(Dispatchers.IO) {
     var conn: HttpURLConnection? = null
     try {
         conn = (URL("${baseUrl.trimEnd('/')}/models").openConnection() as HttpURLConnection).apply {
@@ -1870,14 +1881,21 @@ private suspend fun fetchModels(baseUrl: String, apiKey: String): List<String> =
             readTimeout = 15_000
             setRequestProperty("Authorization", "Bearer ${apiKey.trim()}")
         }
-        if (conn.responseCode !in 200..299) return@withContext emptyList()
+        val code = conn.responseCode
+        if (code !in 200..299) {
+            val err = conn.errorStream?.bufferedReader()?.use { it.readText() }.orEmpty().take(160)
+            return@withContext ModelFetchResult(error = "HTTP $code ${err.ifBlank { conn.responseMessage.orEmpty() }}".trim())
+        }
         val text = conn.inputStream.bufferedReader().use { it.readText() }
-        val arr = JSONObject(text).optJSONArray("data") ?: return@withContext emptyList()
-        (0 until arr.length()).mapNotNull { arr.optJSONObject(it)?.optString("id") }.filter { it.isNotBlank() }
+        val arr = JSONObject(text).optJSONArray("data")
+            ?: return@withContext ModelFetchResult(error = "返回格式不正确（缺少 data 列表）")
+        val models = (0 until arr.length()).mapNotNull { arr.optJSONObject(it)?.optString("id") }.filter { it.isNotBlank() }
+        if (models.isEmpty()) ModelFetchResult(error = "接口返回了空模型列表")
+        else ModelFetchResult(models = models)
     } catch (e: CancellationException) {
         throw e
-    } catch (_: Exception) {
-        emptyList()
+    } catch (e: Exception) {
+        ModelFetchResult(error = e.message ?: "网络异常")
     } finally {
         runCatching { conn?.disconnect() }
     }
