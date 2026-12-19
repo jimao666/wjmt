@@ -59,10 +59,15 @@ data class OpState(
     val title: String,
     val currentFile: String = "",
     val done: Long = 0,
-    val total: Long = 0
+    val total: Long = 0,
+    val canCancel: Boolean = false,
+    val detail: String = ""
 ) {
     val progress: Float get() = if (total <= 0) 0f else (done.toFloat() / total).coerceIn(0f, 1f)
 }
+
+/** 被取消的解压：目标目录 + 本次新产生的顶层条目，供「保留 / 清理」选择 */
+data class CancelledExtract(val destDir: String, val created: List<String>)
 
 data class SearchResult(val entry: FileEntry, val relative: String)
 
@@ -113,6 +118,9 @@ class FileManagerViewModel(app: Application) : AndroidViewModel(app) {
     val updateTick: StateFlow<Int> = _updateTick
 
     private var searchJob: Job? = null
+    private var busyJob: Job? = null
+    private val _cancelledExtract = MutableStateFlow<CancelledExtract?>(null)
+    val cancelledExtract: StateFlow<CancelledExtract?> = _cancelledExtract
     private var lastProgressTs = 0L
     private var initialized = false
 
@@ -188,7 +196,7 @@ class FileManagerViewModel(app: Application) : AndroidViewModel(app) {
         path: String,
         record: Boolean,
         pushHistory: Boolean,
-        selectAfter: String? = null,
+        selectAfter: Set<String>? = null,
         direction: Int = 0
     ) {
         val dir = File(path)
@@ -227,7 +235,7 @@ class FileManagerViewModel(app: Application) : AndroidViewModel(app) {
                             (it.back + it.path).takeLast(50)
                         } else it.back,
                         forward = if (pushHistory) emptyList() else it.forward,
-                        selected = if (selectAfter != null) setOf(selectAfter) else emptySet()
+                        selected = selectAfter ?: emptySet()
                     )
                 }
             }.onFailure { e ->
@@ -764,19 +772,51 @@ class FileManagerViewModel(app: Application) : AndroidViewModel(app) {
         onDone: () -> Unit = {}
     ) {
         if (_busy.value != null) return
-        viewModelScope.launch {
-            _busy.value = OpState("正在解压…", "", 0, 0)
+        busyJob = viewModelScope.launch {
+            val before = withContext(Dispatchers.IO) {
+                runCatching { destDir.list()?.toSet() ?: emptySet() }.getOrDefault(emptySet())
+            }
+            _busy.value = OpState("正在解压…", "", 0, 0, canCancel = true)
             val result = withContext(Dispatchers.IO) {
                 runCatching {
                     FileRepo.extractArchive(archive, destDir, { name, done, total ->
-                        _busy.value = OpState("正在解压…", name, done.toLong(), total.toLong())
+                        if (!isActive) throw kotlinx.coroutines.CancellationException("已取消")
+                        _busy.value = OpState("正在解压…", name, done.toLong(), total.toLong(), canCancel = true)
                     }, password)
                 }
             }
             _busy.value = null
+            busyJob = null
+            if (result.exceptionOrNull() is kotlinx.coroutines.CancellationException) {
+                val after = withContext(Dispatchers.IO) {
+                    runCatching { destDir.list()?.toSet() ?: emptySet() }.getOrDefault(emptySet())
+                }
+                _cancelledExtract.value = CancelledExtract(destDir.absolutePath, (after - before).toList())
+                refreshAll()
+                onDone()
+                return@launch
+            }
             refreshAll()
             onDone()
             _messages.tryEmit(result.fold({ "已解压 ${it} 个文件" }, { it.message ?: "解压失败" }))
+        }
+    }
+
+    /** 取消当前的解压/打包任务 */
+    fun cancelBusy() {
+        busyJob?.cancel()
+        busyJob = null
+        _busy.value = null
+    }
+
+    fun dismissCancelledExtract() { _cancelledExtract.value = null }
+
+    fun cleanupCancelledExtract() {
+        val info = _cancelledExtract.value ?: return
+        _cancelledExtract.value = null
+        viewModelScope.launch(Dispatchers.IO) {
+            info.created.forEach { File(info.destDir, it).deleteRecursively() }
+            refreshAll()
         }
     }
 
@@ -873,30 +913,51 @@ class FileManagerViewModel(app: Application) : AndroidViewModel(app) {
         val destDir = activePaneState.currentDir
         val base = name.trim().ifEmpty { "archive" }
         val fileName = if (base.endsWith(".${format.ext}", true)) base else "$base.${format.ext}"
-        viewModelScope.launch {
-            _busy.value = OpState("正在打包…", "", 0, 0)
+        busyJob = viewModelScope.launch {
+            _busy.value = OpState("正在打包…", "", 0, 0, canCancel = true)
             var before = 0L
             var after = 0L
+            var created: File? = null
             val result = withContext(Dispatchers.IO) {
                 runCatching {
                     val dest = FileRepo.uniqueTarget(destDir, fileName)
+                    created = dest
                     before = paths.sumOf { com.suibian.sunfile.data.ArchiveEdit.treeSize(File(it)) }
-                    val count = com.suibian.sunfile.data.Archives.create(
-                        paths.map { File(it) },
-                        dest,
-                        format,
-                        level,
-                        password
-                    ) { n, done, total ->
-                        _busy.value = OpState("正在打包…", n, done.toLong(), total.toLong())
+                    val count = if (format == com.suibian.sunfile.data.Archives.Format.ZIP) {
+                        com.suibian.sunfile.data.ZipArchive.create(
+                            paths.map { File(it) }, dest, level, password,
+                            onProgress = { p ->
+                                _busy.value = OpState("正在打包…", p.currentFile, p.done.toLong(), p.total.toLong(),
+                                    canCancel = true, detail = "${com.suibian.sunfile.util.Fmt.size(p.doneBytes)} / ${com.suibian.sunfile.util.Fmt.size(p.totalBytes)}")
+                            },
+                            isCancelled = { !isActive }
+                        )
+                    } else {
+                        com.suibian.sunfile.data.Archives.create(
+                            paths.map { File(it) }, dest, format, level, password
+                        ) { n, done, total ->
+                            _busy.value = OpState("正在打包…", n, done.toLong(), total.toLong(), canCancel = true)
+                        }
                     }
                     after = dest.length()
                     count
                 }
             }
             _busy.value = null
-            mutate(_active.value) { it.copy(selected = emptySet()) }
-            refreshAll()
+            busyJob = null
+            if (result.exceptionOrNull() is kotlinx.coroutines.CancellationException) {
+                created?.delete()
+                _messages.tryEmit("已取消打包")
+                return@launch
+            }
+            val made = created
+            if (result.isSuccess && made != null) {
+                // 打包完成后定位并高亮新压缩包
+                load(_active.value, destDir.absolutePath, record = false, pushHistory = false,
+                    selectAfter = setOf(made.absolutePath))
+            } else {
+                refreshAll()
+            }
             onDone()
             _messages.tryEmit(
                 result.fold(
@@ -921,8 +982,9 @@ class FileManagerViewModel(app: Application) : AndroidViewModel(app) {
         if (names.isEmpty() || _busy.value != null) return
         viewModelScope.launch {
             _busy.value = OpState("正在更新压缩包…", "", 0, 1)
+            val backup = prefsStore.prefs.value.archiveBackup
             val ok = withContext(Dispatchers.IO) {
-                runCatching { com.suibian.sunfile.data.ArchiveEdit.zipDelete(zip, names.toSet()) }.getOrDefault(false)
+                runCatching { com.suibian.sunfile.data.ArchiveEdit.zipDelete(zip, names.toSet(), backup) }.getOrDefault(false)
             }
             _busy.value = null
             onDone()
@@ -935,8 +997,9 @@ class FileManagerViewModel(app: Application) : AndroidViewModel(app) {
         if (_busy.value != null) return
         viewModelScope.launch {
             _busy.value = OpState("正在更新压缩包…", "", 0, 1)
+            val backup = prefsStore.prefs.value.archiveBackup
             val ok = withContext(Dispatchers.IO) {
-                runCatching { com.suibian.sunfile.data.ArchiveEdit.zipRename(zip, oldName, newName) }.getOrDefault(false)
+                runCatching { com.suibian.sunfile.data.ArchiveEdit.zipRename(zip, oldName, newName, backup) }.getOrDefault(false)
             }
             _busy.value = null
             onDone(ok)
@@ -948,8 +1011,9 @@ class FileManagerViewModel(app: Application) : AndroidViewModel(app) {
     fun zipPutEntry(zip: File, entry: String, bytes: ByteArray, onDone: (Boolean) -> Unit = {}) {
         viewModelScope.launch {
             _busy.value = OpState("正在写回压缩包…", entry, 0, 1)
+            val backup = prefsStore.prefs.value.archiveBackup
             val ok = withContext(Dispatchers.IO) {
-                runCatching { com.suibian.sunfile.data.ArchiveEdit.zipPut(zip, entry, bytes) }.getOrDefault(false)
+                runCatching { com.suibian.sunfile.data.ArchiveEdit.zipPut(zip, entry, bytes, backup) }.getOrDefault(false)
             }
             _busy.value = null
             onDone(ok)
@@ -961,8 +1025,9 @@ class FileManagerViewModel(app: Application) : AndroidViewModel(app) {
         if (paths.isEmpty() || _busy.value != null) return
         viewModelScope.launch {
             _busy.value = OpState("正在添加到压缩包…", "", 0, paths.size.toLong())
+            val backup = prefsStore.prefs.value.archiveBackup
             val count = withContext(Dispatchers.IO) {
-                runCatching { com.suibian.sunfile.data.ArchiveEdit.zipAdd(zip, paths.map { File(it) }) }.getOrDefault(0)
+                runCatching { com.suibian.sunfile.data.ArchiveEdit.zipAdd(zip, paths.map { File(it) }, backup = backup) }.getOrDefault(0)
             }
             _busy.value = null
             onDone(count)
@@ -1117,10 +1182,17 @@ class FileManagerViewModel(app: Application) : AndroidViewModel(app) {
         _search.value = _search.value.copy(running = false, finished = true)
     }
 
+    /** 跳到目录并批量选中（解压完成后高亮输出文件） */
+    fun revealFiles(index: Int, dir: File, names: List<String>) {
+        setActive(index)
+        load(index, dir.absolutePath, record = true, pushHistory = true,
+            selectAfter = names.map { File(dir, it).absolutePath }.toSet())
+    }
+
     /** 从搜索结果跳回文件列表并选中 */
     fun revealPath(target: FileEntry) {
         val parent = target.file.parent ?: return
-        load(_active.value, parent, record = true, pushHistory = true, selectAfter = target.path)
+        load(_active.value, parent, record = true, pushHistory = true, selectAfter = setOf(target.path))
     }
 
     suspend fun propertiesOf(file: File): Map<String, String> = withContext(Dispatchers.IO) {
