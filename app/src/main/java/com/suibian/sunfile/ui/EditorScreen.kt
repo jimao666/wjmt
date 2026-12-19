@@ -299,6 +299,7 @@ fun EditorOverlay(
     var menuOpen by remember { mutableStateOf(false) }
     var gotoOpen by remember { mutableStateOf(false) }
     var saveAsOpen by remember { mutableStateOf(false) }
+    var xiaojiBubble by remember { mutableStateOf<String?>(null) }
     var showHistory by remember { mutableStateOf(false) }
     var commandOpen by remember { mutableStateOf(false) }
     var pluginInfo by remember { mutableStateOf(false) }
@@ -890,7 +891,7 @@ fun EditorOverlay(
     val syntaxRevision = EditorSyntaxPlugins.revision
     val syntaxFileName = (state.file ?: file).name
     val plugin = remember(state.plugin, syntaxFileName, syntaxRevision) {
-        if (state.plugin != null) EditorSyntaxPlugins.byId(state.plugin) else EditorSyntaxPlugins.specFor(syntaxFileName)
+        if (!state.plugin.isNullOrEmpty()) EditorSyntaxPlugins.byId(state.plugin) else EditorSyntaxPlugins.specFor(syntaxFileName)
     }
     val highlight = remember(plugin, syntaxRevision, codeColors) {
         // 完全使用 MT 语法；没有匹配到 MT 语法时保持纯文本，不再回退到自带语法着色器。
@@ -1313,8 +1314,11 @@ val displayTotal = totalLines
                         MenuItem("小记 AI", SunColors.Accent) {
                             val snippet = selectedText()
                             hide()
-                            if (editedDirty || (!pagedMode && value.text != state.baseline)) {
-                                // Preserve edits before leaving the editor; only navigate after a verified save.
+                            if (snippet.length <= 2000) {
+                                // 短文本先用气泡就地查看，不打断编辑。
+                                xiaojiBubble = snippet
+                            } else if (editedDirty || (!pagedMode && value.text != state.baseline)) {
+                                // 超长文本需要整页助手；先保存，保存成功才离开编辑器。
                                 saveGuarded { ok ->
                                     if (ok) XiaojiEntry.open(snippet)
                                     else Toast.makeText(context, "保存失败，仍停留在编辑器", Toast.LENGTH_SHORT).show()
@@ -1560,6 +1564,52 @@ val displayTotal = totalLines
         }
     }
 
+    xiaojiBubble?.let { snippet ->
+        Dialog(
+            onDismissRequest = { xiaojiBubble = null },
+            properties = DialogProperties(usePlatformDefaultWidth = false)
+        ) {
+            Box(Modifier.fillMaxSize().padding(12.dp), contentAlignment = Alignment.BottomCenter) {
+            Column(
+                Modifier.fillMaxWidth().clip(SunShapes.Dialog).background(SunColors.Surface4).padding(16.dp)
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("小记 AI", color = SunColors.TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                    Spacer(Modifier.weight(1f))
+                    Text(
+                        "×", color = SunColors.TextTertiary, fontSize = 18.sp,
+                        modifier = Modifier.clickable { xiaojiBubble = null }.padding(4.dp)
+                    )
+                }
+                Spacer(Modifier.height(8.dp))
+                Text("已选中 ${snippet.length} 字符", color = SunColors.TextTertiary, fontSize = 10.sp)
+                Spacer(Modifier.height(6.dp))
+                Box(
+                    Modifier.fillMaxWidth().heightIn(max = 220.dp)
+                        .clip(RoundedCornerShape(8.dp)).background(SunColors.Surface2).padding(10.dp)
+                ) {
+                    Text(
+                        snippet, color = SunColors.TextPrimary, fontSize = 10.5.sp,
+                        fontFamily = FontFamily.Monospace, lineHeight = 15.sp,
+                        modifier = Modifier.verticalScroll(rememberScrollState())
+                    )
+                }
+                Spacer(Modifier.height(10.dp))
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                    TextButton(onClick = {
+                        clipboard.setPrimaryClip(ClipData.newPlainText("text", snippet))
+                        Toast.makeText(context, "已复制", Toast.LENGTH_SHORT).show()
+                    }) { Text("复制", color = SunColors.TextSecondary, fontSize = 12.sp) }
+                    TextButton(onClick = {
+                        xiaojiBubble = null
+                        XiaojiEntry.open(snippet)
+                    }) { Text("打开小记助手", color = SunColors.Accent, fontSize = 12.sp) }
+                }
+            }
+            }
+        }
+    }
+
     if (batchOpOpen) {
         BatchOperationDialog(
             totalLines = totalLines,
@@ -1693,18 +1743,16 @@ val displayTotal = totalLines
             title = { Text("语法", color = SunColors.TextPrimary, fontSize = 16.sp) },
             text = {
                 Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState())) {
-                    Lang.entries.forEach { lang ->
-                        Row(
-                            Modifier.fillMaxWidth().clickable {
-                                vm.setLanguage(lang)
-                                pluginInfo = false
-                            }.padding(vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(lang.label, color = if (state.lang == lang && state.plugin.isNullOrEmpty()) SunColors.Accent else SunColors.TextPrimary, fontSize = 13.sp)
-                            if (state.lang == lang && state.plugin.isNullOrEmpty()) Spacer(Modifier.weight(1f))
-                            if (state.lang == lang && state.plugin.isNullOrEmpty()) Text("✓", color = SunColors.Accent)
-                        }
+                    Row(
+                        Modifier.fillMaxWidth().clickable {
+                            vm.setSyntaxPlugin(null)
+                            pluginInfo = false
+                        }.padding(vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("自动（按文件扩展名）", color = if (state.plugin.isNullOrEmpty()) SunColors.Accent else SunColors.TextPrimary, fontSize = 13.sp)
+                        if (state.plugin.isNullOrEmpty()) Spacer(Modifier.weight(1f))
+                        if (state.plugin.isNullOrEmpty()) Text("✓", color = SunColors.Accent)
                     }
                     EditorSyntaxPlugins.all().forEach { syntax ->
                         Row(
