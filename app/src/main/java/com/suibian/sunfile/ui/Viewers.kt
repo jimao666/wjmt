@@ -115,6 +115,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.suibian.sunfile.data.FileKinds
+import com.suibian.sunfile.data.AppPrefs
 import com.suibian.sunfile.data.Archives
 import com.suibian.sunfile.data.FileRepo
 import com.suibian.sunfile.ui.components.FileTypeBadge
@@ -736,6 +737,11 @@ private data class ArcNode(val name: String, val full: String, val isDir: Boolea
 fun ArchiveOverlay(
     file: File,
     destDir: File,
+    prefs: AppPrefs,
+    otherDir: File = destDir,
+    activePaneIndex: Int = 0,
+    onArchiveChanged: () -> Unit = {},
+    onExtracted: (Int, File, List<String>) -> Unit = { _, _, _ -> },
     opVersion: Int = 0,
     initialPrefix: String = "",
     onPrefixChange: (String) -> Unit = {},
@@ -746,6 +752,21 @@ fun ArchiveOverlay(
     onDeleteEntry: (String) -> Unit = {},
     onAddFiles: () -> Unit = {}
 ) {
+    if (Archives.kindOf(file) == Archives.Kind.ZIP) {
+        ZipBrowserOverlay(
+            file = file,
+            destDir = destDir,
+            otherDir = otherDir,
+            activePaneIndex = activePaneIndex,
+            prefs = prefs,
+            onClose = onClose,
+            onOpenEntry = onOpenEntry,
+            onArchiveChanged = onArchiveChanged,
+            onExtracted = onExtracted,
+            opVersion = opVersion
+        )
+        return
+    }
     val context = LocalContext.current
     var entries by remember(file) { mutableStateOf<List<FileRepo.ZipItem>?>(null) }
     var error by remember(file) { mutableStateOf<String?>(null) }
