@@ -50,7 +50,10 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
@@ -431,30 +434,11 @@ fun MainScreen(
     }
 
     // 编辑器里的「小记 AI」入口通过桥接对象回到这里的页面导航。
+    // 保留编辑器页面在返回栈里：从小记返回时回到原来的编辑位置，而不是白屏。
     DisposableEffect(Unit) {
         XiaojiEntry.onOpen = { text ->
-            val pending = zipEdit
-            zipEdit = null
-            editorVm.reset()
-            editorTarget = null
-            editorLine = 0
-            if (pending != null) {
-                scope.launch {
-                    val now = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                        runCatching { hashOf(pending.temp) }.getOrDefault("")
-                    }
-                    if (now != pending.hash) {
-                        val bytes = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                            runCatching { pending.temp.readBytes() }.getOrNull()
-                        }
-                        if (bytes != null) vm.zipPutEntry(pending.zip, pending.entry, bytes) { archiveVersion++ }
-                    }
-                }
-            }
-            vm.refreshAll()
             xiaojiInitialText = text
             xiaojiRequest++
-            if (page == Page.EditorPage) pageStack = listOf(Page.Files)
             go(Page.Xiaoji)
         }
         onDispose { XiaojiEntry.onOpen = null }
@@ -2886,24 +2870,6 @@ private fun PaneList(
         val saved = scrollMemory[positionKey]
         androidx.compose.foundation.lazy.LazyListState(saved?.first ?: 0, saved?.second ?: 0)
     }
-    var listScrollbarVisible by remember(positionKey) { mutableStateOf(false) }
-    var listScrollbarVersion by remember(positionKey) { androidx.compose.runtime.mutableIntStateOf(0) }
-    var scrollbarTrackHeightPx by remember(positionKey) { androidx.compose.runtime.mutableIntStateOf(0) }
-    LaunchedEffect(listState, positionKey) {
-        snapshotFlow { Triple(listState.isScrollInProgress, listState.firstVisibleItemIndex, listState.firstVisibleItemScrollOffset) }
-            .collect { moving ->
-                // Keep visible during movement; after movement, let the timeout hide it.
-                if (moving.first) listScrollbarVisible = true
-                if (listScrollbarVisible) listScrollbarVersion++
-            }
-    }
-    LaunchedEffect(listScrollbarVersion) {
-        if (listScrollbarVersion == 0) return@LaunchedEffect
-        delay(900)
-        // The version is captured by this effect, so a newer drag cancels it.
-        listScrollbarVisible = false
-    }
-
     val latestPane by rememberUpdatedState(pane)
     val latestRetry by rememberUpdatedState(onRetry)
     val latestQuickSelect by rememberUpdatedState(onQuickSelect)
@@ -3193,61 +3159,10 @@ private fun PaneList(
                             }
                         }
 
-                        if (listScrollbarVisible && listState.layoutInfo.totalItemsCount > 0) {
-                            val total = listState.layoutInfo.totalItemsCount
-                            val visibleCount = listState.layoutInfo.visibleItemsInfo.size.coerceAtLeast(1)
-                            val first = listState.firstVisibleItemIndex
-                            val offset = listState.firstVisibleItemScrollOffset
-                            val averageItem = listState.layoutInfo.visibleItemsInfo.firstOrNull()?.size?.coerceAtLeast(1) ?: 1
-                            val thumbFraction = (visibleCount.toFloat() / total.coerceAtLeast(visibleCount)).coerceIn(0.08f, 1f)
-                            val maxScroll = (total - visibleCount).coerceAtLeast(1)
-                            val fraction = ((first + offset.toFloat() / averageItem) / maxScroll.toFloat()).coerceIn(0f, 1f)
-                            Box(
-                                modifier = Modifier
-                                    .align(Alignment.CenterEnd)
-                                    .fillMaxHeight()
-                                    .width(12.dp)
-                                    .padding(start = 4.dp)
-                                    .onSizeChanged { scrollbarTrackHeightPx = it.height }
-                                    .pointerInput(total, visibleCount, averageItem, thumbFraction) {
-                                        var dragFraction = 0f
-                                        detectVerticalDragGestures(
-                                            onDragStart = {
-                                                listScrollbarVisible = true
-                                                listScrollbarVersion++
-                                                dragFraction = ((listState.firstVisibleItemIndex + listState.firstVisibleItemScrollOffset.toFloat() / averageItem) / maxScroll).coerceIn(0f, 1f)
-                                            },
-                                            onDragEnd = { listScrollbarVersion++ },
-                                            onDragCancel = { listScrollbarVersion++ }
-                                        ) { change, drag ->
-                                            change.consume()
-                                            listScrollbarVersion++
-                                            // The thumb traverses track minus thumb, not the full track.
-                                            val travel = (size.height * (1f - thumbFraction)).coerceAtLeast(1f)
-                                            dragFraction = (dragFraction + drag / travel).coerceIn(0f, 1f)
-                                            val target = dragFraction * maxScroll
-                                            val targetIndex = target.toInt().coerceIn(0, total - 1)
-                                            val targetOffset = ((target - targetIndex) * averageItem).toInt().coerceAtLeast(0)
-                                            scope.launch { listState.scrollToItem(targetIndex, targetOffset) }
-                                        }
-                                    }
-                            ) {
-                                Box(
-                                    Modifier
-                                        .fillMaxWidth()
-                                        .fillMaxHeight(thumbFraction.coerceAtLeast(0.05f))
-                                        .clip(RoundedCornerShape(2.dp))
-                                        .background(Color(0xFF8A8A8A).copy(alpha = 0.62f))
-                                        .graphicsLayer {
-                                            // This layer's size is the thumb itself. Use the measured
-                                            // parent track height so travel is not compressed by thumbFraction.
-                                            val track = scrollbarTrackHeightPx.toFloat().coerceAtLeast(size.height / thumbFraction.coerceAtLeast(0.01f))
-                                            val maxTravel = (track * (1f - thumbFraction)).coerceAtLeast(0f)
-                                            translationY = maxTravel * fraction
-                                        }
-                                )
-                            }
-                        }
+                        FileListScrollbar(
+                            state = listState,
+                            modifier = Modifier.align(Alignment.CenterEnd).fillMaxHeight().padding(vertical = 4.dp)
+                        )
 
                         // 3. 粘性水滴层：位移用动画值，回弹/收起时不会闪没
                         if (pullAnim > 0f || isRefreshing) {
@@ -3277,6 +3192,72 @@ private fun PaneList(
         }
     }
 }
+/** 文件列表的竖向滚动条：位置跟随列表，可拖动，滚动结束后自动隐藏。 */
+@Composable
+private fun FileListScrollbar(state: LazyListState, modifier: Modifier = Modifier) {
+    var visible by remember(state) { mutableStateOf(false) }
+    var version by remember(state) { androidx.compose.runtime.mutableIntStateOf(0) }
+    LaunchedEffect(state) {
+        snapshotFlow { Triple(state.isScrollInProgress, state.firstVisibleItemIndex, state.firstVisibleItemScrollOffset) }
+            .collect { moving ->
+                if (moving.first) {
+                    visible = true
+                    version++
+                }
+            }
+    }
+    LaunchedEffect(version) {
+        if (version == 0) return@LaunchedEffect
+        delay(900)
+        visible = false
+    }
+    if (!visible) return
+    val info = state.layoutInfo
+    val total = info.totalItemsCount
+    if (total == 0) return
+    val viewport = (info.viewportEndOffset - info.viewportStartOffset).coerceAtLeast(1)
+    val average = info.visibleItemsInfo.map { it.size }.average().toFloat()
+        .takeIf { it.isFinite() && it > 0f } ?: 1f
+    val contentPx = (average * total).coerceAtLeast(viewport.toFloat())
+    val maxScrollPx = (contentPx - viewport).coerceAtLeast(1f)
+    val fraction = when {
+        !state.canScrollBackward -> 0f
+        !state.canScrollForward -> 1f
+        else -> ((state.firstVisibleItemIndex * average + state.firstVisibleItemScrollOffset) / maxScrollPx)
+            .coerceIn(0f, 1f)
+    }
+    BoxWithConstraints(
+        modifier.width(10.dp).clip(RoundedCornerShape(5.dp)).background(Color(0x22000000))
+    ) {
+        val density = LocalDensity.current
+        val trackHeightPx = with(density) { maxHeight.toPx() }
+        val thumbHeight = 28.dp.coerceAtMost(maxHeight)
+        val thumbHeightPx = with(density) { thumbHeight.toPx() }
+        val travel = (maxHeight - thumbHeight).coerceAtLeast(0.dp)
+        Box(
+            Modifier.width(maxWidth).height(thumbHeight).offset(y = travel * fraction)
+                .padding(1.dp).background(Color(0x88000000), RoundedCornerShape(4.dp))
+                .pointerInput(trackHeightPx, thumbHeightPx) {
+                    detectVerticalDragGestures(
+                        onDragStart = { visible = true; version++ },
+                        onDragEnd = { version++ },
+                        onDragCancel = { version++ }
+                    ) { change, drag ->
+                        change.consume()
+                        version++
+                        val info = state.layoutInfo
+                        val viewport = (info.viewportEndOffset - info.viewportStartOffset).coerceAtLeast(1)
+                        val average = info.visibleItemsInfo.map { it.size }.average().toFloat()
+                            .takeIf { it.isFinite() && it > 0f } ?: 1f
+                        val maxScroll = ((average * info.totalItemsCount) - viewport).coerceAtLeast(1f)
+                        val travelPx = (trackHeightPx - thumbHeightPx).coerceAtLeast(1f)
+                        state.dispatchRawDelta(drag * maxScroll / travelPx)
+                    }
+                }
+        )
+    }
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun FileRow(
