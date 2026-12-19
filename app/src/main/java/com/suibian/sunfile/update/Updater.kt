@@ -28,8 +28,8 @@ data class ReleaseInfo(
 )
 
 object GithubApi {
-    const val OWNER = "suibian-sun"
-    const val REPO = "SunDocument"
+    const val OWNER = "jimao666"
+    const val REPO = "wangji"
     const val API_LATEST = "https://api.github.com/repos/$OWNER/$REPO/releases/latest"
     const val RELEASES_PAGE = "https://github.com/$OWNER/$REPO/releases"
 
