@@ -17,6 +17,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -49,6 +50,10 @@ import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.Cached
+import androidx.compose.material.icons.outlined.Forum
+import androidx.compose.material.icons.outlined.Layers
+import androidx.compose.material.icons.outlined.Memory
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
@@ -77,6 +82,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
@@ -166,7 +172,7 @@ private data class XiaojiAttachment(
 )
 
 /** 一个模型供应商条目：同一个接口下可以有多个模型，也可以有多个供应商。 */
-private data class AiProfile(
+internal data class AiProfile(
     val id: Long,
     val provider: String,
     val baseUrl: String,
@@ -179,7 +185,7 @@ private data class AiProfile(
     val reasoning: String = "默认"
 )
 
-private fun loadProfiles(sp: android.content.SharedPreferences): List<AiProfile> = runCatching {
+internal fun loadProfiles(sp: android.content.SharedPreferences): List<AiProfile> = runCatching {
     val arr = JSONArray(sp.getString("profiles", "[]") ?: "[]")
     (0 until arr.length()).mapNotNull { i ->
         val o = arr.optJSONObject(i) ?: return@mapNotNull null
@@ -752,33 +758,49 @@ fun XiaojiAiPage(
 
         // ---- 底部状态栏 / 工作区信息 ----
         val totalTokens = tokenPrompt + tokenOutput
+        val contextLimit = currentProfile().contextTokens.coerceAtLeast(1)
+        val cachePercent = (tokenCache * 100 / contextLimit).coerceIn(0, 100)
         Column(Modifier.fillMaxWidth().background(SunColors.Surface1)) {
             if (statusPanel != null) {
                 Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp)) {
                     Text("工作区", color = SunColors.TextPrimary, fontSize = 11.sp, fontWeight = FontWeight.Medium)
                     Spacer(Modifier.height(4.dp))
-                    StatRow("轮次", "${messages.count { it.fromUser }}")
-                    StatRow("步骤", "${traces.size}")
-                    StatRow("总 token", "$totalTokens")
-                    StatRow("缓存上下文", "$tokenCache token")
-                    StatRow("输入", "$tokenPrompt token")
-                    StatRow("输出", "$tokenOutput token")
-                    StatRow("会话", "${sessions.size} 个 · 当前 ${title.ifBlank { "新的对话" }}")
+                    StatRow("轮次", "${messages.count { it.fromUser }}", Icons.Outlined.Forum, SunColors.Accent)
+                    StatRow("步骤", "${traces.size}", Icons.Outlined.Layers, SunColors.Folder)
+                    StatRow("缓存上下文", "$tokenCache token · $cachePercent%", Icons.Outlined.Cached, SunColors.Success)
+                    StatRow("总 token", "$totalTokens", Icons.Outlined.Memory, SunColors.CodeKeyword)
+                    StatRow("输入", "$tokenPrompt token", color = SunColors.CodeString)
+                    StatRow("输出", "$tokenOutput token", color = SunColors.CodeNumber)
+                    StatRow("会话", "${sessions.size} 个 · 当前 ${title.ifBlank { "新的对话" }}", color = SunColors.TextSecondary)
                 }
             }
             Row(
-                Modifier.fillMaxWidth().clickable { statusPanel = if (statusPanel == null) "workspace" else null }
-                    .padding(horizontal = 12.dp, vertical = 4.dp),
+                Modifier.fillMaxWidth()
+                    .clickable { statusPanel = if (statusPanel == null) "workspace" else null }
+                    .pointerInput(statusPanel) {
+                        if (statusPanel == null) return@pointerInput
+                        var dragY = 0f
+                        detectVerticalDragGestures(
+                            onDragStart = { dragY = 0f },
+                            onDragEnd = { if (dragY > 36f) statusPanel = null },
+                            onDragCancel = { dragY = 0f }
+                        ) { change, dragAmount ->
+                            change.consume()
+                            dragY += dragAmount
+                        }
+                    }
+                    .padding(horizontal = 12.dp, vertical = 5.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text("轮次 ${messages.count { it.fromUser }} · 步骤 ${traces.size}", color = SunColors.TextTertiary, fontSize = 9.sp)
-                Spacer(Modifier.width(8.dp))
-                Text(if (statusPanel == null) "查看 ▴" else "收起 ▾", color = SunColors.Accent, fontSize = 9.sp)
+                StatusMetric(Icons.Outlined.Forum, "${messages.count { it.fromUser }}", SunColors.Accent)
+                Spacer(Modifier.width(10.dp))
+                StatusMetric(Icons.Outlined.Layers, "${traces.size}", SunColors.Folder)
+                Spacer(Modifier.width(10.dp))
+                StatusMetric(Icons.Outlined.Cached, "$cachePercent%", SunColors.Success)
+                Spacer(Modifier.width(10.dp))
+                StatusMetric(Icons.Outlined.Memory, "$totalTokens", SunColors.CodeKeyword)
                 Spacer(Modifier.weight(1f))
-                Text(
-                    "缓存 $tokenCache · 总 $totalTokens",
-                    color = SunColors.TextTertiary, fontSize = 9.sp, fontFamily = FontFamily.Monospace
-                )
+                Text(if (statusPanel == null) "查看 ▴" else "下拉关闭 ▾", color = SunColors.Accent, fontSize = 9.sp)
             }
         }
 
@@ -1266,7 +1288,10 @@ private fun ConfigField(label: String, value: String, onChange: (String) -> Unit
             singleLine = true,
             textStyle = androidx.compose.ui.text.TextStyle(color = SunColors.TextPrimary, fontSize = 12.sp),
             cursorBrush = androidx.compose.ui.graphics.SolidColor(SunColors.Accent),
-            modifier = Modifier.fillMaxWidth().padding(top = 3.dp).clip(RoundedCornerShape(8.dp)).background(SunColors.Surface2).padding(horizontal = 8.dp, vertical = 6.dp)
+            modifier = Modifier.fillMaxWidth().padding(top = 3.dp)
+                .clip(RoundedCornerShape(8.dp)).background(SunColors.Surface2)
+                .border(1.dp, SunColors.PaneDivider, RoundedCornerShape(8.dp))
+                .padding(horizontal = 8.dp, vertical = 6.dp)
         )
     }
 }
@@ -1276,11 +1301,29 @@ private val QUICK_PROMPTS = listOf(
 )
 
 @Composable
-private fun StatRow(label: String, value: String) {
-    Row(Modifier.fillMaxWidth().padding(vertical = 1.dp)) {
+private fun StatRow(
+    label: String,
+    value: String,
+    icon: ImageVector? = null,
+    color: Color = SunColors.TextSecondary
+) {
+    Row(Modifier.fillMaxWidth().padding(vertical = 1.5.dp), verticalAlignment = Alignment.CenterVertically) {
+        if (icon != null) {
+            Icon(icon, null, tint = color, modifier = Modifier.size(11.dp))
+            Spacer(Modifier.width(5.dp))
+        }
         Text(label, color = SunColors.TextTertiary, fontSize = 10.sp)
         Spacer(Modifier.weight(1f))
-        Text(value, color = SunColors.TextSecondary, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
+        Text(value, color = color, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
+    }
+}
+
+@Composable
+private fun StatusMetric(icon: ImageVector, text: String, color: Color) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Icon(icon, null, tint = color, modifier = Modifier.size(10.dp))
+        Spacer(Modifier.width(3.dp))
+        Text(text, color = color, fontSize = 9.sp, fontFamily = FontFamily.Monospace)
     }
 }
 
