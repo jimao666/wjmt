@@ -300,6 +300,7 @@ fun MainScreen(
     val prefs by vm.prefsStore.prefs.collectAsStateWithLifecycle()
     val clipboard by vm.clipboard.collectAsStateWithLifecycle()
     val busy by vm.busy.collectAsStateWithLifecycle()
+    val cancelledExtract by vm.cancelledExtract.collectAsStateWithLifecycle()
     val searchState by vm.search.collectAsStateWithLifecycle()
     val updateState by updateVm.state.collectAsStateWithLifecycle()
     val updateTick by vm.updateTick.collectAsStateWithLifecycle()
@@ -360,6 +361,7 @@ fun MainScreen(
     var safPath by remember { mutableStateOf("primary:Android/data") }
     var pluginOutput by remember { mutableStateOf<String?>(null) }
     var zipEdit by remember { mutableStateOf<ZipEdit?>(null) }
+    var archivePendingWrite by remember { mutableStateOf<Pair<String, () -> Unit>?>(null) }
     var searchOpen by remember { mutableStateOf(false) }
     var storeDialog by remember { mutableStateOf<StorageDialog?>(null) }
     var networkMount by remember { mutableStateOf<NetworkMount?>(null) }
@@ -971,7 +973,10 @@ fun MainScreen(
                                     runCatching { pending.temp.readBytes() }.getOrNull()
                                 }
                                 if (bytes != null) {
-                                    vm.zipPutEntry(pending.zip, pending.entry, bytes) { archiveVersion++ }
+                                    val entryName = pending.entry
+                                    val write = { vm.zipPutEntry(pending.zip, entryName, bytes) { archiveVersion++ } }
+                                    // 设置里开启「自动写回」时不弹确认，直接更新压缩包。
+                                    if (prefs.archiveAutoWrite) write() else archivePendingWrite = entryName to write
                                 }
                             }
                         }
@@ -1066,6 +1071,13 @@ is Viewer.Web -> WebPreviewOverlay(
             is Viewer.Archive -> ArchiveOverlay(
                 file = v.file,
                 destDir = panes[active].currentDir,
+                prefs = prefs,
+                otherDir = panes[1 - active].currentDir,
+                activePaneIndex = active,
+                onArchiveChanged = { archiveVersion++ },
+                onExtracted = { paneIndex, dir, names ->
+                    if (names.isNotEmpty()) vm.revealFiles(paneIndex, dir, names)
+                },
                 opVersion = archiveVersion,
                 initialPrefix = v.prefix,
                 onPrefixChange = { archivePrefix = it },
@@ -1286,7 +1298,7 @@ is Viewer.Web -> WebPreviewOverlay(
                                 context.startActivity(
                                     Intent(
                                         Intent.ACTION_VIEW,
-                                        Uri.parse("https://github.com/jimao666/wjmt")
+                                        Uri.parse("https://mha.ct.ws/")
                                     ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                                 )
                             }
@@ -1320,7 +1332,64 @@ Page.GodHand -> GodHandScreen(
             }
 
             busy?.let { op ->
-                BusyBar(op = op, modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 72.dp))
+                BusyBar(
+                    op = op,
+                    onCancel = if (op.canCancel) ({ vm.cancelBusy() }) else null,
+                    modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 72.dp)
+                )
+            }
+
+            // 包内文件修改后统一确认是否写回压缩包
+            archivePendingWrite?.let { (entryName, write) ->
+                androidx.compose.material3.AlertDialog(
+                    onDismissRequest = { archivePendingWrite = null },
+                    containerColor = SunColors.Surface4,
+                    shape = SunShapes.Dialog,
+                    title = { Text("提示", color = SunColors.TextPrimary, fontSize = 15.sp) },
+                    text = {
+                        Text(
+                            "文件\"$entryName\"已被修改，你希望在压缩文件中更新它吗？",
+                            color = SunColors.TextSecondary, fontSize = 11.5.sp, lineHeight = 17.sp
+                        )
+                    },
+                    confirmButton = {
+                        androidx.compose.material3.TextButton(onClick = {
+                            val action = write
+                            archivePendingWrite = null
+                            action()
+                        }) { Text("确定", color = SunColors.Accent, fontSize = 13.sp) }
+                    },
+                    dismissButton = {
+                        androidx.compose.material3.TextButton(onClick = { archivePendingWrite = null }) {
+                            Text("取消", color = SunColors.TextSecondary, fontSize = 13.sp)
+                        }
+                    }
+                )
+            }
+
+            // 取消解压后：保留已解压文件或清理
+            cancelledExtract?.let { info ->
+                androidx.compose.material3.AlertDialog(
+                    onDismissRequest = {},
+                    containerColor = SunColors.Surface4,
+                    title = { Text("已取消解压", color = SunColors.TextPrimary, fontSize = 15.sp) },
+                    text = {
+                        Text(
+                            "已解压 ${info.created.size} 项，是否保留？\n${info.destDir}",
+                            color = SunColors.TextSecondary, fontSize = 11.5.sp
+                        )
+                    },
+                    confirmButton = {
+                        androidx.compose.material3.TextButton(onClick = { vm.dismissCancelledExtract() }) {
+                            Text("保留", color = SunColors.Accent, fontSize = 13.sp)
+                        }
+                    },
+                    dismissButton = {
+                        androidx.compose.material3.TextButton(onClick = { vm.cleanupCancelledExtract() }) {
+                            Text("清理", color = SunColors.Danger, fontSize = 13.sp)
+                        }
+                    }
+                )
             }
 
             SnackbarHost(
@@ -3581,7 +3650,11 @@ private fun BarIcon(
 // ---------------- 进度浮层 ----------------
 
 @Composable
-private fun BusyBar(op: com.suibian.sunfile.vm.OpState, modifier: Modifier = Modifier) {
+private fun BusyBar(
+    op: com.suibian.sunfile.vm.OpState,
+    onCancel: (() -> Unit)? = null,
+    modifier: Modifier = Modifier
+) {
     Surface(
         modifier = modifier.fillMaxWidth().padding(horizontal = 12.dp),
         color = SunColors.Surface4,
@@ -3589,13 +3662,21 @@ private fun BusyBar(op: com.suibian.sunfile.vm.OpState, modifier: Modifier = Mod
         border = androidx.compose.foundation.BorderStroke(1.dp, SunColors.Hairline)
     ) {
         Column(Modifier.padding(12.dp)) {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text(op.title, color = SunColors.TextPrimary, fontSize = 11.5.sp)
+                Spacer(Modifier.weight(1f))
                 Text(
                     "${(op.progress * 100).toInt()}%",
                     color = if (op.progress >= 1f) SunColors.SuccessText else SunColors.Accent,
                     style = NumberStyle
                 )
+                if (onCancel != null) {
+                    Spacer(Modifier.width(10.dp))
+                    Text(
+                        "取消", color = SunColors.Danger, fontSize = 11.sp,
+                        modifier = Modifier.clickable { onCancel() }
+                    )
+                }
             }
             Spacer(Modifier.height(7.dp))
             // 蓝到霓虹青的渐变只在这条 4dp 高的条上出现；
@@ -3605,10 +3686,10 @@ private fun BusyBar(op: com.suibian.sunfile.vm.OpState, modifier: Modifier = Mod
                 done = op.progress >= 1f,
                 modifier = Modifier.fillMaxWidth().height(4.dp)
             )
-            if (op.currentFile.isNotEmpty()) {
+            if (op.currentFile.isNotEmpty() || op.detail.isNotEmpty()) {
                 Spacer(Modifier.height(5.dp))
                 Text(
-                    op.currentFile,
+                    listOf(op.currentFile, op.detail).filter { it.isNotEmpty() }.joinToString(" · "),
                     color = SunColors.TextSecondary,
                     fontSize = 9.5.sp,
                     maxLines = 1,
