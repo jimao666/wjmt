@@ -262,6 +262,20 @@ fun SettingsPage(
 
             Divider()
             // ---------------- 回收站 ----------------
+            Divider()
+            // ---------------- 压缩包 ----------------
+            Category("压缩包")
+            SwitchRow("自动写回", prefs.archiveAutoWrite) {
+                apply { it.copy(archiveAutoWrite = !it.archiveAutoWrite) }
+            }
+            SwitchRow("更新前备份 .bak", prefs.archiveBackup) {
+                apply { it.copy(archiveBackup = !it.archiveBackup) }
+            }
+            SwitchRow("退出时提醒未保存", prefs.archiveExitWarn) {
+                apply { it.copy(archiveExitWarn = !it.archiveExitWarn) }
+            }
+
+            Divider()
             Category("回收站")
             SwitchRow("启用回收站", prefs.trashEnabled) {
                 apply { it.copy(trashEnabled = !it.trashEnabled) }
@@ -404,7 +418,7 @@ fun SettingsPage(
             ActionRow("检测更新", "v${BuildConfig.VERSION_NAME}", onCheckUpdate)
             ActionRow("历史更新", "", onChangelog)
             ActionRow("特别鸣谢", "${com.suibian.sunfile.data.Credits.ALL.size} 项", onThanks)
-            ActionRow("开源地址", "", onOpenSource)
+            ActionRow("梦盒软件库", "", onOpenSource)
 
             Spacer(Modifier.height(28.dp))
         }
