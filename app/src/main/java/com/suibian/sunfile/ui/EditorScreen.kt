@@ -906,6 +906,7 @@ fun EditorOverlay(
     }
 
     CircularReveal(origin = origin, visible = visible, modifier = Modifier.fillMaxSize()) {
+        Box(Modifier.fillMaxSize()) {
         Column(
             Modifier.fillMaxSize().pageBackground().navigationBarsPadding().imePadding()
         ) {
@@ -1571,6 +1572,15 @@ val displayTotal = totalLines
                 }
             }
         }
+        xiaojiFull?.let { text ->
+            BackHandler { xiaojiFull = null }
+            XiaojiAiPage(
+                onBack = { xiaojiFull = null },
+                initialText = text,
+                requestKey = text.hashCode()
+            )
+        }
+        }
     }
 
     xiaojiBubble?.let { snippet ->
@@ -1638,26 +1648,37 @@ val displayTotal = totalLines
                     TextButton(onClick = {
                         val q = xiaojiQuestion.trim()
                         if (q.isEmpty() || xiaojiAsking) return@TextButton
-                        if (prefs.aiApiKey.isBlank()) {
-                            Toast.makeText(context, "请先在小记设置里填写 API Key", Toast.LENGTH_SHORT).show()
+                        val profileStore = context.getSharedPreferences("xiaoji_ai_profiles", android.content.Context.MODE_PRIVATE)
+                        val profiles = loadProfiles(profileStore)
+                        val activeId = profileStore.getLong("active", profiles.firstOrNull()?.id ?: 0L)
+                        val profile = profiles.firstOrNull { it.id == activeId } ?: profiles.firstOrNull()
+                            ?: AiProfile(0L, "默认供应商", prefs.aiBaseUrl, prefs.aiApiKey, prefs.aiModel,
+                                prefs.aiTemperature, prefs.aiMaxTokens, prefs.aiMaxRetries)
+                        if (profile.baseUrl.isBlank() || profile.model.isBlank()) {
+                            Toast.makeText(context, "请先在小记设置里配置接口地址和模型", Toast.LENGTH_SHORT).show()
                             return@TextButton
                         }
                         xiaojiAsking = true
                         xiaojiReply = ""
                         scope.launch {
                             val body = JSONObject().apply {
-                                put("model", prefs.aiModel.ifBlank { "gpt-4o-mini" })
+                                put("model", profile.model)
                                 put("stream", false)
-                                put("temperature", prefs.aiTemperature.toDouble())
-                                put("max_tokens", prefs.aiMaxTokens)
+                                put("temperature", profile.temperature.toDouble())
+                                put("max_tokens", profile.maxTokens)
+                                when (profile.reasoning) {
+                                    "低" -> put("reasoning_effort", "low")
+                                    "中" -> put("reasoning_effort", "medium")
+                                    "高" -> put("reasoning_effort", "high")
+                                }
                                 put("messages", JSONArray().apply {
                                     put(JSONObject().put("role", "user").put("content",
                                         "选中的代码：\n```\n$snippet\n```\n\n问题：$q"))
                                 })
                             }
-                            val base = prefs.aiBaseUrl.trim().trimEnd('/')
+                            val base = profile.baseUrl.trim().trimEnd('/')
                             val result = withContext(Dispatchers.IO) {
-                                requestChat(base, prefs.aiApiKey, body) { }
+                                requestChat(base, profile.apiKey, body) { }
                             }
                             xiaojiAsking = false
                             xiaojiReply = if (result.ok) result.fullText else "请求失败：${result.error}"
@@ -1674,19 +1695,6 @@ val displayTotal = totalLines
                 }
             }
             }
-        }
-    }
-
-    xiaojiFull?.let { text ->
-        Dialog(
-            onDismissRequest = { xiaojiFull = null },
-            properties = DialogProperties(usePlatformDefaultWidth = false)
-        ) {
-            XiaojiAiPage(
-                onBack = { xiaojiFull = null },
-                initialText = text,
-                requestKey = text.hashCode()
-            )
         }
     }
 
