@@ -87,6 +87,8 @@ import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import com.suibian.sunfile.ui.theme.Mt
 import com.suibian.sunfile.ui.theme.SunColors
 import com.suibian.sunfile.ui.theme.pageBackground
@@ -161,6 +163,53 @@ private data class XiaojiAttachment(
     val content: String = ""
 )
 
+/** 一个模型供应商条目：同一个接口下可以有多个模型，也可以有多个供应商。 */
+private data class AiProfile(
+    val id: Long,
+    val provider: String,
+    val baseUrl: String,
+    val apiKey: String,
+    val model: String,
+    val temperature: Float = 0.7f,
+    val maxTokens: Int = 2048,
+    val maxRetries: Int = 3
+)
+
+private fun loadProfiles(sp: android.content.SharedPreferences): List<AiProfile> = runCatching {
+    val arr = JSONArray(sp.getString("profiles", "[]") ?: "[]")
+    (0 until arr.length()).mapNotNull { i ->
+        val o = arr.optJSONObject(i) ?: return@mapNotNull null
+        AiProfile(
+            id = o.optLong("id", 0L),
+            provider = o.optString("provider", "自定义供应商"),
+            baseUrl = o.optString("baseUrl", ""),
+            apiKey = o.optString("apiKey", ""),
+            model = o.optString("model", ""),
+            temperature = o.optDouble("temperature", 0.7).toFloat(),
+            maxTokens = o.optInt("maxTokens", 2048),
+            maxRetries = o.optInt("maxRetries", 3)
+        )
+    }
+}.getOrDefault(emptyList())
+
+private fun serializeProfiles(profiles: List<AiProfile>): String {
+    val arr = JSONArray()
+    profiles.forEach { p ->
+        arr.put(
+            JSONObject()
+                .put("id", p.id)
+                .put("provider", p.provider)
+                .put("baseUrl", p.baseUrl)
+                .put("apiKey", p.apiKey)
+                .put("model", p.model)
+                .put("temperature", p.temperature.toDouble())
+                .put("maxTokens", p.maxTokens)
+                .put("maxRetries", p.maxRetries)
+        )
+    }
+    return arr.toString()
+}
+
 /** 轨迹条目：一次请求 / 工具调用 / 重试记录 */
 private data class XiaojiTrace(
     val id: Long,
@@ -193,6 +242,7 @@ fun XiaojiAiPage(
     val prefsStore = remember { PrefsStore.get(context) }
     val aiPrefs by prefsStore.prefs.collectAsState()
     val store = remember { context.getSharedPreferences("xiaoji_ai_sessions", Context.MODE_PRIVATE) }
+    val profileStore = remember { context.getSharedPreferences("xiaoji_ai_profiles", Context.MODE_PRIVATE) }
     val initialSessions = remember(store) { loadSessions(store) }
     val sessions = remember { mutableStateListOf<XiaojiSession>().apply { addAll(initialSessions) } }
     var activeSessionId by remember { mutableLongStateOf(initialSessions.firstOrNull()?.id ?: 0L) }
@@ -231,9 +281,19 @@ fun XiaojiAiPage(
     } }
     val expandedTraces = remember { mutableStateListOf<Long>() }
     val attachments = remember { mutableStateListOf<XiaojiAttachment>() }
-    val availableModels = remember { mutableStateListOf<String>() }
-    var modelsLoading by remember { mutableStateOf(false) }
+    val profiles = remember { mutableStateListOf<AiProfile>().apply { addAll(loadProfiles(profileStore)) } }
+    var activeProfileId by remember { mutableLongStateOf(profileStore.getLong("active", profiles.firstOrNull()?.id ?: 0L)) }
     var statusPanel by remember { mutableStateOf<String?>(null) }
+    fun saveProfiles() {
+        profileStore.edit()
+            .putString("profiles", serializeProfiles(profiles))
+            .putLong("active", activeProfileId)
+            .apply()
+    }
+    fun currentProfile(): AiProfile = profiles.firstOrNull { it.id == activeProfileId }
+        ?: profiles.firstOrNull()
+        ?: AiProfile(0L, "默认供应商", aiPrefs.aiBaseUrl, aiPrefs.aiApiKey, aiPrefs.aiModel,
+            aiPrefs.aiTemperature, aiPrefs.aiMaxTokens, aiPrefs.aiMaxRetries)
     fun saveSessions() {
         store.edit().putLong("active_session", activeSessionId)
             .putString("sessions", serializeSessions(sessions)).apply()
@@ -298,6 +358,16 @@ fun XiaojiAiPage(
         saveSessions()
     }
     LaunchedEffect(Unit) {
+        if (profiles.isEmpty()) {
+            val p = AiProfile(nextId++, "默认供应商", aiPrefs.aiBaseUrl, aiPrefs.aiApiKey, aiPrefs.aiModel,
+                aiPrefs.aiTemperature, aiPrefs.aiMaxTokens, aiPrefs.aiMaxRetries)
+            profiles.add(p)
+            activeProfileId = p.id
+            saveProfiles()
+        } else if (profiles.none { it.id == activeProfileId }) {
+            activeProfileId = profiles.first().id
+            saveProfiles()
+        }
         val restored = sessions.firstOrNull { it.id == store.getLong("active_session", activeSessionId) }
         if (sessions.isEmpty()) startNewSession() else selectSession(restored ?: sessions.first())
     }
@@ -360,22 +430,6 @@ fun XiaojiAiPage(
         }
     }
 
-    fun refreshModels(auto: Boolean = false) {
-        if (modelsLoading) return
-        val p = prefsStore.prefs.value
-        if (p.aiApiKey.isBlank() || p.aiBaseUrl.isBlank()) {
-            if (!auto) Toast.makeText(context, "请先在模型参数中填写接口地址和 API Key", Toast.LENGTH_SHORT).show()
-            return
-        }
-        modelsLoading = true
-        scope.launch {
-            val list = withContext(Dispatchers.IO) { fetchModels(p.aiBaseUrl, p.aiApiKey) }
-            availableModels.clear()
-            availableModels.addAll(list)
-            modelsLoading = false
-            if (list.isEmpty() && !auto) Toast.makeText(context, "获取模型列表失败，请检查接口地址和 API Key", Toast.LENGTH_SHORT).show()
-        }
-    }
     // Flush any last streamed fragment when navigating away or rotating the activity.
     val flushOnDispose by rememberUpdatedState({ stopGeneration() })
     DisposableEffect(Unit) { onDispose { flushOnDispose() } }
@@ -383,9 +437,9 @@ fun XiaojiAiPage(
     fun send(overrideText: String? = null) {
         val text = (overrideText ?: draft.text).trim()
         if ((text.isEmpty() && attachments.isEmpty()) || generating) return
-        val prefs = prefsStore.prefs.value
-        if (prefs.aiApiKey.isBlank() || prefs.aiBaseUrl.isBlank()) {
-            Toast.makeText(context, "请先在模型参数中填写 API Key", Toast.LENGTH_SHORT).show()
+        val profile = currentProfile()
+        if (profile.baseUrl.isBlank() || profile.model.isBlank()) {
+            Toast.makeText(context, "请先在模型设置中配置接口地址和模型", Toast.LENGTH_SHORT).show()
             configOpen = true
             return
         }
@@ -396,8 +450,8 @@ fun XiaojiAiPage(
         attachments.clear()
         draft = TextFieldValue("")
         val requestMessages = messages.filter { (it.text.isNotBlank() || it.context.isNotBlank()) && !it.failed }.toList()
-        val base = prefs.aiBaseUrl.trim().trimEnd('/')
-        val model = prefs.aiModel.ifBlank { "gpt-4o-mini" }
+        val base = profile.baseUrl.trim().trimEnd('/')
+        val model = profile.model.ifBlank { "gpt-4o-mini" }
         val started = System.currentTimeMillis()
         val sessionId = activeSessionId
         val requestGeneration = ++generation
@@ -405,7 +459,7 @@ fun XiaojiAiPage(
         generating = true
         val traceId = nextId++
         traces.add(0, XiaojiTrace(traceId, "请求模型 · $model", TraceStatus.RUNNING,
-            "POST $base/chat/completions", maxRetries = prefs.aiMaxRetries.coerceIn(0, 5)))
+            "POST $base/chat/completions", maxRetries = profile.maxRetries.coerceIn(0, 5)))
         val assistantId = nextId++
         messages.add(XiaojiMessage(assistantId, false, ""))
         recountTokens()
@@ -414,13 +468,13 @@ fun XiaojiAiPage(
             var lastError = "请求失败"
             var accumulated = ""
             var lastSave = android.os.SystemClock.elapsedRealtime()
-            val maxRetries = prefs.aiMaxRetries.coerceIn(0, 5)
+            val maxRetries = profile.maxRetries.coerceIn(0, 5)
             try {
                 for (attempt in 0..maxRetries) {
                     val body = JSONObject().apply {
                         put("model", model); put("stream", true)
-                        put("temperature", prefs.aiTemperature.toDouble())
-                        put("max_tokens", prefs.aiMaxTokens)
+                        put("temperature", profile.temperature.toDouble())
+                        put("max_tokens", profile.maxTokens)
                         put("messages", JSONArray().apply {
                             requestMessages.forEach { message ->
                                 put(JSONObject().put("role", if (message.fromUser) "user" else "assistant")
@@ -428,7 +482,7 @@ fun XiaojiAiPage(
                             }
                         })
                     }
-                    val result = requestChat(base, prefs.aiApiKey, body) { delta ->
+                    val result = requestChat(base, profile.apiKey, body) { delta ->
                         withContext(Dispatchers.Main.immediate) {
                             if (isCurrent()) {
                                 accumulated += delta
@@ -498,7 +552,7 @@ fun XiaojiAiPage(
                         Icon(Icons.Default.MoreVert, "会话操作", tint = SunColors.OnTopBar, modifier = Modifier.size(20.dp))
                     }
                     DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
-                        DropdownMenuItem(text = { Text("模型参数") }, onClick = {
+                        DropdownMenuItem(text = { Text("模型设置") }, onClick = {
                             menuOpen = false
                             configOpen = true
                         })
@@ -536,8 +590,22 @@ fun XiaojiAiPage(
                     Text("历史", color = SunColors.TextSecondary, fontSize = 11.5.sp, modifier = Modifier.clip(RoundedCornerShape(9.dp)).clickable { historyOpen = true }.padding(horizontal = 10.dp, vertical = 5.dp))
                     DropdownMenu(expanded = historyOpen, onDismissRequest = { historyOpen = false }) {
                         sessions.forEach { session ->
-                            DropdownMenuItem(text = { Text(session.title.ifBlank { "新的对话" }) }, onClick = { selectSession(session); historyOpen = false })
-                            DropdownMenuItem(text = { Text("删除：${session.title.ifBlank { "新的对话" }}") }, onClick = { deleteSession(session.id); historyOpen = false })
+                            Row(
+                                Modifier.fillMaxWidth().clickable { selectSession(session); historyOpen = false }
+                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    session.title.ifBlank { "新的对话" },
+                                    color = if (session.id == activeSessionId) SunColors.Accent else SunColors.TextPrimary,
+                                    fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Text(
+                                    "×", color = SunColors.TextTertiary, fontSize = 14.sp,
+                                    modifier = Modifier.clickable { deleteSession(session.id) }.padding(horizontal = 6.dp)
+                                )
+                            }
                         }
                     }
                 }
@@ -679,22 +747,27 @@ fun XiaojiAiPage(
         Column(Modifier.fillMaxWidth().background(SunColors.Surface2).padding(horizontal = 8.dp, vertical = 6.dp)) {
             Row(Modifier.fillMaxWidth().padding(bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                 var modelMenu by remember { mutableStateOf(false) }
+                val activeProfile = currentProfile()
                 Box {
                     Text(
-                        (if (modelsLoading) "获取模型中… " else "") + "模型 · ${aiPrefs.aiModel}",
-                        color = SunColors.Accent, fontSize = 10.sp,
+                        "${activeProfile.provider} · ${activeProfile.model.ifBlank { "未选模型" }}",
+                        color = SunColors.Accent, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.clip(RoundedCornerShape(9.dp)).background(SunColors.AccentSoft)
-                            .clickable { modelMenu = true; if (availableModels.isEmpty()) refreshModels(auto = true) }
+                            .clickable { modelMenu = true }
                             .padding(horizontal = 9.dp, vertical = 4.dp)
                     )
                     DropdownMenu(expanded = modelMenu, onDismissRequest = { modelMenu = false }) {
-                        availableModels.forEach { name ->
-                            DropdownMenuItem(text = { Text(name) }, onClick = {
-                                prefsStore.update { it.copy(aiModel = name) }
-                                modelMenu = false
-                            })
+                        profiles.forEach { profile ->
+                            DropdownMenuItem(
+                                text = { Text("${profile.provider} · ${profile.model}", color = if (profile.id == activeProfileId) SunColors.Accent else SunColors.TextPrimary) },
+                                onClick = {
+                                    activeProfileId = profile.id
+                                    saveProfiles()
+                                    modelMenu = false
+                                }
+                            )
                         }
-                        DropdownMenuItem(text = { Text("手动填写 / 接口参数…") }, onClick = {
+                        DropdownMenuItem(text = { Text("模型设置…") }, onClick = {
                             modelMenu = false
                             configOpen = true
                         })
@@ -702,8 +775,12 @@ fun XiaojiAiPage(
                 }
                 Spacer(Modifier.weight(1f))
                 Text(
-                    if (aiPrefs.aiApiKey.isBlank()) "未配置接口" else "已连接配置",
-                    color = if (aiPrefs.aiApiKey.isBlank()) SunColors.Warning else SunColors.TextTertiary,
+                    when {
+                        activeProfile.baseUrl.isBlank() -> "未配置接口"
+                        activeProfile.apiKey.isBlank() -> "本地 / 无 Key 模式"
+                        else -> "已连接配置"
+                    },
+                    color = if (activeProfile.baseUrl.isBlank()) SunColors.Warning else SunColors.TextTertiary,
                     fontSize = 9.sp
                 )
             }
@@ -800,78 +877,217 @@ fun XiaojiAiPage(
     }
 
     if (configOpen) {
-        AiConfigDialog(onDismiss = { configOpen = false })
+        XiaojiSettingsDialog(
+            profiles = profiles,
+            activeProfileId = activeProfileId,
+            onSelect = { id ->
+                activeProfileId = id
+                saveProfiles()
+            },
+            onChanged = { saveProfiles() },
+            onDismiss = { configOpen = false }
+        )
+    }
+}
+
+/** 小记内部的设置页：多供应商、多模型、自定义参数与增删改。 */
+@Composable
+private fun XiaojiSettingsDialog(
+    profiles: MutableList<AiProfile>,
+    activeProfileId: Long,
+    onSelect: (Long) -> Unit,
+    onChanged: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val context = LocalContext.current
+    var editorTarget by remember { mutableStateOf<AiProfile?>(null) }
+    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        Column(
+            Modifier.fillMaxSize().background(SunColors.Surface1)
+                .statusBarsPadding().navigationBarsPadding()
+        ) {
+            Row(
+                Modifier.fillMaxWidth().background(SunColors.Surface2).padding(horizontal = 6.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                IconButton(onClick = onDismiss, modifier = Modifier.size(42.dp)) {
+                    Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回", tint = SunColors.TextPrimary, modifier = Modifier.size(20.dp))
+                }
+                Column(Modifier.weight(1f)) {
+                    Text("小记设置", color = SunColors.TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                    Text("模型供应商与参数", color = SunColors.TextTertiary, fontSize = 9.5.sp)
+                }
+            }
+            LazyColumn(Modifier.fillMaxWidth().weight(1f), contentPadding = PaddingValues(12.dp)) {
+                item {
+                    Text("模型供应商", color = SunColors.TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                    Spacer(Modifier.height(6.dp))
+                }
+                items(profiles, key = { it.id }) { profile ->
+                    Row(
+                        Modifier.fillMaxWidth().padding(vertical = 3.dp)
+                            .clip(RoundedCornerShape(10.dp)).background(SunColors.Surface2)
+                            .clickable { onSelect(profile.id) }
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                profile.provider.ifBlank { "未命名供应商" },
+                                color = SunColors.TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.Medium
+                            )
+                            Text(
+                                "${profile.model.ifBlank { "未选模型" }} · ${profile.baseUrl.ifBlank { "未填接口地址" }}",
+                                color = SunColors.TextTertiary, fontSize = 9.5.sp,
+                                maxLines = 1, overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        if (profile.id == activeProfileId) {
+                            Text("使用中", color = SunColors.Accent, fontSize = 9.sp)
+                            Spacer(Modifier.width(8.dp))
+                        }
+                        Text(
+                            "编辑", color = SunColors.Accent, fontSize = 10.sp,
+                            modifier = Modifier.clickable { editorTarget = profile }.padding(horizontal = 5.dp, vertical = 3.dp)
+                        )
+                        Text(
+                            "×", color = SunColors.TextTertiary, fontSize = 15.sp,
+                            modifier = Modifier.clickable {
+                                if (profiles.size > 1) {
+                                    profiles.removeAll { it.id == profile.id }
+                                    if (activeProfileId == profile.id) profiles.firstOrNull()?.let { onSelect(it.id) }
+                                    onChanged()
+                                } else {
+                                    Toast.makeText(context, "至少保留一个模型配置", Toast.LENGTH_SHORT).show()
+                                }
+                            }.padding(horizontal = 5.dp)
+                        )
+                    }
+                }
+                item {
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        "＋ 添加模型供应商 / 模型",
+                        color = SunColors.Accent, fontSize = 11.sp,
+                        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
+                            .background(SunColors.AccentSoft).clickable {
+                                editorTarget = AiProfile(
+                                    id = (profiles.maxOfOrNull { it.id } ?: 0L) + 1,
+                                    provider = "自定义供应商",
+                                    baseUrl = "",
+                                    apiKey = "",
+                                    model = ""
+                                )
+                            }.padding(horizontal = 12.dp, vertical = 9.dp)
+                    )
+                    Spacer(Modifier.height(10.dp))
+                }
+                val target = editorTarget
+                if (target != null) {
+                    item(key = "editor-${target.id}") {
+                        ProfileEditor(
+                            initial = target,
+                            onSave = { saved ->
+                                val idx = profiles.indexOfFirst { it.id == saved.id }
+                                if (idx >= 0) profiles[idx] = saved else profiles.add(saved)
+                                onChanged()
+                                editorTarget = null
+                            },
+                            onCancel = { editorTarget = null }
+                        )
+                    }
+                }
+            }
+        }
     }
 }
 
 @Composable
-private fun AiConfigDialog(onDismiss: () -> Unit) {
+private fun ProfileEditor(
+    initial: AiProfile,
+    onSave: (AiProfile) -> Unit,
+    onCancel: () -> Unit
+) {
     val context = LocalContext.current
-    val prefsStore = remember { PrefsStore.get(context) }
-    val prefs by prefsStore.prefs.collectAsState()
-    var baseUrl by remember { mutableStateOf(prefs.aiBaseUrl) }
-    var apiKey by remember { mutableStateOf(prefs.aiApiKey) }
-    var model by remember { mutableStateOf(prefs.aiModel) }
-    var temperature by remember { mutableStateOf(prefs.aiTemperature.toString()) }
-    var maxTokens by remember { mutableStateOf(prefs.aiMaxTokens.toString()) }
-    var maxRetries by remember { mutableStateOf(prefs.aiMaxRetries.toString()) }
-    var models by remember { mutableStateOf<List<String>>(emptyList()) }
-    var modelsLoading by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
-    fun refreshModels() {
-        if (modelsLoading) return
-        modelsLoading = true
-        scope.launch {
-            models = withContext(Dispatchers.IO) { fetchModels(baseUrl, apiKey) }
-            modelsLoading = false
-            if (models.isEmpty()) Toast.makeText(context, "获取模型列表失败，请检查接口地址和 API Key", Toast.LENGTH_SHORT).show()
-        }
-    }
-    LaunchedEffect(Unit) { refreshModels() }
-    androidx.compose.material3.AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("小记 AI 模型参数", color = SunColors.TextPrimary, fontSize = 16.sp) },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                ConfigField("接口地址", baseUrl) { baseUrl = it }
-                ConfigField("API Key", apiKey) { apiKey = it }
-                ConfigField("模型", model) { model = it }
-                androidx.compose.material3.TextButton(
-                    onClick = { refreshModels() },
-                    enabled = !modelsLoading
-                ) { Text(if (modelsLoading) "获取中…" else "获取模型列表", fontSize = 10.sp, color = SunColors.Accent) }
-                if (models.isNotEmpty()) {
-                    Text("选择模型列表", color = SunColors.TextTertiary, fontSize = 10.sp)
-                    androidx.compose.foundation.lazy.LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        items(models) { item ->
-                            Text(item, color = if (item == model) SunColors.Accent else SunColors.TextSecondary, fontSize = 10.sp, modifier = Modifier.clip(RoundedCornerShape(8.dp)).background(SunColors.Surface2).clickable { model = item }.padding(horizontal = 8.dp, vertical = 5.dp))
-                        }
-                    }
-                }
-                ConfigField("温度", temperature) { temperature = it }
-                ConfigField("最大输出长度", maxTokens) { maxTokens = it }
-                ConfigField("最大重试次数 (0-5)", maxRetries) { maxRetries = it }
+    var provider by remember(initial.id) { mutableStateOf(initial.provider) }
+    var baseUrl by remember(initial.id) { mutableStateOf(initial.baseUrl) }
+    var apiKey by remember(initial.id) { mutableStateOf(initial.apiKey) }
+    var model by remember(initial.id) { mutableStateOf(initial.model) }
+    var temperature by remember(initial.id) { mutableStateOf(initial.temperature.toString()) }
+    var maxTokens by remember(initial.id) { mutableStateOf(initial.maxTokens.toString()) }
+    var maxRetries by remember(initial.id) { mutableStateOf(initial.maxRetries.toString()) }
+    var fetchedModels by remember(initial.id) { mutableStateOf<List<String>>(emptyList()) }
+    var fetching by remember(initial.id) { mutableStateOf(false) }
+    Column(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(SunColors.Surface2).padding(10.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Text(if (initial.provider.isBlank()) "添加模型" else "编辑模型", color = SunColors.TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            listOf("OpenAI 兼容", "第三方模型", "自定义模型").forEach { label ->
+                Text(
+                    label, color = SunColors.Accent, fontSize = 9.5.sp,
+                    modifier = Modifier.clip(RoundedCornerShape(8.dp)).background(SunColors.AccentSoft)
+                        .clickable { provider = label }.padding(horizontal = 7.dp, vertical = 4.dp)
+                )
             }
-        },
-        confirmButton = {
-            androidx.compose.material3.TextButton(onClick = {
-                prefsStore.update {
-                    it.copy(
-                        aiBaseUrl = baseUrl.trim().ifBlank { "https://api.openai.com/v1" },
-                        aiApiKey = apiKey.trim(),
-                        aiModel = model.trim().ifBlank { "gpt-4o-mini" },
-                        aiTemperature = temperature.toFloatOrNull()?.coerceIn(0f, 2f) ?: it.aiTemperature,
-                        aiMaxTokens = maxTokens.toIntOrNull()?.coerceIn(128, 32768) ?: it.aiMaxTokens,
-                        aiMaxRetries = maxRetries.toIntOrNull()?.coerceIn(0, 5) ?: it.aiMaxRetries
+        }
+        ConfigField("供应商名称", provider) { provider = it }
+        ConfigField("接口地址（例如 https://api.example.com/v1）", baseUrl) { baseUrl = it }
+        ConfigField("API Key", apiKey) { apiKey = it }
+        ConfigField("模型 ID", model) { model = it }
+        androidx.compose.material3.TextButton(
+            onClick = {
+                if (fetching) return@TextButton
+                fetching = true
+                scope.launch {
+                    fetchedModels = withContext(Dispatchers.IO) { fetchModels(baseUrl, apiKey) }
+                    fetching = false
+                    if (fetchedModels.isEmpty()) Toast.makeText(context, "没有获取到模型，请检查接口地址和 Key", Toast.LENGTH_SHORT).show()
+                }
+            },
+            enabled = !fetching
+        ) { Text(if (fetching) "获取中…" else "从接口获取模型列表", fontSize = 10.sp, color = SunColors.Accent) }
+        if (fetchedModels.isNotEmpty()) {
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                items(fetchedModels) { name ->
+                    Text(
+                        name, color = if (name == model) SunColors.Accent else SunColors.TextSecondary, fontSize = 10.sp,
+                        modifier = Modifier.clip(RoundedCornerShape(8.dp)).background(SunColors.Surface3)
+                            .clickable { model = name }.padding(horizontal = 8.dp, vertical = 5.dp)
                     )
                 }
-                onDismiss()
-            }) { Text("保存", color = SunColors.Accent, fontSize = 13.sp) }
-        },
-        dismissButton = {
-            androidx.compose.material3.TextButton(onClick = onDismiss) { Text("取消", color = SunColors.TextSecondary, fontSize = 13.sp) }
+            }
         }
-    )
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Box(Modifier.weight(1f)) { ConfigField("温度 (0-2)", temperature) { temperature = it } }
+            Box(Modifier.weight(1f)) { ConfigField("最大输出", maxTokens) { maxTokens = it } }
+        }
+        ConfigField("最大重试次数 (0-5)", maxRetries) { maxRetries = it }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+            androidx.compose.material3.TextButton(onClick = onCancel) {
+                Text("取消", color = SunColors.TextSecondary, fontSize = 12.sp)
+            }
+            androidx.compose.material3.TextButton(onClick = {
+                if (baseUrl.isBlank() || model.isBlank()) {
+                    Toast.makeText(context, "接口地址和模型 ID 不能为空", Toast.LENGTH_SHORT).show()
+                    return@TextButton
+                }
+                onSave(
+                    initial.copy(
+                        provider = provider.trim().ifBlank { "自定义供应商" },
+                        baseUrl = baseUrl.trim(),
+                        apiKey = apiKey.trim(),
+                        model = model.trim(),
+                        temperature = temperature.toFloatOrNull()?.coerceIn(0f, 2f) ?: initial.temperature,
+                        maxTokens = maxTokens.toIntOrNull()?.coerceIn(128, 32768) ?: initial.maxTokens,
+                        maxRetries = maxRetries.toIntOrNull()?.coerceIn(0, 5) ?: initial.maxRetries
+                    )
+                )
+            }) { Text("保存", color = SunColors.Accent, fontSize = 12.sp) }
+        }
+    }
 }
 
 @Composable
@@ -928,6 +1144,7 @@ private fun MessageBubble(
 ) {
     var showThinking by remember { mutableStateOf(false) }
     var hoverCopy by remember { mutableStateOf(false) }
+    var textExpanded by remember(msg.id) { mutableStateOf(false) }
     Row(Modifier.fillMaxWidth(), horizontalArrangement = if (msg.fromUser) Arrangement.End else Arrangement.Start) {
         Column(
             Modifier
@@ -957,15 +1174,24 @@ private fun MessageBubble(
                     Spacer(Modifier.height(6.dp))
                 }
             }
+            val collapsible = msg.text.length > 800
+            val shownText = if (collapsible && !textExpanded) msg.text.take(500) + "\n…" else msg.text
             if (msg.failed) {
                 Text(
-                    msg.text,
+                    shownText,
                     color = SunColors.Danger,
                     fontSize = 12.5.sp,
                     lineHeight = 19.sp
                 )
             } else {
-                MarkdownMessage(msg.text)
+                MarkdownMessage(shownText)
+            }
+            if (collapsible) {
+                Text(
+                    if (textExpanded) "收起" else "展开全文（${msg.text.length} 字符）",
+                    color = SunColors.Accent, fontSize = 9.5.sp,
+                    modifier = Modifier.clickable { textExpanded = !textExpanded }.padding(top = 4.dp)
+                )
             }
             if (msg.context.isNotEmpty()) {
                 Spacer(Modifier.height(4.dp))
@@ -973,11 +1199,33 @@ private fun MessageBubble(
             }
         }
     }
-    DropdownMenu(expanded = hoverCopy, onDismissRequest = { hoverCopy = false }) {
-        DropdownMenuItem(text = { Text("复制") }, onClick = { hoverCopy = false; onCopy() })
-        DropdownMenuItem(text = { Text("重新生成") }, onClick = { hoverCopy = false; onRegenerate() })
-        DropdownMenuItem(text = { Text("发送到编辑器") }, onClick = { hoverCopy = false; onSendToEditor() })
-        DropdownMenuItem(text = { Text("删除本条") }, onClick = { hoverCopy = false; onDelete() })
+    if (hoverCopy) {
+        Dialog(onDismissRequest = { hoverCopy = false }) {
+            Column(
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
+                    .background(SunColors.Surface4).padding(vertical = 6.dp)
+            ) {
+                Text(
+                    "消息操作", color = SunColors.TextTertiary, fontSize = 9.5.sp,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
+                )
+                listOf(
+                    "复制" to onCopy,
+                    "重新生成" to onRegenerate,
+                    "发送到编辑器" to onSendToEditor,
+                    "删除本条" to onDelete
+                ).forEach { (label, action) ->
+                    Text(
+                        label,
+                        color = if (label == "删除本条") SunColors.Danger else SunColors.TextPrimary,
+                        fontSize = 13.sp,
+                        modifier = Modifier.fillMaxWidth()
+                            .clickable { hoverCopy = false; action() }
+                            .padding(horizontal = 16.dp, vertical = 11.dp)
+                    )
+                }
+            }
+        }
     }
 }
 
@@ -1230,10 +1478,10 @@ private fun copyToClipboard(clipboard: ClipboardManager, text: String) {
     runCatching { clipboard.setPrimaryClip(ClipData.newPlainText("xiaoji", text)) }
 }
 
-private data class ChatResult(val ok: Boolean, val fullText: String = "", val error: String = "")
+internal data class ChatResult(val ok: Boolean, val fullText: String = "", val error: String = "")
 
 /** OpenAI 兼容 /chat/completions 请求；支持 SSE 流式增量。 */
-private suspend fun requestChat(
+internal suspend fun requestChat(
     baseUrl: String,
     apiKey: String,
     body: JSONObject,
@@ -1262,10 +1510,24 @@ private suspend fun requestChat(
             val err = connection.errorStream?.bufferedReader()?.use { it.readText() }.orEmpty().take(500)
             return@withContext ChatResult(false, error = "HTTP $code ${err.ifBlank { connection.responseMessage.orEmpty() }}")
         }
-        val stream = connection.inputStream.bufferedReader(Charsets.UTF_8)
+        val reader = connection.inputStream.bufferedReader(Charsets.UTF_8)
+        if (!body.optBoolean("stream", true)) {
+            // 非流式：一次读完，取 choices[0].message.content。
+            val raw = reader.readText()
+            val content = runCatching {
+                JSONObject(raw).optJSONArray("choices")?.optJSONObject(0)
+                    ?.optJSONObject("message")?.optString("content").orEmpty()
+            }.getOrDefault("")
+            if (content.isNotEmpty()) onDelta(content)
+            return@withContext if (content.isEmpty()) {
+                ChatResult(false, error = raw.take(300).ifBlank { "模型没有返回内容" })
+            } else {
+                ChatResult(true, content)
+            }
+        }
         val full = StringBuilder()
         var line: String?
-        while (stream.readLine().also { line = it } != null) {
+        while (reader.readLine().also { line = it } != null) {
             currentCoroutineContext().ensureActive()
             val l = line!!.trim()
             if (!l.startsWith("data:")) continue
