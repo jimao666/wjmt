@@ -3,8 +3,6 @@ package com.suibian.sunfile.ui
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
-import android.content.Intent
-import android.speech.RecognizerIntent
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -46,7 +44,6 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Send
-import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.outlined.Add
@@ -120,7 +117,7 @@ private fun loadSessions(sp: android.content.SharedPreferences): List<XiaojiSess
             title = o.optString("title", "新的对话"),
             messages = (0 until msgs.length()).mapNotNull { j ->
                 val m = msgs.optJSONObject(j) ?: return@mapNotNull null
-                XiaojiMessage(m.optLong("id", 0L), m.optBoolean("fromUser"), m.optString("text"), m.optString("thinking"), m.optBoolean("failed"))
+                XiaojiMessage(m.optLong("id", 0L), m.optBoolean("fromUser"), m.optString("text"), m.optString("thinking"), m.optBoolean("failed"), m.optString("context"))
             },
             traces = (0 until trs.length()).mapNotNull { j ->
                 val t = trs.optJSONObject(j) ?: return@mapNotNull null
@@ -136,7 +133,7 @@ private fun serializeSessions(sessions: List<XiaojiSession>): String {
         val o = JSONObject().apply {
             put("id", s.id)
             put("title", s.title)
-            put("messages", JSONArray().apply { s.messages.forEach { m -> put(JSONObject().put("id", m.id).put("fromUser", m.fromUser).put("text", m.text).put("thinking", m.thinking).put("failed", m.failed)) } })
+            put("messages", JSONArray().apply { s.messages.forEach { m -> put(JSONObject().put("id", m.id).put("fromUser", m.fromUser).put("text", m.text).put("thinking", m.thinking).put("failed", m.failed).put("context", m.context)) } })
             put("traces", JSONArray().apply { s.traces.forEach { t -> put(JSONObject().put("id", t.id).put("title", t.title).put("status", t.status.name).put("detail", t.detail).put("retries", t.retries).put("maxRetries", t.maxRetries).put("costMs", t.costMs)) } })
         }
         arr.put(o)
@@ -150,7 +147,18 @@ private data class XiaojiMessage(
     val fromUser: Boolean,
     val text: String,
     val thinking: String = "",
-    val failed: Boolean = false
+    val failed: Boolean = false,
+    /** 附件内容：界面只显示文件名，请求时随消息一起发送。 */
+    val context: String = ""
+)
+
+/** 输入框里的附件：界面显示文件名，发送时带上内容。 */
+private data class XiaojiAttachment(
+    val id: Long,
+    val name: String,
+    val uri: android.net.Uri,
+    val size: Long,
+    val content: String = ""
 )
 
 /** 轨迹条目：一次请求 / 工具调用 / 重试记录 */
@@ -183,6 +191,7 @@ fun XiaojiAiPage(
     val context = LocalContext.current
     val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
     val prefsStore = remember { PrefsStore.get(context) }
+    val aiPrefs by prefsStore.prefs.collectAsState()
     val store = remember { context.getSharedPreferences("xiaoji_ai_sessions", Context.MODE_PRIVATE) }
     val initialSessions = remember(store) { loadSessions(store) }
     val sessions = remember { mutableStateListOf<XiaojiSession>().apply { addAll(initialSessions) } }
@@ -202,9 +211,9 @@ fun XiaojiAiPage(
                 session.traces.maxOfOrNull { it.id } ?: 0L)
         } ?: 0L) + 1L)
     }
-    var tokenCache by remember { mutableIntStateOf(0) }
     var tokenPrompt by remember { mutableIntStateOf(0) }
     var tokenOutput by remember { mutableIntStateOf(0) }
+    var tokenCache by remember { mutableIntStateOf(0) }
     var elapsedSec by remember { mutableIntStateOf(0) }
     LaunchedEffect(generating) {
         if (!generating) { elapsedSec = 0; return@LaunchedEffect }
@@ -221,6 +230,10 @@ fun XiaojiAiPage(
         })
     } }
     val expandedTraces = remember { mutableStateListOf<Long>() }
+    val attachments = remember { mutableStateListOf<XiaojiAttachment>() }
+    val availableModels = remember { mutableStateListOf<String>() }
+    var modelsLoading by remember { mutableStateOf(false) }
+    var statusPanel by remember { mutableStateOf<String?>(null) }
     fun saveSessions() {
         store.edit().putLong("active_session", activeSessionId)
             .putString("sessions", serializeSessions(sessions)).apply()
@@ -233,7 +246,6 @@ fun XiaojiAiPage(
         saveSessions()
     }
     fun recountTokens() {
-        tokenCache = 0
         tokenPrompt = messages.filter { it.fromUser }.sumOf { estimateTokens(it.text) }
         tokenOutput = messages.filter { !it.fromUser }.sumOf { estimateTokens(it.text) }
     }
@@ -255,7 +267,8 @@ fun XiaojiAiPage(
         activeSessionId = nextId++
         title = "新的对话"
         draft = TextFieldValue("")
-        messages.clear(); traces.clear(); expandedTraces.clear()
+        messages.clear(); traces.clear(); expandedTraces.clear(); attachments.clear()
+        tokenCache = 0
         recountTokens()
         syncCurrentSession()
     }
@@ -268,7 +281,8 @@ fun XiaojiAiPage(
         draft = TextFieldValue("")
         messages.clear(); messages.addAll(selected.messages)
         traces.clear(); traces.addAll(selected.traces)
-        expandedTraces.clear()
+        expandedTraces.clear(); attachments.clear()
+        tokenCache = estimateTokens(messages.joinToString("\n") { it.text + it.context })
         recountTokens()
         saveSessions()
     }
@@ -303,12 +317,23 @@ fun XiaojiAiPage(
     }
     val scope = rememberCoroutineScope()
 
-    // 附件：选择任意文本类文件，截取前 200k 字符作为上下文填入输入框。
+    // 附件：选择文件后只保存为附件条目，输入框保持干净；发送时再读取内容。
     val attachmentLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
+            val name = runCatching {
+                context.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                    if (c.moveToFirst()) c.getString(0) else null
+                }
+            }.getOrNull() ?: uri.lastPathSegment?.substringAfterLast('/') ?: "附件"
+            val size = runCatching {
+                context.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.SIZE), null, null, null)?.use { c ->
+                    if (c.moveToFirst()) c.getLong(0) else 0L
+                }
+            }.getOrNull() ?: 0L
+            val id = nextId++
+            attachments.add(XiaojiAttachment(id = id, name = name, uri = uri, size = size))
             scope.launch {
-                val name = uri.lastPathSegment?.substringAfterLast('/') ?: "附件"
-                val text = withContext(Dispatchers.IO) {
+                val content = withContext(Dispatchers.IO) {
                     runCatching {
                         context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { reader ->
                             val sb = StringBuilder()
@@ -322,52 +347,55 @@ fun XiaojiAiPage(
                         }
                     }.getOrNull()
                 }
-                if (text.isNullOrEmpty()) {
-                    Toast.makeText(context, "无法读取附件或不是文本文件", Toast.LENGTH_SHORT).show()
-                } else {
-                    draft = TextFieldValue(
-                        draft.text + (if (draft.text.isBlank()) "" else "\n\n") +
-                            "【附件 $name】\n" + text
-                    )
+                val idx = attachments.indexOfFirst { it.id == id }
+                if (idx >= 0) {
+                    if (content.isNullOrEmpty()) {
+                        attachments.removeAt(idx)
+                        Toast.makeText(context, "无法读取附件或不是文本文件", Toast.LENGTH_SHORT).show()
+                    } else {
+                        attachments[idx] = attachments[idx].copy(content = content)
+                    }
                 }
             }
         }
     }
 
-    // 语音输入：交给系统语音识别界面，结果追加到输入框。
-    val voiceLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
-        if (result.resultCode == android.app.Activity.RESULT_OK) {
-            val spoken = result.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()
-            if (!spoken.isNullOrBlank()) draft = TextFieldValue(draft.text + spoken)
+    fun refreshModels(auto: Boolean = false) {
+        if (modelsLoading) return
+        val p = prefsStore.prefs.value
+        if (p.aiApiKey.isBlank() || p.aiBaseUrl.isBlank()) {
+            if (!auto) Toast.makeText(context, "请先在模型参数中填写接口地址和 API Key", Toast.LENGTH_SHORT).show()
+            return
+        }
+        modelsLoading = true
+        scope.launch {
+            val list = withContext(Dispatchers.IO) { fetchModels(p.aiBaseUrl, p.aiApiKey) }
+            availableModels.clear()
+            availableModels.addAll(list)
+            modelsLoading = false
+            if (list.isEmpty() && !auto) Toast.makeText(context, "获取模型列表失败，请检查接口地址和 API Key", Toast.LENGTH_SHORT).show()
         }
     }
-    fun startVoiceInput() {
-        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE, java.util.Locale.getDefault().toLanguageTag())
-            putExtra(RecognizerIntent.EXTRA_PROMPT, "小记正在听…")
-        }
-        runCatching { voiceLauncher.launch(intent) }
-            .onFailure { Toast.makeText(context, "没有可用的语音识别服务", Toast.LENGTH_SHORT).show() }
-    }
-
     // Flush any last streamed fragment when navigating away or rotating the activity.
     val flushOnDispose by rememberUpdatedState({ stopGeneration() })
     DisposableEffect(Unit) { onDispose { flushOnDispose() } }
 
     fun send(overrideText: String? = null) {
         val text = (overrideText ?: draft.text).trim()
-        if (text.isEmpty() || generating) return
+        if ((text.isEmpty() && attachments.isEmpty()) || generating) return
         val prefs = prefsStore.prefs.value
         if (prefs.aiApiKey.isBlank() || prefs.aiBaseUrl.isBlank()) {
             Toast.makeText(context, "请先在模型参数中填写 API Key", Toast.LENGTH_SHORT).show()
             configOpen = true
             return
         }
-        messages.add(XiaojiMessage(nextId++, true, text))
+        tokenCache = estimateTokens(messages.joinToString("\n") { it.text + it.context })
+        val attachmentContext = attachments.joinToString("\n\n") { a -> "【附件 ${a.name}】\n${a.content}" }
+        messages.add(XiaojiMessage(nextId++, true, text, context = attachmentContext))
+        if (title == "新的对话") title = text.take(12).ifBlank { attachments.firstOrNull()?.name ?: "附件对话" }
+        attachments.clear()
         draft = TextFieldValue("")
-        if (title == "新的对话") title = text.take(12)
-        val requestMessages = messages.filter { it.text.isNotBlank() && !it.failed }.toList()
+        val requestMessages = messages.filter { (it.text.isNotBlank() || it.context.isNotBlank()) && !it.failed }.toList()
         val base = prefs.aiBaseUrl.trim().trimEnd('/')
         val model = prefs.aiModel.ifBlank { "gpt-4o-mini" }
         val started = System.currentTimeMillis()
@@ -396,7 +424,7 @@ fun XiaojiAiPage(
                         put("messages", JSONArray().apply {
                             requestMessages.forEach { message ->
                                 put(JSONObject().put("role", if (message.fromUser) "user" else "assistant")
-                                    .put("content", message.text))
+                                    .put("content", (message.text + (if (message.context.isBlank()) "" else "\n\n" + message.context)).trim()))
                             }
                         })
                     }
@@ -615,24 +643,88 @@ fun XiaojiAiPage(
             }
         }
 
-        // ---- 底部状态栏 ----
-        Row(
-            Modifier.fillMaxWidth().background(SunColors.Surface1).padding(horizontal = 12.dp, vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text("轮次 ${messages.count { it.fromUser }} · 步骤 ${traces.size}", color = SunColors.TextTertiary, fontSize = 9.sp)
-            Spacer(Modifier.weight(1f))
-            Text(
-                "缓存 $tokenCache · 输入 $tokenPrompt · 输出 $tokenOutput",
-                color = SunColors.TextTertiary, fontSize = 9.sp, fontFamily = FontFamily.Monospace
-            )
+        // ---- 底部状态栏 / 工作区信息 ----
+        val totalTokens = tokenPrompt + tokenOutput
+        Column(Modifier.fillMaxWidth().background(SunColors.Surface1)) {
+            if (statusPanel != null) {
+                Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp)) {
+                    Text("工作区", color = SunColors.TextPrimary, fontSize = 11.sp, fontWeight = FontWeight.Medium)
+                    Spacer(Modifier.height(4.dp))
+                    StatRow("轮次", "${messages.count { it.fromUser }}")
+                    StatRow("步骤", "${traces.size}")
+                    StatRow("总 token", "$totalTokens")
+                    StatRow("缓存上下文", "$tokenCache token")
+                    StatRow("输入", "$tokenPrompt token")
+                    StatRow("输出", "$tokenOutput token")
+                    StatRow("会话", "${sessions.size} 个 · 当前 ${title.ifBlank { "新的对话" }}")
+                }
+            }
+            Row(
+                Modifier.fillMaxWidth().clickable { statusPanel = if (statusPanel == null) "workspace" else null }
+                    .padding(horizontal = 12.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("轮次 ${messages.count { it.fromUser }} · 步骤 ${traces.size}", color = SunColors.TextTertiary, fontSize = 9.sp)
+                Spacer(Modifier.width(8.dp))
+                Text(if (statusPanel == null) "查看 ▴" else "收起 ▾", color = SunColors.Accent, fontSize = 9.sp)
+                Spacer(Modifier.weight(1f))
+                Text(
+                    "缓存 $tokenCache · 总 $totalTokens",
+                    color = SunColors.TextTertiary, fontSize = 9.sp, fontFamily = FontFamily.Monospace
+                )
+            }
         }
 
         // ---- 底部输入区 ----
         Column(Modifier.fillMaxWidth().background(SunColors.Surface2).padding(horizontal = 8.dp, vertical = 6.dp)) {
+            Row(Modifier.fillMaxWidth().padding(bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                var modelMenu by remember { mutableStateOf(false) }
+                Box {
+                    Text(
+                        (if (modelsLoading) "获取模型中… " else "") + "模型 · ${aiPrefs.aiModel}",
+                        color = SunColors.Accent, fontSize = 10.sp,
+                        modifier = Modifier.clip(RoundedCornerShape(9.dp)).background(SunColors.AccentSoft)
+                            .clickable { modelMenu = true; if (availableModels.isEmpty()) refreshModels(auto = true) }
+                            .padding(horizontal = 9.dp, vertical = 4.dp)
+                    )
+                    DropdownMenu(expanded = modelMenu, onDismissRequest = { modelMenu = false }) {
+                        availableModels.forEach { name ->
+                            DropdownMenuItem(text = { Text(name) }, onClick = {
+                                prefsStore.update { it.copy(aiModel = name) }
+                                modelMenu = false
+                            })
+                        }
+                        DropdownMenuItem(text = { Text("手动填写 / 接口参数…") }, onClick = {
+                            modelMenu = false
+                            configOpen = true
+                        })
+                    }
+                }
+                Spacer(Modifier.weight(1f))
+                Text(
+                    if (aiPrefs.aiApiKey.isBlank()) "未配置接口" else "已连接配置",
+                    color = if (aiPrefs.aiApiKey.isBlank()) SunColors.Warning else SunColors.TextTertiary,
+                    fontSize = 9.sp
+                )
+            }
+            if (attachments.isNotEmpty()) {
+                LazyRow(Modifier.fillMaxWidth().padding(bottom = 4.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    items(attachments, key = { it.id }) { a ->
+                        Row(
+                            Modifier.clip(RoundedCornerShape(9.dp)).background(SunColors.Surface3).padding(horizontal = 8.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("📎 ${a.name}", color = SunColors.TextSecondary, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Spacer(Modifier.width(6.dp))
+                            Text("×", color = SunColors.TextTertiary, fontSize = 12.sp,
+                                modifier = Modifier.clickable { attachments.removeAll { it.id == a.id } })
+                        }
+                    }
+                }
+            }
             Row(verticalAlignment = Alignment.Bottom) {
                 IconButton(onClick = { attachmentLauncher.launch(arrayOf("text/*", "application/json", "application/xml", "application/octet-stream")) }, modifier = Modifier.size(36.dp)) {
-                    Icon(Icons.Outlined.Add, "附件", tint = SunColors.TextSecondary, modifier = Modifier.size(20.dp))
+                    Icon(Icons.Outlined.Add, "添加附件", tint = SunColors.TextSecondary, modifier = Modifier.size(20.dp))
                 }
                 Box(
                     Modifier.weight(1f)
@@ -651,9 +743,6 @@ fun XiaojiAiPage(
                         cursorBrush = androidx.compose.ui.graphics.SolidColor(SunColors.Accent),
                         modifier = Modifier.fillMaxWidth()
                     )
-                }
-                IconButton(onClick = { startVoiceInput() }, modifier = Modifier.size(36.dp)) {
-                    Icon(Icons.Default.Mic, "语音输入", tint = SunColors.TextSecondary, modifier = Modifier.size(19.dp))
                 }
                 Spacer(Modifier.width(6.dp))
                 Box(
@@ -805,6 +894,15 @@ private val QUICK_PROMPTS = listOf(
 )
 
 @Composable
+private fun StatRow(label: String, value: String) {
+    Row(Modifier.fillMaxWidth().padding(vertical = 1.dp)) {
+        Text(label, color = SunColors.TextTertiary, fontSize = 10.sp)
+        Spacer(Modifier.weight(1f))
+        Text(value, color = SunColors.TextSecondary, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
+    }
+}
+
+@Composable
 private fun TabChip(label: String, active: Boolean, onClick: () -> Unit) {
     Text(
         label,
@@ -868,6 +966,10 @@ private fun MessageBubble(
                 )
             } else {
                 MarkdownMessage(msg.text)
+            }
+            if (msg.context.isNotEmpty()) {
+                Spacer(Modifier.height(4.dp))
+                Text("📎 已附带附件内容", color = SunColors.TextTertiary, fontSize = 9.5.sp)
             }
         }
     }
