@@ -252,7 +252,7 @@ object ZipArchive {
     /** 防 zip-slip：目标必须落在 destDir 内。 */
     private fun safeTarget(destDir: File, rawName: String): File? = runCatching {
         val root = destDir.canonicalFile
-        val target = File(root, rawName.replace('\\\\', '/')).canonicalFile
+        val target = File(root, rawName.replace('\\', '/')).canonicalFile
         if (target.path == root.path || target.path.startsWith(root.path + File.separator)) target else null
     }.getOrNull()
 }
