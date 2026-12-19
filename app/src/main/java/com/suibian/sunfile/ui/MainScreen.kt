@@ -928,8 +928,8 @@ fun MainScreen(
                     Page.EditorPage -> {
                         val f = editorTarget
                         if (f == null) {
-                            // 页面栈里还留着编辑器，但目标文件被清掉了：安静退回
-                            LaunchedEffect(Unit) { goBack() }
+                            // 页面栈里还留着编辑器，但目标文件被清掉了：直接回文件列表，避免白屏。
+                            LaunchedEffect(Unit) { backToFiles() }
                         } else {
         // 编辑器
         editorTarget?.let { file ->
@@ -979,7 +979,11 @@ fun MainScreen(
                     vm.refreshAll()
                     // 只弹出编辑器页面：底下的压缩包/预览还在查看器栈里，
                     // 返回后原地恢复，不会出现「先空白再重建」的闪动。
-                    if (page == Page.EditorPage) goBack()
+                    if (page == Page.EditorPage) {
+                        goBack()
+                        // 兜底：栈里若还有残留的编辑器页，直接回文件列表，避免白屏。
+                        if (pageStack.lastOrNull() == Page.EditorPage) backToFiles()
+                    }
                 }
             )
         }
@@ -3226,9 +3230,7 @@ private fun FileListScrollbar(state: LazyListState, modifier: Modifier = Modifie
         else -> ((state.firstVisibleItemIndex * average + state.firstVisibleItemScrollOffset) / maxScrollPx)
             .coerceIn(0f, 1f)
     }
-    BoxWithConstraints(
-        modifier.width(10.dp).clip(RoundedCornerShape(5.dp)).background(Color(0x22000000))
-    ) {
+    BoxWithConstraints(modifier.width(10.dp)) {
         val density = LocalDensity.current
         val trackHeightPx = with(density) { maxHeight.toPx() }
         val thumbHeight = 28.dp.coerceAtMost(maxHeight)
@@ -3899,7 +3901,7 @@ fun WaterDropIndicator(
 
             // 高光点
             drawCircle(
-                color = androidx.compose.ui.graphics.Color.White.copy(alpha = 0.8f),
+                color = androidx.compose.ui.graphics.Color(0xFFD8B4FE).copy(alpha = 0.9f),
                 radius = radius * 0.25f,
                 center = androidx.compose.ui.geometry.Offset(cx - radius * 0.2f, cy + radius * 0.3f)
             )
