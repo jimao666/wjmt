@@ -224,7 +224,9 @@ fun ZipBrowserOverlay(
             SortMode.NAME -> children.sortedBy { it.name.lowercase() }
             SortMode.SIZE -> children.sortedBy { it.size }
             SortMode.DATE -> children.sortedBy { it.time }
-            SortMode.TYPE -> children.sortedWith(compareBy { it.isDir.not() }.thenBy { it.name.lowercase() })
+            SortMode.TYPE -> children.sortedWith(
+                compareBy<ZipNode> { it.isDir.not() }.thenBy { it.name.lowercase() }
+            )
         }
         (if (sortAsc) sorted else sorted.reversed())
             .sortedByDescending { it.isDir } // 文件夹始终在前
@@ -809,7 +811,7 @@ fun ZipBrowserOverlay(
             shape = androidx.compose.foundation.shape.RoundedCornerShape(16.dp),
             title = { Text("提示", color = SunColors.TextPrimary, fontSize = 15.sp) },
             text = {
-                Text("文件\\"$label\\"已被修改，你希望在压缩文件中更新它吗？",
+                Text("文件\"$label\"已被修改，你希望在压缩文件中更新它吗？",
                     color = SunColors.TextSecondary, fontSize = 11.5.sp, lineHeight = 17.sp)
             },
             confirmButton = {
