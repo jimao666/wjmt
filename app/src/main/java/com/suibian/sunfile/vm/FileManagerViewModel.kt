@@ -26,6 +26,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 
+data class ArchiveLocation(val file: File, val prefix: String = "")
+
 data class PaneState(
     val path: String = "",
     val entries: List<FileEntry> = emptyList(),
@@ -43,7 +45,9 @@ data class PaneState(
     /** MT 风格的过滤表达式，空表示不过滤 */
     val filter: String = "",
     /** 过滤前的完整列表，切换过滤条件时不必重新读盘 */
-    val allEntries: List<FileEntry> = emptyList()
+    val allEntries: List<FileEntry> = emptyList(),
+    /** Non-null when this pane browses a virtual archive directory. */
+    val archive: ArchiveLocation? = null
 ) {
     // 列表可能上千项，计数只在真正用到时算一次
     val dirCount: Int by lazy { entries.count { it.isDir } }
@@ -200,8 +204,12 @@ class FileManagerViewModel(app: Application) : AndroidViewModel(app) {
         direction: Int = 0
     ) {
         val dir = File(path)
+        if (path.startsWith("zip://")) {
+            loadArchive(index, path, pushHistory, selectAfter, direction)
+            return
+        }
         mutate(index) {
-            it.copy(loading = true, error = null, notice = null, selected = emptySet(), firstLoad = it.entries.isEmpty())
+            it.copy(loading = true, error = null, notice = null, selected = emptySet(), firstLoad = it.entries.isEmpty(), archive = null)
         }
         viewModelScope.launch {
             val cfg = prefsStore.prefs.value
@@ -254,6 +262,60 @@ class FileManagerViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    private fun loadArchive(index: Int, path: String, pushHistory: Boolean, selectAfter: Set<String>?, direction: Int) {
+        val archiveFile = File(path.removePrefix("zip://").substringBefore("!/"))
+        val prefix = path.substringAfter("!/", "").trim('/')
+        mutate(index) { it.copy(loading = true, error = null, notice = null, selected = emptySet(), firstLoad = it.entries.isEmpty()) }
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val all = FileRepo.archiveEntries(archiveFile)
+                    val children = LinkedHashMap<String, FileEntry>()
+                    val base = if (prefix.isEmpty()) "" else "$prefix/"
+                    for (item in all) {
+                        val name = item.name.replace('\\\\', '/')
+                        if (!name.startsWith(base)) continue
+                        val rest = name.removePrefix(base).trimEnd('/')
+                        if (rest.isEmpty()) continue
+                        val childName = rest.substringBefore('/')
+                        val childPath = base + childName
+                        val dir = rest.contains('/') || item.isDir
+                        val entryName = if (dir) "$childName/" else childName
+                        val fullName = base + entryName
+                        val key = "zip://${archiveFile.absolutePath}!/$fullName"
+                        val virtual = File(key)
+                        val old = children[childName]
+                        if (old == null || dir) children[childName] = FileEntry(
+                            file = virtual, name = childName, isDir = dir,
+                            size = if (dir) 0 else item.size, lastModified = item.time,
+                            isHidden = childName.startsWith('.'), canRead = true,
+                            canWrite = ZipArchive.meta(archiveFile).writable
+                        )
+                    }
+                    FileRepo.sort(children.values.toList(), prefsStore.prefs.value.sort)
+                }
+            }
+            result.onSuccess { listing ->
+                mutate(index) {
+                    val spec = com.suibian.sunfile.data.Query.parse(it.filter)
+                    it.copy(
+                        path = path, entries = if (spec.isActive) listing.filter { e -> com.suibian.sunfile.data.Query.matches(spec, e.name) } else listing,
+                        allEntries = listing, loading = false, firstLoad = false, error = null,
+                        notice = null, restricted = false, token = it.token + 1, navDirection = direction,
+                        back = if (pushHistory && it.path.isNotEmpty() && it.path != path) (it.back + it.path).takeLast(50) else it.back,
+                        forward = if (pushHistory) emptyList() else it.forward, selected = selectAfter ?: emptySet(),
+                        archive = ArchiveLocation(archiveFile, prefix)
+                    )
+                }
+            }.onFailure { e -> mutate(index) { it.copy(loading = false, firstLoad = false, error = e.message ?: "无法读取压缩包", restricted = true) } }
+        }
+    }
+
+    fun openArchive(file: File, index: Int = _active.value) {
+        val path = "zip://${file.absolutePath}!/"
+        load(index, path, record = false, pushHistory = true)
+    }
+
     fun goBack(index: Int = _active.value) {
         val p = _panes.value[index]
         val prev = p.back.lastOrNull() ?: return
@@ -270,6 +332,13 @@ class FileManagerViewModel(app: Application) : AndroidViewModel(app) {
 
     fun goUp(index: Int = _active.value) {
         val p = _panes.value[index]
+        val archive = p.archive
+        if (archive != null) {
+            val parent = archive.prefix.substringBeforeLast('/', "")
+            val target = if (parent.isEmpty()) "zip://${archive.file.absolutePath}!/" else "zip://${archive.file.absolutePath}!/$parent/"
+            load(index, target, record = true, pushHistory = true, direction = -1)
+            return
+        }
         val parent = File(p.path).parentFile ?: return
         load(index, parent.absolutePath, record = true, pushHistory = true, direction = -1)
     }
@@ -978,6 +1047,47 @@ class FileManagerViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** zip 内删除若干条目（含目录前缀） */
+    fun deleteArchiveEntries(zip: File, names: List<String>, index: Int = _active.value) {
+        if (names.isEmpty() || _busy.value != null) return
+        viewModelScope.launch {
+            _busy.value = OpState("正在更新压缩包…", "", 0, 1)
+            val ok = withContext(Dispatchers.IO) {
+                runCatching { com.suibian.sunfile.data.ArchiveEdit.zipDelete(zip, names.toSet(), prefsStore.prefs.value.archiveBackup) }.getOrDefault(false)
+            }
+            _busy.value = null
+            if (ok) refreshPane(index)
+            _messages.tryEmit(if (ok) "已从压缩包删除 ${names.size} 项" else "更新压缩包失败（加密包不能修改）")
+        }
+    }
+
+    fun renameArchiveEntry(zip: File, oldName: String, newName: String, index: Int = _active.value) {
+        if (_busy.value != null) return
+        viewModelScope.launch {
+            _busy.value = OpState("正在更新压缩包…", oldName, 0, 1)
+            val ok = withContext(Dispatchers.IO) {
+                runCatching { com.suibian.sunfile.data.ArchiveEdit.zipRename(zip, oldName, newName, prefsStore.prefs.value.archiveBackup) }.getOrDefault(false)
+            }
+            _busy.value = null
+            if (ok) refreshPane(index)
+            _messages.tryEmit(if (ok) "已重命名压缩包条目" else "重命名失败（加密包不可写或目标重名）")
+        }
+    }
+
+    fun extractArchiveEntries(zip: File, names: List<String>, dest: File) {
+        if (names.isEmpty() || _busy.value != null) return
+        viewModelScope.launch {
+            _busy.value = OpState("正在解压…", "", 0, names.size.toLong())
+            val result = withContext(Dispatchers.IO) {
+                runCatching { com.suibian.sunfile.data.ZipArchive.extract(zip, names, dest, onProgress = { p ->
+                    _busy.value = OpState("正在解压…", p.currentFile, p.done.toLong(), p.total.toLong())
+                }) }
+            }
+            _busy.value = null
+            refreshAll()
+            _messages.tryEmit(result.fold({ "已解压 ${it.size} 项到 ${dest.name.ifEmpty { "/" }}" }, { "解压失败：${it.message}" }))
+        }
+    }
+
     fun zipDeleteEntries(zip: File, names: List<String>, onDone: () -> Unit = {}) {
         if (names.isEmpty() || _busy.value != null) return
         viewModelScope.launch {
