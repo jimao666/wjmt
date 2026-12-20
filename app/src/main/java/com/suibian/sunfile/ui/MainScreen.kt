@@ -648,6 +648,24 @@ fun MainScreen(
         openFile(file, origin)
     }
 
+    fun openArchiveEntry(entry: FileEntry, origin: Offset) {
+        val path = entry.path.removePrefix("zip://")
+        val zip = File(path.substringBefore("!/"))
+        val inner = path.substringAfter("!/").trimEnd('/')
+        scope.launch {
+            runCatching {
+                withContext(Dispatchers.IO) {
+                    val bytes = com.suibian.sunfile.data.Archives.readEntry(
+                        zip, inner, maxBytes = 64L * 1024 * 1024
+                    )
+                    File.createTempFile("archive-entry-", "-${File(inner).name}", context.cacheDir)
+                        .apply { writeBytes(bytes) }
+                }
+            }.onSuccess { openFromList(it, origin) }
+                .onFailure { Toast.makeText(context, "无法预览压缩包条目：${it.message}", Toast.LENGTH_LONG).show() }
+        }
+    }
+
     /*
      * 打开文件即「进入页面」。
      *
