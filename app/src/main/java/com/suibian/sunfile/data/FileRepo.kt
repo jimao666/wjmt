@@ -16,10 +16,8 @@ import java.nio.charset.Charset
 import java.nio.charset.CodingErrorAction
 import java.security.MessageDigest
 import java.util.Locale
-import java.util.zip.GZIPInputStream
 import java.util.zip.ZipEntry
 import java.util.zip.ZipFile
-import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
 
 /** 目录读取结果：目录受系统限制时给出可读提示，而不是直接抛错 */
@@ -133,12 +131,12 @@ object FileRepo {
         val path = dir.absolutePath
         val preferShell = probe == PathState.DENIED || path == "/" || path in SYSTEM_ROOTS ||
             (isSystemRestricted(dir) && !dir.canRead())
-        if (Shell.shellReady && preferShell) {
-            val viaShell = Shell.list(path, showHidden)
-            if (viaShell != null && (viaShell.isNotEmpty() || !dir.canRead())) {
-                return DirListing(sort(viaShell, sort), false, null)
-            }
-        }
+if (Shell.shellReady && preferShell) {
+    val viaShell = Shell.list(path, showHidden)
+    if (viaShell != null) {
+        return DirListing(sort(viaShell, sort), false, null)
+    }
+}
 
         val names: Array<String>? = try {
             dir.list()
@@ -591,26 +589,40 @@ object FileRepo {
         head: ByteArray,
         tailFrom: Long,
         bom: Boolean = false
+    ): Boolean = writeHeadAndTail(file, file, head, tailFrom, bom)
+
+    /**
+     * Writes [head] followed by the untouched tail of [source] to [destination].
+     * The source and destination may be the same file, but need not be: this is
+     * required by partial Save As, where the destination does not exist yet.
+     */
+    fun writeHeadAndTail(
+        source: File,
+        destination: File,
+        head: ByteArray,
+        tailFrom: Long,
+        bom: Boolean = false
     ): Boolean = runCatching {
-        val tmp = File(file.parentFile, ".${file.name}.suntmp")
-        val executable = runCatching { file.canExecute() }.getOrDefault(false)
-        FileInputStream(file).use { input ->
+        val tmp = File(destination.parentFile, ".${destination.name}.suntmp")
+        val sourceLength = source.length()
+        val executable = runCatching { source.canExecute() }.getOrDefault(false)
+        FileInputStream(source).use { input ->
             FileOutputStream(tmp).use { out ->
                 if (bom) out.write(byteArrayOf(0xEF.toByte(), 0xBB.toByte(), 0xBF.toByte()))
                 out.write(head)
-                if (tailFrom < file.length()) {
-                    input.channel.position(tailFrom)
+                if (tailFrom < sourceLength) {
+                    input.channel.position(tailFrom.coerceAtLeast(0L))
                     input.copyTo(out, 128 * 1024)
                 }
                 out.flush()
                 out.fd.sync()
             }
         }
-        if (!tmp.renameTo(file)) {
-            tmp.copyTo(file, overwrite = true)
+        if (!tmp.renameTo(destination)) {
+            tmp.copyTo(destination, overwrite = true)
             tmp.delete()
         }
-        runCatching { if (executable) file.setExecutable(true) }
+        runCatching { if (executable) destination.setExecutable(true) }
         true
     }.getOrDefault(false)
 
@@ -743,7 +755,9 @@ object FileRepo {
         val isDir: Boolean,
         val size: Long,
         val compressed: Long,
-        val time: Long
+        val time: Long,
+        /** 该条目是否加密；加密条目在双面板里不能直接预览 */
+        val encrypted: Boolean = false
     )
 
     // ---------------- 压缩包：zip / tar / tar.gz / gz ----------------
@@ -766,78 +780,6 @@ object FileRepo {
     fun archiveEntries(file: File, password: String? = null): List<ZipItem> =
         Archives.entries(file, password)
 
-    private fun openTar(file: File): java.io.InputStream {
-        val ext = FileKinds.extensionOf(file)
-        val raw = BufferedInputStream(FileInputStream(file), 128 * 1024)
-        return if (ext in setOf("tar.gz", "tgz") || ext == "gz") GZIPInputStream(raw, 128 * 1024) else raw
-    }
-
-    /** 极简 tar 解析：只读名字、大小、类型，足够列目录与解压 */
-    private fun tarEntries(input: java.io.InputStream): List<ZipItem> {
-        val list = ArrayList<ZipItem>()
-        input.use { stream ->
-            val header = ByteArray(512)
-            var longName: String? = null
-            while (list.size < 50_000) {
-                if (!readFully(stream, header, 512)) break
-                if (header.all { it == 0.toByte() }) break
-                var name = cString(header, 0, 100)
-                val prefix = cString(header, 345, 155)
-                if (prefix.isNotEmpty()) name = "$prefix/$name"
-                val size = cString(header, 124, 12).trim().toLongOrNull(8) ?: 0L
-                val type = header[156].toInt().toChar()
-                val dataBlocks = ((size + 511) / 512)
-
-                when (type) {
-                    'L' -> {
-                        val buf = ByteArray(minOf(size, 4096L).toInt())
-                        readFully(stream, buf, buf.size)
-                        longName = String(buf, Charsets.UTF_8).trimEnd('\u0000')
-                        skipFully(stream, dataBlocks * 512L - buf.size)
-                    }
-                    '5' -> {
-                        list.add(ZipItem(name.trimEnd('/') + "/", true, 0, 0, 0))
-                        skipFully(stream, dataBlocks * 512L)
-                    }
-                    '0', '\u0000', '7' -> {
-                        list.add(ZipItem(longName ?: name, false, size, size, 0))
-                        longName = null
-                        skipFully(stream, dataBlocks * 512L)
-                    }
-                    else -> skipFully(stream, dataBlocks * 512L)
-                }
-            }
-        }
-        return list
-    }
-
-    private fun readFully(input: java.io.InputStream, buf: ByteArray, len: Int): Boolean {
-        var read = 0
-        while (read < len) {
-            val n = input.read(buf, read, len - read)
-            if (n <= 0) return false
-            read += n
-        }
-        return true
-    }
-
-    private fun skipFully(input: java.io.InputStream, count: Long) {
-        var left = count
-        val buf = ByteArray(8192)
-        while (left > 0) {
-            val n = input.read(buf, 0, minOf(buf.size.toLong(), left).toInt())
-            if (n <= 0) return
-            left -= n
-        }
-    }
-
-    private fun cString(buf: ByteArray, offset: Int, length: Int): String {
-        var end = offset
-        val max = minOf(offset + length, buf.size)
-        while (end < max && buf[end] != 0.toByte()) end++
-        return String(buf, offset, end - offset, Charsets.UTF_8)
-    }
-
     fun readArchiveEntry(
         file: File,
         name: String,
@@ -845,41 +787,17 @@ object FileRepo {
         password: String? = null
     ): ByteArray = Archives.readEntry(file, name, maxBytes, password)
 
-    /** 顺序扫 tar，把命中条目的数据流交给回调；返回 true 表示已找到并停止 */
-    private fun scanTar(file: File, onEntry: (String, java.io.InputStream, Long) -> Boolean) {
-        openTar(file).use { stream ->
-            val header = ByteArray(512)
-            var longName: String? = null
-            while (true) {
-                if (!readFully(stream, header, 512)) return
-                if (header.all { it == 0.toByte() }) return
-                var name = cString(header, 0, 100)
-                val prefix = cString(header, 345, 155)
-                if (prefix.isNotEmpty()) name = "$prefix/$name"
-                val size = cString(header, 124, 12).trim().toLongOrNull(8) ?: 0L
-                val type = header[156].toInt().toChar()
-                val blocks = (size + 511) / 512 * 512
-                if (type == 'L') {
-                    val buf = ByteArray(minOf(size, 4096L).toInt())
-                    readFully(stream, buf, buf.size)
-                    longName = String(buf, Charsets.UTF_8).trimEnd('\u0000')
-                    skipFully(stream, blocks - buf.size)
-                    continue
-                }
-                val real = longName ?: name
-                longName = null
-                if (type != '5' && onEntry(real, stream, size)) return
-                skipFully(stream, blocks)
-            }
-        }
-    }
-
+    /**
+     * 解压单个条目。同名文件默认「重命名」而不是覆盖 —— 双面板里的解压
+     * 统一走 [com.suibian.sunfile.data.ArchiveJobs]，这里只服务于零散调用。
+     */
     fun extractArchiveEntry(
         archive: File,
         entryName: String,
         destDir: File,
-        password: String? = null
-    ): File = Archives.extractEntry(archive, entryName, destDir, password)
+        password: String? = null,
+        policy: ConflictPolicy = ConflictPolicy.RENAME
+    ): File? = Archives.extractEntry(archive, entryName, destDir, password, policy)
 
     fun extractArchive(
         archive: File,
@@ -887,63 +805,6 @@ object FileRepo {
         onProgress: (String, Int, Int) -> Unit,
         password: String? = null
     ): Int = Archives.extractAll(archive, destDir, password, onProgress)
-
-    /** tar 一遍流式解压：每个条目只读一次，不再为每个文件重新扫全包 */
-    private fun extractTarAll(archive: File, destDir: File, onProgress: (String, Int, Int) -> Unit): Int {
-        val destRoot = destDir.canonicalFile
-        var count = 0
-        openTar(archive).use { stream ->
-            val header = ByteArray(512)
-            var longName: String? = null
-            while (true) {
-                if (!readFully(stream, header, 512)) break
-                if (header.all { it == 0.toByte() }) break
-                var name = cString(header, 0, 100)
-                val prefix = cString(header, 345, 155)
-                if (prefix.isNotEmpty()) name = "$prefix/$name"
-                val size = cString(header, 124, 12).trim().toLongOrNull(8) ?: 0L
-                val type = header[156].toInt().toChar()
-                val blocks = (size + 511) / 512 * 512
-
-                if (type == 'L') {
-                    val buf = ByteArray(minOf(size, 4096L).toInt())
-                    readFully(stream, buf, buf.size)
-                    longName = String(buf, Charsets.UTF_8).trimEnd('\u0000')
-                    skipFully(stream, blocks - buf.size)
-                    continue
-                }
-                val real = longName ?: name
-                longName = null
-                val out = File(destDir, real)
-                if (!out.canonicalPath.startsWith(destRoot.path + File.separator) &&
-                    out.canonicalPath != destRoot.path
-                ) {
-                    throw IOException("压缩包包含非法路径：$real")
-                }
-                if (type == '5') {
-                    out.mkdirs()
-                    skipFully(stream, blocks)
-                } else {
-                    out.parentFile?.mkdirs()
-                    FileOutputStream(out).use { o -> copyN(stream, o, size) }
-                    skipFully(stream, blocks - size)
-                    onProgress(real, ++count, 0)
-                }
-            }
-        }
-        return count
-    }
-
-    private fun copyN(input: java.io.InputStream, out: java.io.OutputStream, count: Long) {
-        var left = count
-        val buf = ByteArray(128 * 1024)
-        while (left > 0) {
-            val n = input.read(buf, 0, minOf(buf.size.toLong(), left).toInt())
-            if (n <= 0) break
-            out.write(buf, 0, n)
-            left -= n
-        }
-    }
 
     fun zipEntries(file: File): List<ZipItem> = ZipFile(file).use { zf ->
         val list = ArrayList<ZipItem>()
