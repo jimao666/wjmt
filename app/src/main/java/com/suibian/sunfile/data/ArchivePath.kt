@@ -13,6 +13,9 @@ object ArchivePath {
     const val SCHEME = "zip://"
     const val SEPARATOR = "!/"
 
+    /** 解析结果：压缩包文件 + 包内前缀（目录不带首尾斜杠）+ 原始路径是否以斜杠结尾。 */
+    data class Parsed(val archive: File, val prefix: String, val trailingSlash: Boolean)
+
     fun isArchivePath(path: String): Boolean = path.startsWith(SCHEME)
 
     fun isLocal(path: String): Boolean = !isArchivePath(path)
