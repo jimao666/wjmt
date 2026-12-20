@@ -138,6 +138,7 @@ sealed interface DialogKind {
     data class Checksum(val file: File) : DialogKind
     data class Chmod(val file: File, val current: String?) : DialogKind
     data class ZipRename(val zip: File, val entry: String) : DialogKind
+    data class ArchiveDelete(val zip: File, val entries: List<String>, val pane: Int) : DialogKind
     data class Filter(val current: String) : DialogKind
     data class Goto(val current: String) : DialogKind
     data object About : DialogKind
