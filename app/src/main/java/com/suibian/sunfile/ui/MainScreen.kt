@@ -511,21 +511,6 @@ fun MainScreen(
         }
     }
 
-    fun openArchiveEntry(entry: FileEntry, origin: Offset) {
-        val path = entry.path.removePrefix("zip://")
-        val zipPath = path.substringBefore("!/")
-        val inner = path.substringAfter("!/").trimEnd('/')
-        val zip = File(zipPath)
-        if (entry.isDir) { vm.open(active, entry.path); return }
-        scope.launch {
-            val tmp = withContext(Dispatchers.IO) {
-                val bytes = com.suibian.sunfile.data.Archives.readEntry(zip, inner, maxBytes = 64L * 1024 * 1024)
-                File.createTempFile("archive-entry-", "-${File(inner).name}", context.cacheDir).apply { writeBytes(bytes) }
-            }
-            openFromList(tmp, origin)
-        }
-    }
-
     // 同一目录下的同类文件，供查看器左右滑动切换
     fun playlistOf(file: File, kind: FileKind): List<File> {
         val list = panes[active].entries
