@@ -4,6 +4,9 @@ import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.suibian.sunfile.data.AppPrefs
+import com.suibian.sunfile.data.ArchiveEdit
+import com.suibian.sunfile.data.Archives
+import com.suibian.sunfile.data.ZipArchive
 import com.suibian.sunfile.data.ClipItem
 import com.suibian.sunfile.data.FileEntry
 import com.suibian.sunfile.data.FileRepo
@@ -25,6 +28,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.io.IOException
 
 data class ArchiveLocation(val file: File, val prefix: String = "")
 
@@ -263,8 +267,12 @@ class FileManagerViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun loadArchive(index: Int, path: String, pushHistory: Boolean, selectAfter: Set<String>?, direction: Int) {
-        val archiveFile = File(path.removePrefix("zip://").substringBefore("!/"))
-        val prefix = path.substringAfter("!/", "").trim('/')
+        // zip://<absolute archive>!/<directory prefix>; keep the URI separator
+        // distinct from filesystem paths and normalize separators at the boundary.
+        val encoded = path.removePrefix("zip://")
+        val separator = encoded.indexOf("!/")
+        val archiveFile = File(if (separator >= 0) encoded.substring(0, separator) else encoded)
+        val prefix = if (separator >= 0) encoded.substring(separator + 2).replace('\\', '/').trim('/') else ""
         mutate(index) { it.copy(loading = true, error = null, notice = null, selected = emptySet(), firstLoad = it.entries.isEmpty()) }
         viewModelScope.launch {
             val result = withContext(Dispatchers.IO) {
@@ -273,9 +281,11 @@ class FileManagerViewModel(app: Application) : AndroidViewModel(app) {
                     val children = LinkedHashMap<String, FileEntry>()
                     val base = if (prefix.isEmpty()) "" else "$prefix/"
                     for (item in all) {
-                        val name = item.name.replace('\\', '/')
-                        if (!name.startsWith(base)) continue
-                        val rest = name.removePrefix(base).trimEnd('/')
+                        val name = item.name.replace('\\', '/').trimStart('/')
+                        val normalizedBase = base.trimStart('/')
+                        // normalizedBase always ends with '/', so startsWith already enforces a component boundary.
+                        if (!name.startsWith(normalizedBase)) continue
+                        val rest = name.removePrefix(normalizedBase).trimStart('/').trimEnd('/')
                         if (rest.isEmpty()) continue
                         val childName = rest.substringBefore('/')
                         val childPath = base + childName
@@ -532,12 +542,48 @@ class FileManagerViewModel(app: Application) : AndroidViewModel(app) {
         _clipboard.value = ClipItem(emptyList(), false)
     }
 
+    private data class ArchiveUri(val file: File, val entry: String)
+
+    private fun archiveUri(path: String): ArchiveUri? {
+        if (!path.startsWith("zip://")) return null
+        val encoded = path.removePrefix("zip://")
+        val sep = encoded.indexOf("!/")
+        if (sep < 0) return null
+        return ArchiveUri(File(encoded.substring(0, sep)), encoded.substring(sep + 2).replace('\\', '/').trim('/'))
+    }
+
+    private fun archiveEntriesFor(uri: ArchiveUri): List<String> {
+        val all = FileRepo.archiveEntries(uri.file)
+        val prefix = uri.entry.trimEnd('/').let { if (it.isEmpty()) "" else "$it/" }
+        return all.asSequence().filter { item ->
+            val n = item.name.replace('\\', '/').trimStart('/')
+            n == uri.entry || (prefix.isNotEmpty() && n.startsWith(prefix))
+        }.map { it.name }.toList()
+    }
+
+    private fun extractVirtual(path: String, destDir: File): Int {
+        val uri = archiveUri(path) ?: return 0
+        val names = archiveEntriesFor(uri)
+        if (names.isEmpty()) return 0
+        if (Archives.kindOf(uri.file) == Archives.Kind.ZIP) {
+            return ZipArchive.extract(uri.file, listOf(uri.entry), destDir).size
+        }
+        var count = 0
+        names.filterNot { it.endsWith('/') }.forEach { name ->
+            Archives.extractEntry(uri.file, name, destDir)
+            count++
+        }
+        return count
+    }
+
     fun paste() {
         val clip = _clipboard.value
         if (clip.paths.isEmpty() || _busy.value != null) return
         val destIndex = _active.value
-        val destDir = _panes.value[destIndex].currentDir
-        if (!destDir.isDirectory) {
+        val pane = _panes.value[destIndex]
+        val destArchive = pane.archive
+        val destDir = if (destArchive == null) pane.currentDir else null
+        if (destArchive == null && destDir?.isDirectory != true) {
             _messages.tryEmit("目标不是有效目录")
             return
         }
@@ -545,16 +591,49 @@ class FileManagerViewModel(app: Application) : AndroidViewModel(app) {
             _busy.value = OpState(if (clip.cut) "正在移动…" else "正在复制…")
             val fail = withContext(Dispatchers.IO) {
                 var err: String? = null
+                var changed = false
                 for (path in clip.paths) {
-                    val src = File(path)
-                    if (!src.exists()) continue
-                    if (src.isDirectory && FileRepo.isInside(src, destDir)) {
-                        err = "不能把文件夹复制到自身内部"
-                        break
-                    }
+                    val srcUri = archiveUri(path)
                     try {
-                        if (clip.cut) FileRepo.move(src, destDir) { n, d, t -> report(n, d, t) }
-                        else FileRepo.copy(src, destDir, prefsStore.prefs.value.keepFileTime) { n, d, t -> report(n, d, t) }
+                        if (destArchive != null) {
+                            if (Archives.kindOf(destArchive.file) != Archives.Kind.ZIP) throw IOException("仅支持写入 ZIP 压缩包")
+                            if (!ZipArchive.meta(destArchive.file).writable) throw IOException("目标 ZIP 压缩包不可写或已加密")
+                            if (srcUri != null && runCatching { srcUri.file.canonicalFile == destArchive.file.canonicalFile }.getOrDefault(false)) {
+                                throw IOException("不能把压缩包内条目复制回同一个压缩包")
+                            }
+                            if (srcUri == null && runCatching { File(path).canonicalFile == destArchive.file.canonicalFile }.getOrDefault(false)) {
+                                throw IOException("不能把压缩包复制到自身")
+                            }
+                            val temp = File(getApplication<Application>().cacheDir, "sun-paste-${System.nanoTime()}")
+                            if (!temp.mkdirs()) throw IOException("无法创建临时目录")
+                            try {
+                                if (srcUri != null) {
+                                    if (extractVirtual(path, temp) == 0) throw IOException("压缩包条目为空或无法读取")
+                                } else {
+                                    val src = File(path)
+                                    if (!src.exists()) continue
+                                    FileRepo.copy(src, temp, prefsStore.prefs.value.keepFileTime) { n, d, t -> report(n, d, t) }
+                                }
+                                val sources = temp.listFiles()?.toList().orEmpty()
+                                if (sources.isEmpty()) continue
+                                val added = ArchiveEdit.zipAdd(destArchive.file, sources, destArchive.prefix, prefsStore.prefs.value.archiveBackup)
+                                if (added == 0) throw IOException("无法添加到压缩包")
+                                changed = true
+                            } finally { FileRepo.delete(temp) }
+                        } else {
+                            val targetDir = destDir ?: throw IOException("目标不是有效目录")
+                            if (srcUri != null) {
+                                if (extractVirtual(path, targetDir) == 0) throw IOException("压缩包条目为空或无法读取")
+                                changed = true
+                            } else {
+                                val src = File(path)
+                                if (!src.exists()) continue
+                                if (src.isDirectory && FileRepo.isInside(src, targetDir)) throw IOException("不能把文件夹复制到自身内部")
+                                if (clip.cut) FileRepo.move(src, targetDir) { n, d, t -> report(n, d, t) }
+                                else FileRepo.copy(src, targetDir, prefsStore.prefs.value.keepFileTime) { n, d, t -> report(n, d, t) }
+                                changed = true
+                            }
+                        }
                     } catch (e: Exception) {
                         err = e.message ?: "操作失败"
                         break
@@ -563,7 +642,7 @@ class FileManagerViewModel(app: Application) : AndroidViewModel(app) {
                 err
             }
             _busy.value = null
-            if (clip.cut) _clipboard.value = ClipItem(emptyList(), false)
+            if (clip.cut && changed) _clipboard.value = ClipItem(emptyList(), false)
             refreshAll()
             _messages.tryEmit(fail ?: if (clip.cut) "移动完成" else "复制完成")
         }
@@ -580,8 +659,10 @@ class FileManagerViewModel(app: Application) : AndroidViewModel(app) {
     private fun transfer(paths: List<String>, cut: Boolean) {
         if (paths.isEmpty() || _busy.value != null) return
         val destIndex = 1 - _active.value
-        val destDir = _panes.value[destIndex].currentDir
-        if (!destDir.isDirectory) {
+        val destPane = _panes.value[destIndex]
+        val destArchive = destPane.archive
+        val destDir = destPane.currentDir
+        if (destArchive == null && !destDir.isDirectory) {
             _messages.tryEmit("另一栏不是有效目录")
             return
         }
@@ -590,19 +671,48 @@ class FileManagerViewModel(app: Application) : AndroidViewModel(app) {
             val fail = withContext(Dispatchers.IO) {
                 var err: String? = null
                 for (path in paths) {
-                    val src = File(path)
-                    if (!src.exists()) continue
-                    if (src.isDirectory && FileRepo.isInside(src, destDir)) {
-                        err = "不能把文件夹放到自身内部"
-                        break
-                    }
-                    if (src.parentFile?.absolutePath == destDir.absolutePath) {
-                        err = "源目录与目标目录相同"
-                        break
-                    }
+                    val srcUri = archiveUri(path)
                     try {
-                        if (cut) FileRepo.move(src, destDir) { n, d, t -> report(n, d, t) }
-                        else FileRepo.copy(src, destDir, prefsStore.prefs.value.keepFileTime) { n, d, t -> report(n, d, t) }
+                        if (destArchive != null) {
+                            if (cut) throw IOException("写入压缩包不支持移动，请使用复制")
+                            if (Archives.kindOf(destArchive.file) != Archives.Kind.ZIP) throw IOException("仅支持写入 ZIP 压缩包")
+                            if (!ZipArchive.meta(destArchive.file).writable) throw IOException("目标 ZIP 压缩包不可写或已加密")
+                            if (srcUri != null && runCatching { srcUri.file.canonicalFile == destArchive.file.canonicalFile }.getOrDefault(false)) {
+                                throw IOException("不能把压缩包内条目复制回同一个压缩包")
+                            }
+                            if (srcUri == null && runCatching { File(path).canonicalFile == destArchive.file.canonicalFile }.getOrDefault(false)) {
+                                throw IOException("不能把压缩包复制到自身")
+                            }
+                            val temp = File(getApplication<Application>().cacheDir, "sun-transfer-${System.nanoTime()}")
+                            if (!temp.mkdirs()) throw IOException("无法创建临时目录")
+                            try {
+                                if (srcUri != null) {
+                                    if (extractVirtual(path, temp) == 0) throw IOException("压缩包条目为空或无法读取")
+                                } else {
+                                    val src = File(path)
+                                    if (!src.exists()) continue
+                                    FileRepo.copy(src, temp, prefsStore.prefs.value.keepFileTime) { n, d, t -> report(n, d, t) }
+                                }
+                                val added = ArchiveEdit.zipAdd(destArchive.file, temp.listFiles()?.toList().orEmpty(), destArchive.prefix, prefsStore.prefs.value.archiveBackup)
+                                if (added == 0) throw IOException("无法添加到压缩包")
+                            } finally { FileRepo.delete(temp) }
+                        } else if (srcUri != null) {
+                            if (cut) throw IOException("压缩包内条目不支持移动，请使用复制")
+                            if (extractVirtual(path, destDir) == 0) throw IOException("压缩包条目为空或无法读取")
+                        } else {
+                            val src = File(path)
+                            if (!src.exists()) continue
+                            if (src.isDirectory && FileRepo.isInside(src, destDir)) {
+                                err = "不能把文件夹放到自身内部"
+                                break
+                            }
+                            if (src.parentFile?.absolutePath == destDir.absolutePath) {
+                                err = "源目录与目标目录相同"
+                                break
+                            }
+                            if (cut) FileRepo.move(src, destDir) { n, d, t -> report(n, d, t) }
+                            else FileRepo.copy(src, destDir, prefsStore.prefs.value.keepFileTime) { n, d, t -> report(n, d, t) }
+                        }
                     } catch (e: Exception) {
                         err = e.message ?: "操作失败"
                         break
@@ -613,7 +723,7 @@ class FileManagerViewModel(app: Application) : AndroidViewModel(app) {
             _busy.value = null
             mutate(_active.value) { it.copy(selected = emptySet()) }
             refreshAll()
-            val destName = destDir.name.ifEmpty { "/" }
+            val destName = (destArchive?.file?.name ?: destDir.name).ifEmpty { "/" }
             _messages.tryEmit(fail ?: if (cut) "已移动到 $destName" else "已复制到 $destName")
         }
     }
@@ -1080,9 +1190,20 @@ class FileManagerViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             _busy.value = OpState("正在解压…", "", 0, names.size.toLong())
             val result = withContext(Dispatchers.IO) {
-                runCatching { com.suibian.sunfile.data.ZipArchive.extract(zip, names, dest, onProgress = { p ->
-                    _busy.value = OpState("正在解压…", p.currentFile, p.done.toLong(), p.total.toLong())
-                }) }
+                runCatching {
+                    if (Archives.kindOf(zip) == Archives.Kind.ZIP) {
+                        ZipArchive.extract(zip, names, dest, onProgress = { p ->
+                            _busy.value = OpState("正在解压…", p.currentFile, p.done.toLong(), p.total.toLong())
+                        }).size
+                    } else {
+                        var count = 0
+                        names.forEach { name ->
+                            Archives.extractEntry(zip, name, dest)
+                            _busy.value = OpState("正在解压…", name, (++count).toLong(), names.size.toLong())
+                        }
+                        count
+                    }
+                }
             }
             _busy.value = null
             refreshAll()
