@@ -5,7 +5,11 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.suibian.sunfile.data.AppPrefs
 import com.suibian.sunfile.data.ArchiveEdit
+import com.suibian.sunfile.data.ArchiveJobs
+import com.suibian.sunfile.data.ArchivePath
 import com.suibian.sunfile.data.Archives
+import com.suibian.sunfile.data.ConflictPolicy
+import com.suibian.sunfile.data.OpLogLine
 import com.suibian.sunfile.data.ZipArchive
 import com.suibian.sunfile.data.ClipItem
 import com.suibian.sunfile.data.FileEntry
@@ -74,8 +78,19 @@ data class OpState(
     val progress: Float get() = if (total <= 0) 0f else (done.toFloat() / total).coerceIn(0f, 1f)
 }
 
-/** 被取消的解压：目标目录 + 本次新产生的顶层条目，供「保留 / 清理」选择 */
-data class CancelledExtract(val destDir: String, val created: List<String>)
+/**
+ * 一次压缩包操作的界面状态：进度条 + 可滚动日志。
+ * 解压、打包、添加到压缩包共用，弹窗里直接渲染 [lines]。
+ */
+data class ArchiveJobState(
+    val title: String,
+    val destDir: File? = null,
+    val policy: ConflictPolicy = ConflictPolicy.OVERWRITE,
+    val lines: List<String> = emptyList(),
+    val running: Boolean = true,
+    val ok: Boolean = true,
+    val written: List<File> = emptyList()
+)
 
 data class SearchResult(val entry: FileEntry, val relative: String)
 
@@ -127,8 +142,10 @@ class FileManagerViewModel(app: Application) : AndroidViewModel(app) {
 
     private var searchJob: Job? = null
     private var busyJob: Job? = null
-    private val _cancelledExtract = MutableStateFlow<CancelledExtract?>(null)
-    val cancelledExtract: StateFlow<CancelledExtract?> = _cancelledExtract
+    private val _archiveJob = MutableStateFlow<ArchiveJobState?>(null)
+    /** 会话内的压缩包密码：加密包只需输一次，同一次运行里打开别的目录也不再问 */
+    private val archivePasswords = HashMap<String, String>()
+    val archiveJob: StateFlow<ArchiveJobState?> = _archiveJob
     private var lastProgressTs = 0L
     private var initialized = false
 
@@ -208,7 +225,7 @@ class FileManagerViewModel(app: Application) : AndroidViewModel(app) {
         direction: Int = 0
     ) {
         val dir = File(path)
-        if (path.startsWith("zip://")) {
+        if (ArchivePath.isArchivePath(path)) {
             loadArchive(index, path, pushHistory, selectAfter, direction)
             return
         }
@@ -269,39 +286,37 @@ class FileManagerViewModel(app: Application) : AndroidViewModel(app) {
     private fun loadArchive(index: Int, path: String, pushHistory: Boolean, selectAfter: Set<String>?, direction: Int) {
         // zip://<absolute archive>!/<directory prefix>; keep the URI separator
         // distinct from filesystem paths and normalize separators at the boundary.
-        val encoded = path.removePrefix("zip://")
-        val separator = encoded.indexOf("!/")
-        val archiveFile = File(if (separator >= 0) encoded.substring(0, separator) else encoded)
-        val prefix = if (separator >= 0) encoded.substring(separator + 2).replace('\\', '/').trim('/') else ""
+        val parsed = ArchivePath.parse(path)
+        if (parsed == null) {
+            mutate(index) { it.copy(loading = false, firstLoad = false, error = "无法识别的压缩包路径", restricted = true) }
+            return
+        }
+        val archiveFile = parsed.archive
+        val prefix = parsed.prefix
         mutate(index) { it.copy(loading = true, error = null, notice = null, selected = emptySet(), firstLoad = it.entries.isEmpty()) }
         viewModelScope.launch {
             val result = withContext(Dispatchers.IO) {
                 runCatching {
-                    val all = FileRepo.archiveEntries(archiveFile)
+                    val all = FileRepo.archiveEntries(archiveFile, archivePasswords[archiveFile.absolutePath])
                     val children = LinkedHashMap<String, FileEntry>()
                     val base = if (prefix.isEmpty()) "" else "$prefix/"
+                    val normalizedBase = base.trimStart('/')
+                    val writable = ArchivePath.isWritable(archiveFile)
                     for (item in all) {
                         val name = item.name.replace('\\', '/').trimStart('/')
-                        val normalizedBase = base.trimStart('/')
                         // normalizedBase always ends with '/', so startsWith already enforces a component boundary.
                         if (!name.startsWith(normalizedBase)) continue
                         val rest = name.removePrefix(normalizedBase).trimStart('/').trimEnd('/')
                         if (rest.isEmpty()) continue
                         val childName = rest.substringBefore('/')
-                        val childPath = base + childName
                         val dir = rest.contains('/') || item.isDir
-                        val entryName = if (dir) "$childName/" else childName
-                        val fullName = base + entryName
-                        val key = "zip://${archiveFile.absolutePath}!/$fullName"
-                        val virtual = File(key)
+                        val virtual = File(ArchivePath.build(archiveFile, base + childName, dir))
                         val old = children[childName]
                         if (old == null || dir) children[childName] = FileEntry(
                             file = virtual, name = childName, isDir = dir,
                             size = if (dir) 0 else item.size, lastModified = item.time,
                             isHidden = childName.startsWith('.'), canRead = true,
-                            canWrite = if (com.suibian.sunfile.data.Archives.kindOf(archiveFile) == com.suibian.sunfile.data.Archives.Kind.ZIP) {
-                                com.suibian.sunfile.data.ZipArchive.meta(archiveFile).writable
-                            } else false
+                            canWrite = writable, encrypted = item.encrypted
                         )
                     }
                     FileRepo.sort(children.values.toList(), prefsStore.prefs.value.sort)
@@ -324,9 +339,17 @@ class FileManagerViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun openArchive(file: File, index: Int = _active.value) {
-        val path = "zip://${file.absolutePath}!/"
-        load(index, path, record = false, pushHistory = true)
+        load(index, ArchivePath.build(file), record = false, pushHistory = true)
     }
+
+    /** 记下用户输入的压缩包密码并重新读一次当前目录。 */
+    fun setArchivePassword(file: File, password: String) {
+        archivePasswords[file.absolutePath] = password
+        val paneIndex = _panes.value.indexOfFirst { it.archive?.file?.absolutePath == file.absolutePath }
+        if (paneIndex >= 0) refreshPane(paneIndex)
+    }
+
+    fun archivePasswordOf(file: File): String? = archivePasswords[file.absolutePath]
 
     fun goBack(index: Int = _active.value) {
         val p = _panes.value[index]
@@ -346,8 +369,14 @@ class FileManagerViewModel(app: Application) : AndroidViewModel(app) {
         val p = _panes.value[index]
         val archive = p.archive
         if (archive != null) {
-            val parent = archive.prefix.substringBeforeLast('/', "")
-            val target = if (parent.isEmpty()) "zip://${archive.file.absolutePath}!/" else "zip://${archive.file.absolutePath}!/$parent/"
+            // 包内目录：先退到上一层。已经在包的根目录时，退到压缩包所在的本地目录，
+            // 和普通文件夹的「上一级」手感一致，而不是卡在 zip:// 根上。
+            val parent = ArchivePath.parentPrefix(archive.prefix)
+            val target = if (archive.prefix.isEmpty()) {
+                archive.file.parentFile?.absolutePath ?: return
+            } else {
+                ArchivePath.build(archive.file, parent, directory = parent.isNotEmpty())
+            }
             load(index, target, record = true, pushHistory = true, direction = -1)
             return
         }
@@ -430,6 +459,11 @@ class FileManagerViewModel(app: Application) : AndroidViewModel(app) {
 
     fun selectOnly(entry: FileEntry, index: Int = _active.value) {
         mutate(index) { it.copy(selected = setOf(entry.path)) }
+    }
+
+    /** 按路径批量选中（解压/添加完成后高亮新条目用） */
+    fun selectOnly(paths: Collection<String>, index: Int = _active.value) {
+        mutate(index) { it.copy(selected = paths.toSet()) }
     }
 
     fun selectAll(index: Int = _active.value) {
@@ -545,11 +579,8 @@ class FileManagerViewModel(app: Application) : AndroidViewModel(app) {
     private data class ArchiveUri(val file: File, val entry: String)
 
     private fun archiveUri(path: String): ArchiveUri? {
-        if (!path.startsWith("zip://")) return null
-        val encoded = path.removePrefix("zip://")
-        val sep = encoded.indexOf("!/")
-        if (sep < 0) return null
-        return ArchiveUri(File(encoded.substring(0, sep)), encoded.substring(sep + 2).replace('\\', '/').trim('/'))
+        val parsed = ArchivePath.parse(path) ?: return null
+        return ArchiveUri(parsed.archive, parsed.prefix)
     }
 
     private fun archiveEntriesFor(uri: ArchiveUri): List<String> {
@@ -644,6 +675,18 @@ class FileManagerViewModel(app: Application) : AndroidViewModel(app) {
             _busy.value = null
             if (clip.cut && changed) _clipboard.value = ClipItem(emptyList(), false)
             refreshAll()
+            // 粘贴到本地目录时把新条目选中并滚到可见位置
+            if (fail == null && changed && destArchive == null && destDir != null) {
+                val names = clip.paths.map {
+                    ArchivePath.parse(it)?.prefix?.substringAfterLast('/')?.ifEmpty { File(it).name }
+                        ?: File(it).name
+                }
+                val hits = names.map { File(destDir, it) }.filter { it.exists() }.map { it.absolutePath }
+                if (hits.isNotEmpty()) {
+                    mutate(destIndex) { it.copy(selected = hits.toSet()) }
+                    WangJiScrollTarget.to(hits.first())
+                }
+            }
             _messages.tryEmit(fail ?: if (clip.cut) "移动完成" else "复制完成")
         }
     }
@@ -724,13 +767,22 @@ class FileManagerViewModel(app: Application) : AndroidViewModel(app) {
             mutate(_active.value) { it.copy(selected = emptySet()) }
             refreshAll()
             val destName = (destArchive?.file?.name ?: destDir.name).ifEmpty { "/" }
+            // 复制/移动完成后把新条目滚到可见位置并高亮，而不是等半秒去猜「最后一个」
+            if (fail == null) {
+                val sourceNames = paths.map { File(it).name }
+                if (destArchive != null) {
+                    revealInArchive(destIndex, destArchive.prefix, sourceNames)
+                } else {
+                    val hits = sourceNames.map { File(destDir, it) }.filter { it.exists() }.map { it.absolutePath }
+                    if (hits.isNotEmpty()) {
+                        setActive(destIndex)
+                        mutate(destIndex) { it.copy(selected = hits.toSet()) }
+                        WangJiScrollTarget.to(hits.first())
+                    }
+                }
+            }
             _messages.tryEmit(fail ?: if (cut) "已移动到 $destName" else "已复制到 $destName")
         }
-    }
-
-    /** 解压到当前栏目录 */
-    fun extractHere(file: File) {
-        extractArchive(file, activePaneState.currentDir)
     }
 
     private fun report(name: String, done: Long, total: Long) {
@@ -819,6 +871,23 @@ class FileManagerViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun rename(path: String, newName: String, onDone: () -> Unit = {}) {
+        // 压缩包内条目改名要改包内路径，不能当成本地文件重命名
+        val archived = ArchivePath.parse(path)
+        if (archived != null) {
+            viewModelScope.launch {
+                val oldName = archived.prefix
+                val parent = ArchivePath.parentPrefix(oldName)
+                val target = ArchivePath.childPrefix(parent, newName.trim().trimEnd('/'))
+                val backup = prefsStore.prefs.value.archiveBackup
+                val ok = withContext(Dispatchers.IO) {
+                    runCatching { ArchiveEdit.zipRename(archived.archive, oldName, target, backup) }.getOrDefault(false)
+                }
+                refreshAll()
+                onDone()
+                _messages.tryEmit(if (ok) "重命名成功" else "重命名失败，检查名称是否重复")
+            }
+            return
+        }
         viewModelScope.launch {
             val err = withContext(Dispatchers.IO) {
                 runCatching { FileRepo.rename(File(path), newName) }.exceptionOrNull()?.message
@@ -930,7 +999,7 @@ class FileManagerViewModel(app: Application) : AndroidViewModel(app) {
     }.getOrNull()
 
     fun create(createDir: Boolean, name: String, onDone: (File?) -> Unit = {}) {
-        val parent = activePaneState.currentDir
+        val parent = localDirOfPane()
         viewModelScope.launch {
             var created: File? = null
             val err = withContext(Dispatchers.IO) {
@@ -939,48 +1008,214 @@ class FileManagerViewModel(app: Application) : AndroidViewModel(app) {
                 }.exceptionOrNull()?.message
             }
             refresh()
+            // 压缩包在另一栏时，当前栏是本地目录：已有的重读逻辑就是对的目标
             onDone(created)
+            created?.let { f -> com.suibian.sunfile.ui.WangJiScrollTarget.to(f.absolutePath) }
             _messages.tryEmit(err ?: if (createDir) "文件夹已创建" else "文件已创建")
         }
     }
 
     // ---------------- 压缩包 ----------------
 
-    fun extractArchive(
+    /**
+     * 在当前栏新建文件/文件夹。
+     *
+     * 这一栏在压缩包里时，直接写进压缩包（空文件或目录条目），不再悄悄落到
+     * 压缩包所在的本地目录 —— 用户在包里点「新建」，期望看到的东西在包里。
+     */
+    fun createInPane(createDir: Boolean, name: String, onDone: (String?) -> Unit = {}) {
+        val pane = activePaneState
+        val archive = pane.archive
+        if (archive == null) {
+            create(createDir, name) { onDone(it?.absolutePath) }
+            return
+        }
+        if (_busy.value != null) return
+        val trimmed = name.trim()
+        if (trimmed.isEmpty()) return
+        val prefix = archive.prefix.trim('/')
+        val entryName = if (prefix.isEmpty()) trimmed else "$prefix/$trimmed"
+        viewModelScope.launch {
+            _busy.value = OpState("正在写入压缩包…", entryName, 0, 1)
+            val err = withContext(Dispatchers.IO) {
+                runCatching {
+                    val ok = if (createDir) {
+                        // 目录用带斜杠的空条目表示，和常见压缩工具一致
+                        ArchiveEdit.zipAddBytes(
+                            archive.file,
+                            listOf("${entryName.trimEnd('/')}/" to ByteArray(0)),
+                            prefsStore.prefs.value.archiveBackup
+                        )
+                    } else {
+                        ArchiveEdit.zipAddBytes(
+                            archive.file,
+                            listOf(entryName to ByteArray(0)),
+                            prefsStore.prefs.value.archiveBackup
+                        )
+                    }
+                    if (!ok) throw IOException("写入失败，压缩包可能已加密或只读")
+                }.exceptionOrNull()?.message
+            }
+            _busy.value = null
+            if (err == null) {
+                refreshPane(_active.value)
+                revealInArchive(_active.value, prefix, listOf(trimmed))
+            }
+            onDone(if (err == null) null else err)
+            _messages.tryEmit(err ?: if (createDir) "已在压缩包内创建文件夹" else "已在压缩包内创建文件")
+        }
+    }
+
+    /**
+     * 当前栏的本地落到目录。
+     *
+     * 双面板里压缩包也是一栏：这一栏在包里时，真实本地目录是「压缩包所在目录」。
+     * 所以「解压到当前」「在此新建」「压缩到此处」都走这里，不会往 zip:// 虚拟路径写。
+     */
+    fun localDirOfPane(index: Int = _active.value): File {
+        val p = _panes.value[index]
+        return p.archive?.file?.parentFile ?: p.currentDir
+    }
+
+    // ---- 压缩包任务：进度 + 日志（解压 / 打包 / 添加共用） ----
+
+    /** 追加一行任务日志；只保留最近 400 行，长任务不会把内存撑爆。 */
+    fun appendArchiveLog(text: String, ok: Boolean = true) {
+        val cur = _archiveJob.value ?: return
+        val lines = if (cur.lines.size >= 400) cur.lines.takeLast(399) + text else cur.lines + text
+        _archiveJob.value = cur.copy(lines = lines, ok = cur.ok && ok)
+    }
+
+    /** 开始一个新任务：弹窗从这一步拿到标题与初始日志。 */
+    fun beginArchiveJob(title: String, destDir: File?, policy: ConflictPolicy = ConflictPolicy.OVERWRITE) {
+        _archiveJob.value = ArchiveJobState(title = title, destDir = destDir, policy = policy)
+    }
+
+    fun finishArchiveJob(written: List<File> = emptyList()) {
+        val cur = _archiveJob.value ?: return
+        _archiveJob.value = cur.copy(running = false, written = written)
+    }
+
+    fun dismissArchiveJob() {
+        _archiveJob.value = null
+    }
+
+    /**
+     * 解压到指定目录（双面板的「解压到当前 / 解压到对面」）。
+     *
+     * 解压完成后：
+     * - 自动刷新两栏；
+     * - 目标栏若正停在这个目录，滚动并高亮刚写出的文件。
+     *
+     * @param names null 表示整个压缩包，非空表示只解这几个条目（目录按前缀展开）
+     */
+    fun extractTo(
+        index: Int,
         archive: File,
         destDir: File,
-        password: String? = null,
-        onDone: () -> Unit = {}
+        policy: ConflictPolicy,
+        names: List<String>? = null,
+        password: String? = null
     ) {
         if (_busy.value != null) return
+        beginArchiveJob(if (names == null) "解压" else "解压选中项", destDir, policy)
         busyJob = viewModelScope.launch {
-            val before = withContext(Dispatchers.IO) {
-                runCatching { destDir.list()?.toSet() ?: emptySet() }.getOrDefault(emptySet())
-            }
             _busy.value = OpState("正在解压…", "", 0, 0, canCancel = true)
             val result = withContext(Dispatchers.IO) {
                 runCatching {
-                    FileRepo.extractArchive(archive, destDir, { name, done, total ->
+                    val progress: (String, Int, Int) -> Unit = { name, done, total ->
                         if (!isActive) throw kotlinx.coroutines.CancellationException("已取消")
                         _busy.value = OpState("正在解压…", name, done.toLong(), total.toLong(), canCancel = true)
-                    }, password)
+                    }
+                    val logger: (OpLogLine) -> Unit = { appendArchiveLog(it.text, it.ok) }
+                    if (names == null) {
+                        ArchiveJobs.extractAll(archive, destDir, policy, password, progress, logger) { !isActive }
+                    } else {
+                        ArchiveJobs.extractEntries(archive, names, destDir, policy, password, progress, logger) { !isActive }
+                    }
                 }
             }
             _busy.value = null
             busyJob = null
             if (result.exceptionOrNull() is kotlinx.coroutines.CancellationException) {
-                val after = withContext(Dispatchers.IO) {
-                    runCatching { destDir.list()?.toSet() ?: emptySet() }.getOrDefault(emptySet())
-                }
-                _cancelledExtract.value = CancelledExtract(destDir.absolutePath, (after - before).toList())
+                appendArchiveLog("已取消", ok = false)
+                finishArchiveJob()
                 refreshAll()
-                onDone()
                 return@launch
             }
+            val written = result.getOrNull().orEmpty()
+            finishArchiveJob(written)
             refreshAll()
-            onDone()
-            _messages.tryEmit(result.fold({ "已解压 ${it} 个文件" }, { it.message ?: "解压失败" }))
+            if (written.isNotEmpty()) {
+                // 目标栏正好停在这个目录时才滚动高亮，否则会把用户拽到别的路径去
+                val destPath = destDir.absolutePath
+                val onTarget = (0..1).firstOrNull { _panes.value[it].path == destPath }
+                if (onTarget != null) {
+                    revealFiles(onTarget, destDir, written.map { it.name })
+                }
+            }
+            _messages.tryEmit(
+                result.fold(
+                    { "已解压 ${it.size} 个文件到 ${destDir.name.ifEmpty { "/" }}" },
+                    { e -> "解压失败：${e.message}" }
+                )
+            )
         }
+    }
+
+    /**
+     * 把另一栏选中的本地文件加进当前栏正在浏览的压缩包（不切换栏，不新建页面）。
+     *
+     * @param index 目标栏（正在浏览压缩包的那一栏）
+     */
+    fun addToArchive(index: Int, zip: File, sources: List<String>, targetPrefix: String) {
+        if (_busy.value != null) return
+        beginArchiveJob("添加到压缩包", null)
+        busyJob = viewModelScope.launch {
+            _busy.value = OpState("正在添加到压缩包…", "", 0, sources.size.toLong(), canCancel = true)
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val files = sources.filterNot { ArchivePath.isArchivePath(it) }.map { File(it) }
+                    if (files.isEmpty()) throw IOException("压缩包内条目不能直接添加，请先解压出来")
+                    ArchiveJobs.addToZip(zip, files, targetPrefix, prefsStore.prefs.value.archiveBackup) { line ->
+                        appendArchiveLog(line.text, line.ok)
+                    }
+                }
+            }
+            _busy.value = null
+            busyJob = null
+            finishArchiveJob()
+            result.onSuccess { count ->
+                if (count > 0) {
+                    // 只有目标栏正停在这个包里的这一层才需要重读；否则包内容变了也不必跳走
+                    val p = _panes.value[index]
+                    if (p.archive?.file?.absolutePath == zip.absolutePath) {
+                        refreshPane(index)
+                        appendArchiveLog("已刷新面板", ok = true)
+                        revealInArchive(index, targetPrefix, sources.map { File(it).name })
+                    }
+                }
+            }
+            _messages.tryEmit(
+                result.fold(
+                    { if (it > 0) "已添加 $it 个条目到 ${zip.name}" else "没有可添加的文件" },
+                    { e -> "添加失败：${e.message}" }
+                )
+            )
+        }
+    }
+
+    /** 在压缩包栏里滚动并高亮刚写入的条目（按当前前缀拼出虚拟路径）。 */
+    fun revealInArchive(index: Int, prefix: String, names: List<String>) {
+        val p = _panes.value[index]
+        val archive = p.archive?.file ?: return
+        val keys = names.mapNotNull { name ->
+            p.entries.firstOrNull { it.name == name }?.path
+                ?: archive.let { ArchivePath.build(it, ArchivePath.childPrefix(prefix, name)) }
+        }
+        if (keys.isEmpty()) return
+        mutate(index) { it.copy(selected = keys.toSet()) }
+        com.suibian.sunfile.ui.WangJiScrollTarget.to(keys.first())
     }
 
     /** 取消当前的解压/打包任务 */
@@ -988,39 +1223,8 @@ class FileManagerViewModel(app: Application) : AndroidViewModel(app) {
         busyJob?.cancel()
         busyJob = null
         _busy.value = null
-    }
-
-    fun dismissCancelledExtract() { _cancelledExtract.value = null }
-
-    fun cleanupCancelledExtract() {
-        val info = _cancelledExtract.value ?: return
-        _cancelledExtract.value = null
-        viewModelScope.launch(Dispatchers.IO) {
-            info.created.forEach { File(info.destDir, it).deleteRecursively() }
-            refreshAll()
-        }
-    }
-
-    fun compress(paths: List<String>, zipName: String, onDone: () -> Unit = {}) {
-        if (paths.isEmpty() || _busy.value != null) return
-        val destDir = activePaneState.currentDir
-        val name = if (zipName.endsWith(".zip", true)) zipName else "$zipName.zip"
-        viewModelScope.launch {
-            _busy.value = OpState("正在压缩…", "", 0, 0)
-            val result = withContext(Dispatchers.IO) {
-                runCatching {
-                    val dest = FileRepo.uniqueTarget(destDir, name)
-                    FileRepo.createZip(paths.map { File(it) }, dest) { n, done, total ->
-                        _busy.value = OpState("正在压缩…", n, done.toLong(), total.toLong())
-                    }
-                }
-            }
-            _busy.value = null
-            mutate(_active.value) { it.copy(selected = emptySet()) }
-            refreshAll()
-            onDone()
-            _messages.tryEmit(result.fold({ "已压缩 $it 个文件" }, { it.message ?: "压缩失败" }))
-        }
+        val cur = _archiveJob.value
+        if (cur != null && cur.running) _archiveJob.value = cur.copy(running = false, ok = false)
     }
 
     /** 按选定格式创建压缩包：zip / 7z / tar / tar.gz，可设级别与密码 */
@@ -1039,7 +1243,7 @@ class FileManagerViewModel(app: Application) : AndroidViewModel(app) {
         onDone: () -> Unit = {}
     ) {
         if (paths.isEmpty() || password.isBlank() || _busy.value != null) return
-        val destDir = activePaneState.currentDir
+        val destDir = localDirOfPane()
         val base = name.trim().ifEmpty { "archive" }
         val fileName = if (base.endsWith(".sunpq", true)) base else "$base.sunpq"
         viewModelScope.launch {
@@ -1091,10 +1295,12 @@ class FileManagerViewModel(app: Application) : AndroidViewModel(app) {
         onDone: () -> Unit = {}
     ) {
         if (paths.isEmpty() || _busy.value != null) return
-        val destDir = activePaneState.currentDir
+        val destDir = localDirOfPane()
         val base = name.trim().ifEmpty { "archive" }
         val fileName = if (base.endsWith(".${format.ext}", true)) base else "$base.${format.ext}"
         busyJob = viewModelScope.launch {
+            beginArchiveJob("压缩为 ${format.label}", destDir)
+            appendArchiveLog("→ ${paths.size} 项 → ${format.label}")
             _busy.value = OpState("正在打包…", "", 0, 0, canCancel = true)
             var before = 0L
             var after = 0L
@@ -1104,6 +1310,7 @@ class FileManagerViewModel(app: Application) : AndroidViewModel(app) {
                     val dest = FileRepo.uniqueTarget(destDir, fileName)
                     created = dest
                     before = paths.sumOf { com.suibian.sunfile.data.ArchiveEdit.treeSize(File(it)) }
+                    appendArchiveLog("输出：${dest.name}")
                     val count = if (format == com.suibian.sunfile.data.Archives.Format.ZIP) {
                         com.suibian.sunfile.data.ZipArchive.create(
                             paths.map { File(it) }, dest, level, password,
@@ -1118,6 +1325,7 @@ class FileManagerViewModel(app: Application) : AndroidViewModel(app) {
                             paths.map { File(it) }, dest, format, level, password
                         ) { n, done, total ->
                             _busy.value = OpState("正在打包…", n, done.toLong(), total.toLong(), canCancel = true)
+                            if (done == 1 || done == total) appendArchiveLog("· $n（$done/$total）")
                         }
                     }
                     after = dest.length()
@@ -1128,9 +1336,19 @@ class FileManagerViewModel(app: Application) : AndroidViewModel(app) {
             busyJob = null
             if (result.exceptionOrNull() is kotlinx.coroutines.CancellationException) {
                 created?.delete()
+                appendArchiveLog("已取消打包", ok = false)
+                finishArchiveJob()
                 _messages.tryEmit("已取消打包")
                 return@launch
             }
+            appendArchiveLog(
+                result.fold(
+                    { "✓ 已打包 $it 项（${com.suibian.sunfile.util.Fmt.size(after)}）" },
+                    { "✗ ${it.message ?: "打包失败"}" }
+                ),
+                ok = result.isSuccess
+            )
+            finishArchiveJob()
             val made = created
             if (result.isSuccess && made != null) {
                 // 打包完成后定位并高亮新压缩包
@@ -1185,32 +1403,6 @@ class FileManagerViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun extractArchiveEntries(zip: File, names: List<String>, dest: File) {
-        if (names.isEmpty() || _busy.value != null) return
-        viewModelScope.launch {
-            _busy.value = OpState("正在解压…", "", 0, names.size.toLong())
-            val result = withContext(Dispatchers.IO) {
-                runCatching {
-                    if (Archives.kindOf(zip) == Archives.Kind.ZIP) {
-                        ZipArchive.extract(zip, names, dest, onProgress = { p ->
-                            _busy.value = OpState("正在解压…", p.currentFile, p.done.toLong(), p.total.toLong())
-                        }).size
-                    } else {
-                        var count = 0
-                        names.forEach { name ->
-                            Archives.extractEntry(zip, name, dest)
-                            _busy.value = OpState("正在解压…", name, (++count).toLong(), names.size.toLong())
-                        }
-                        count
-                    }
-                }
-            }
-            _busy.value = null
-            refreshAll()
-            _messages.tryEmit(result.fold({ "已解压 $it 项到 ${dest.name.ifEmpty { "/" }}" }, { "解压失败：${it.message}" }))
-        }
-    }
-
     fun zipDeleteEntries(zip: File, names: List<String>, onDone: () -> Unit = {}) {
         if (names.isEmpty() || _busy.value != null) return
         viewModelScope.launch {
@@ -1251,20 +1443,6 @@ class FileManagerViewModel(app: Application) : AndroidViewModel(app) {
             _busy.value = null
             onDone(ok)
             _messages.tryEmit(if (ok) "已更新压缩包内的 $entry" else "写回失败")
-        }
-    }
-
-    fun zipAddFiles(zip: File, paths: List<String>, onDone: (Int) -> Unit = {}) {
-        if (paths.isEmpty() || _busy.value != null) return
-        viewModelScope.launch {
-            _busy.value = OpState("正在添加到压缩包…", "", 0, paths.size.toLong())
-            val backup = prefsStore.prefs.value.archiveBackup
-            val count = withContext(Dispatchers.IO) {
-                runCatching { com.suibian.sunfile.data.ArchiveEdit.zipAdd(zip, paths.map { File(it) }, backup = backup) }.getOrDefault(0)
-            }
-            _busy.value = null
-            onDone(count)
-            _messages.tryEmit(if (count > 0) "已添加 $count 个文件" else "没有可添加的文件")
         }
     }
 
@@ -1415,11 +1593,18 @@ class FileManagerViewModel(app: Application) : AndroidViewModel(app) {
         _search.value = _search.value.copy(running = false, finished = true)
     }
 
-    /** 跳到目录并批量选中（解压完成后高亮输出文件） */
+    /**
+     * 刷新目录并批量选中刚写出的条目（解压完成后高亮输出文件）。
+     *
+     * 目标栏本来就停在这个目录时不能压历史：`revealFiles` 过去无条件
+     * pushHistory，一次解压会在返回栈里多叠一层「同一个目录」。
+     */
     fun revealFiles(index: Int, dir: File, names: List<String>) {
-        setActive(index)
-        load(index, dir.absolutePath, record = true, pushHistory = true,
+        val p = _panes.value[index]
+        val sameDir = p.archive == null && p.path == dir.absolutePath
+        load(index, dir.absolutePath, record = false, pushHistory = !sameDir,
             selectAfter = names.map { File(dir, it).absolutePath }.toSet())
+        com.suibian.sunfile.ui.WangJiScrollTarget.to(names.firstOrNull()?.let { File(dir, it).absolutePath })
     }
 
     /** 从搜索结果跳回文件列表并选中 */
