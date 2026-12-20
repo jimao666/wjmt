@@ -26,12 +26,13 @@ import com.suibian.sunfile.ui.theme.SunColors
 import com.suibian.sunfile.ui.theme.SunShapes // 👈 补上了！
 import com.suibian.sunfile.util.Fmt
 
-/** 长按菜单中的一项 */
+/** 长按菜单中的一项；[enabled] 为 false 时置灰且不可点击 */
 class EntryAction(
     val icon: ImageVector,
     val label: String,
     val hint: String? = null,
     val danger: Boolean = false,
+    val enabled: Boolean = true,
     val onClick: () -> Unit
 )
 
@@ -98,13 +99,14 @@ fun EntryActionMenu(
                     maxItemsInEachRow = 4 
                 ) {
                     actions.forEach { action ->
+                        val enabled = action.enabled
                         Column(
                             horizontalAlignment = Alignment.CenterHorizontally,
                             modifier = Modifier
                                 .width(72.dp) 
                                 .padding(vertical = 6.dp)
                                 .clip(RoundedCornerShape(10.dp))
-                                .clickable {
+                                .clickable(enabled = enabled) {
                                     onDismiss()
                                     action.onClick()
                                 }
@@ -114,7 +116,11 @@ fun EntryActionMenu(
                                 modifier = Modifier
                                     .size(34.dp)
                                     .background(
-                                        color = if (action.danger) SunColors.Danger.copy(alpha = 0.1f) else SunColors.AccentSoft,
+                                        color = when {
+                                            !enabled -> SunColors.Surface3
+                                            action.danger -> SunColors.Danger.copy(alpha = 0.1f)
+                                            else -> SunColors.AccentSoft
+                                        },
                                         shape = RoundedCornerShape(10.dp)
                                     ),
                                 contentAlignment = Alignment.Center
@@ -122,18 +128,39 @@ fun EntryActionMenu(
                                 Icon(
                                     imageVector = action.icon,
                                     contentDescription = action.label,
-                                    tint = if (action.danger) SunColors.Danger else SunColors.Accent,
+                                    tint = when {
+                                        !enabled -> SunColors.TextTertiary.copy(alpha = 0.5f)
+                                        action.danger -> SunColors.Danger
+                                        else -> SunColors.Accent
+                                    },
                                     modifier = Modifier.size(20.dp)
                                 )
                             }
                             Spacer(Modifier.height(4.dp))
                             Text(
                                 text = action.label,
-                                color = if (action.danger) SunColors.Danger else SunColors.TextSecondary,
-                                fontSize = 10.sp, 
+                                color = when {
+                                    !enabled -> SunColors.TextTertiary.copy(alpha = 0.5f)
+                                    action.danger -> SunColors.Danger
+                                    else -> SunColors.TextSecondary
+                                },
+                                fontSize = 10.sp,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
+                            // 置灰的原因 / 目标路径：2 个字太窄放不下路径，所以只在禁用时
+                            // 或标签本身很短的时候显示一行小字说明。
+                            val note = action.hint
+                            if (!note.isNullOrBlank()) {
+                                Text(
+                                    text = if (note.length > 14) note.take(13) + "…" else note,
+                                    color = if (enabled) SunColors.TextTertiary.copy(alpha = 0.8f)
+                                    else SunColors.TextTertiary.copy(alpha = 0.55f),
+                                    fontSize = 8.5.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
                         }
                     }
                 }
