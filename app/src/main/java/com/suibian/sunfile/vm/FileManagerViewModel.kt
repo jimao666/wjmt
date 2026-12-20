@@ -589,7 +589,7 @@ class FileManagerViewModel(app: Application) : AndroidViewModel(app) {
         }
         viewModelScope.launch {
             _busy.value = OpState(if (clip.cut) "正在移动…" else "正在复制…")
-            val fail = withContext(Dispatchers.IO) {
+            val (fail, changed) = withContext(Dispatchers.IO) {
                 var err: String? = null
                 var changed = false
                 for (path in clip.paths) {
@@ -639,7 +639,7 @@ class FileManagerViewModel(app: Application) : AndroidViewModel(app) {
                         break
                     }
                 }
-                err
+                err to changed
             }
             _busy.value = null
             if (clip.cut && changed) _clipboard.value = ClipItem(emptyList(), false)
@@ -1207,7 +1207,7 @@ class FileManagerViewModel(app: Application) : AndroidViewModel(app) {
             }
             _busy.value = null
             refreshAll()
-            _messages.tryEmit(result.fold({ "已解压 ${it.size} 项到 ${dest.name.ifEmpty { "/" }}" }, { "解压失败：${it.message}" }))
+            _messages.tryEmit(result.fold({ "已解压 $it 项到 ${dest.name.ifEmpty { "/" }}" }, { "解压失败：${it.message}" }))
         }
     }
 
