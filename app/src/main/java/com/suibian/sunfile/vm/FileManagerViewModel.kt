@@ -22,6 +22,7 @@ import com.suibian.sunfile.data.SortMode
 import com.suibian.sunfile.data.StorageStats
 import com.suibian.sunfile.data.Trash
 import com.suibian.sunfile.data.TrashItem
+import com.suibian.sunfile.ui.WangJiScrollTarget
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -1010,7 +1011,7 @@ class FileManagerViewModel(app: Application) : AndroidViewModel(app) {
             refresh()
             // 压缩包在另一栏时，当前栏是本地目录：已有的重读逻辑就是对的目标
             onDone(created)
-            created?.let { f -> com.suibian.sunfile.ui.WangJiScrollTarget.to(f.absolutePath) }
+            created?.let { f -> WangJiScrollTarget.to(f.absolutePath) }
             _messages.tryEmit(err ?: if (createDir) "文件夹已创建" else "文件已创建")
         }
     }
@@ -1215,7 +1216,7 @@ class FileManagerViewModel(app: Application) : AndroidViewModel(app) {
         }
         if (keys.isEmpty()) return
         mutate(index) { it.copy(selected = keys.toSet()) }
-        com.suibian.sunfile.ui.WangJiScrollTarget.to(keys.first())
+        WangJiScrollTarget.to(keys.first())
     }
 
     /** 取消当前的解压/打包任务 */
@@ -1604,7 +1605,7 @@ class FileManagerViewModel(app: Application) : AndroidViewModel(app) {
         val sameDir = p.archive == null && p.path == dir.absolutePath
         load(index, dir.absolutePath, record = false, pushHistory = !sameDir,
             selectAfter = names.map { File(dir, it).absolutePath }.toSet())
-        com.suibian.sunfile.ui.WangJiScrollTarget.to(names.firstOrNull()?.let { File(dir, it).absolutePath })
+        WangJiScrollTarget.to(names.firstOrNull()?.let { File(dir, it).absolutePath })
     }
 
     /** 从搜索结果跳回文件列表并选中 */
