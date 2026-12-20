@@ -655,11 +655,10 @@ fun MainScreen(
         scope.launch {
             runCatching {
                 withContext(Dispatchers.IO) {
-                    val bytes = com.suibian.sunfile.data.Archives.readEntry(
-                        zip, inner, maxBytes = 64L * 1024 * 1024
-                    )
-                    File.createTempFile("archive-entry-", "-${File(inner).name}", context.cacheDir)
-                        .apply { writeBytes(bytes) }
+                    // 直接流式解压到私有缓存，避免 readEntry 的内存上限导致大文件被静默截断。
+                    val dir = File(context.cacheDir, "archive-preview/${System.nanoTime()}")
+                    dir.mkdirs()
+                    com.suibian.sunfile.data.Archives.extractEntry(zip, inner, dir)
                 }
             }.onSuccess { openFromList(it, origin) }
                 .onFailure { Toast.makeText(context, "无法预览压缩包条目：${it.message}", Toast.LENGTH_LONG).show() }
@@ -1430,6 +1429,22 @@ Page.GodHand -> GodHandScreen(
         val archiveFile = if (isArchiveEntry) File(entry.path.removePrefix("zip://").substringBefore("!/")) else null
         val archiveName = if (isArchiveEntry) entry.path.substringAfter("!/").trimEnd('/') else null
         val isApk = target.extension.equals("apk", true)
+        val archiveWritable = archiveFile?.let {
+            runCatching { com.suibian.sunfile.data.Archives.kindOf(it) == com.suibian.sunfile.data.Archives.Kind.ZIP &&
+                com.suibian.sunfile.data.ZipArchive.meta(it).writable }.getOrDefault(false)
+        } == true
+        // 虚拟压缩包条目只能通过对应压缩包编辑接口改名/删除；只读格式（RAR/7z/tar）不展示写操作。
+        val archiveEntryWrite = !isArchiveEntry || archiveWritable
+        fun openExtractTarget(archive: File, names: List<String>?, sourceName: String) {
+            val parent = if (isArchiveEntry) (archive.parentFile ?: pane.currentDir) else pane.currentDir
+            dialog = DialogKind.Extract(
+                archive = archive,
+                names = names,
+                currentDir = pane.currentDir,
+                sameNameDir = File(parent, sourceName.substringBeforeLast('.', sourceName)),
+                otherDir = panes[1 - active].currentDir
+            )
+        }
         /*
          * 多选 -> 批量。
          *
@@ -1474,60 +1489,76 @@ Page.GodHand -> GodHandScreen(
                         add(EntryAction(Icons.Outlined.OpenInNew, "打开方式…") { openWithTarget = target })
                     }
                 }
-// 1. 复制到另一栏
-add(EntryAction(Icons.Outlined.ContentCopy, "复制到另一栏") {
-    vm.copyToOtherPane(paths)
-    android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
-        vm.setActive(1 - active)
-        val target = panes[1 - active].entries.lastOrNull()
-        if (target != null) {
-            WangJiScrollTarget.path = target.path
-            vm.selectOnly(target)
-        }
-    }, 500)
-})
+// 压缩包条目允许提取到任意目标；VM 已支持虚拟 ZIP 条目复制到另一栏，但移动仍不支持。
+if (isArchiveEntry && !multi && archiveFile != null && archiveName != null) {
+    add(EntryAction(Icons.Outlined.Unarchive, "解压到另一栏") {
+        openExtractTarget(archiveFile, listOf(archiveName), archiveFile.name)
+    })
+}
+if (!isArchiveEntry || !multi) {
+    add(EntryAction(Icons.Outlined.ContentCopy, "复制到另一栏") {
+        vm.copyToOtherPane(paths)
+        android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
+            vm.setActive(1 - active)
+            val target = panes[1 - active].entries.lastOrNull()
+            if (target != null) {
+                WangJiScrollTarget.path = target.path
+                vm.selectOnly(target)
+            }
+        }, 500)
+    })
+}
+if (!isArchiveEntry) {
+    add(EntryAction(Icons.Outlined.ContentCut, "移动到另一栏") {
+        vm.moveToOtherPane(paths)
+        android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
+            vm.setActive(1 - active)
+            val target = panes[1 - active].entries.lastOrNull()
+            if (target != null) {
+                WangJiScrollTarget.path = target.path
+                vm.selectOnly(target)
+            }
+        }, 500)
+    })
+}
 
-// 2. 移动到另一栏
-add(EntryAction(Icons.Outlined.ContentCut, "移动到另一栏") {
-    vm.moveToOtherPane(paths)
-    android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
-        vm.setActive(1 - active)
-        val target = panes[1 - active].entries.lastOrNull()
-        if (target != null) {
-            WangJiScrollTarget.path = target.path
-            vm.selectOnly(target)
-        }
-    }, 500)
-})
-
-// 3. 复制 (原地高亮)
+// 剪切板复制现支持虚拟 ZIP 条目提取/写入；移动（剪切）仍只支持普通文件。
 add(EntryAction(Icons.Outlined.ContentCopy, if (multi) "复制这 ${paths.size} 项" else "复制") {
     if (!multi) vm.selectOnly(entry)
     vm.setClipboard(false)
-    WangJiScrollTarget.path = entry.path 
+    WangJiScrollTarget.path = entry.path
 })
-
-// 4. 剪切 (原地高亮)
-add(EntryAction(Icons.Outlined.ContentCut, if (multi) "剪切这 ${paths.size} 项" else "剪切") {
-    if (!multi) vm.selectOnly(entry)
-    vm.setClipboard(true)
-    WangJiScrollTarget.path = entry.path 
-})
-                if (!multi) {
+if (!isArchiveEntry) {
+    add(EntryAction(Icons.Outlined.ContentCut, if (multi) "剪切这 ${paths.size} 项" else "剪切") {
+        if (!multi) vm.selectOnly(entry)
+        vm.setClipboard(true)
+        WangJiScrollTarget.path = entry.path
+    })
+}
+                if (!multi && archiveEntryWrite) {
                     add(EntryAction(Icons.Outlined.DriveFileRenameOutline, "重命名") {
                         if (isArchiveEntry && archiveFile != null && archiveName != null) {
                             dialog = DialogKind.ZipRename(archiveFile, archiveName)
                         } else dialog = DialogKind.Rename(target)
                     })
                 }
-                add(EntryAction(Icons.Outlined.Archive, if (multi) "压缩为 ZIP（${paths.size} 项）" else "压缩为 ZIP") {
-                    dialog = DialogKind.Compress(paths)
-                })
+                // 压缩包内部条目不是普通文件系统路径，不能再次“压缩为 ZIP”；仅本地文件支持打包。
+                if (!isArchiveEntry) {
+                    add(EntryAction(Icons.Outlined.Archive, if (multi) "压缩为 ZIP（${paths.size} 项）" else "压缩为 ZIP") {
+                        dialog = DialogKind.Compress(paths)
+                    })
+                }
                 add(EntryAction(Icons.Outlined.Lock, if (multi) "加密这 ${paths.size} 项…" else "文件加密…") {
                     pqSealTarget = paths
                 })
-                if (!multi && !entry.isDir && FileKinds.isZipReadable(target)) {
-                    add(EntryAction(Icons.Outlined.Unarchive, "解压到当前目录") { vm.extractHere(target) })
+                if (!multi && !entry.isDir && !isArchiveEntry && FileKinds.isZipReadable(target)) {
+                    add(EntryAction(Icons.Outlined.Unarchive, "解压…") { openExtractTarget(target, null, target.name) })
+                }
+                // 压缩包内部的文件/目录同样可提取；目录会递归导出其条目。
+                if (!multi && isArchiveEntry && archiveFile != null && archiveName != null) {
+                    add(EntryAction(Icons.Outlined.Unarchive, "解压…") {
+                        openExtractTarget(archiveFile, listOf(archiveName), archiveFile.name)
+                    })
                 }
                 if (!multi && isApk) {
                     add(EntryAction(Icons.Outlined.Android, "安装") {
@@ -1577,7 +1608,7 @@ add(EntryAction(Icons.Outlined.ContentCut, if (multi) "剪切这 ${paths.size} �
                 add(EntryAction(Icons.Outlined.ContentCopy, if (multi) "复制 ${paths.size} 条路径" else "复制路径") {
                     copyPath(paths.joinToString("\n"))
                 })
-                if (multi) {
+                if (multi && !isArchiveEntry) {
                     add(EntryAction(Icons.Outlined.DriveFileRenameOutline, "批量重命名") {
                         dialog = DialogKind.BatchRename(paths)
                     })
@@ -1605,11 +1636,13 @@ add(EntryAction(Icons.Outlined.ContentCut, if (multi) "剪切这 ${paths.size} �
                         }
                     )
                 }
-                add(EntryAction(Icons.Outlined.Delete, "删除", danger = true) {
-                    if (isArchiveEntry && archiveFile != null && archiveName != null) {
-                        dialog = DialogKind.ArchiveDelete(archiveFile, listOf(archiveName), active)
-                    } else dialog = DialogKind.Delete(paths)
-                })
+                if (archiveEntryWrite || !isArchiveEntry) {
+                    add(EntryAction(Icons.Outlined.Delete, "删除", danger = true) {
+                        if (isArchiveEntry && archiveFile != null && archiveName != null) {
+                            dialog = DialogKind.ArchiveDelete(archiveFile, listOf(archiveName), active)
+                        } else dialog = DialogKind.Delete(paths)
+                    })
+                }
             }
         )
     }
@@ -1804,7 +1837,7 @@ add(EntryAction(Icons.Outlined.ContentCut, if (multi) "剪切这 ${paths.size} �
 }
 )
 // 👇 合并成这一个分支，不管建啥都弹这个窗口，里面的按钮自己决定建什么
-is DialogKind.NewFolder, is DialogKind.NewFile -> WangJiCreateDialog(
+DialogKind.NewFolder, DialogKind.NewFile -> WangJiCreateDialog(
     onDismiss = { dialog = null },
     onCreateFile = { name ->
         dialog = null
@@ -1856,6 +1889,19 @@ is DialogKind.Delete -> DeleteDialog(
             onConfirm = { _ ->
                 dialog = null
                 vm.deleteArchiveEntries(d.zip, d.entries, d.pane)
+            }
+        )
+
+        is DialogKind.Extract -> ExtractTargetDialog(
+            currentDir = d.currentDir,
+            sameNameDir = d.sameNameDir,
+            otherDir = d.otherDir,
+            onDismiss = { dialog = null },
+            onPick = { dir ->
+                dialog = null
+                if (!dir.exists()) dir.mkdirs()
+                if (d.names == null) vm.extractArchive(d.archive, dir)
+                else vm.extractArchiveEntries(d.archive, d.names, dir)
             }
         )
 
@@ -2615,7 +2661,10 @@ private fun TopBar(
                 .padding(horizontal = 2.dp, vertical = 4.dp)
         ) {
             AnimatedContent(
-                targetState = pane.path,
+                targetState = pane.archive?.let { location ->
+                    val inner = location.prefix.trim('/').let { if (it.isEmpty()) "" else "/$it" }
+                    "${location.file.name}:$inner"
+                } ?: pane.path,
                 transitionSpec = {
                     (fadeIn(tween(Motion.Base)) + slideInVertically(tween(Motion.Base)) { it / 3 }) togetherWith
                         fadeOut(tween(Motion.Fast))
