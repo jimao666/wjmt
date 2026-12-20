@@ -20,6 +20,7 @@ import org.apache.commons.compress.compressors.gzip.GzipParameters
 import org.apache.commons.compress.compressors.xz.XZCompressorInputStream
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
@@ -42,6 +43,7 @@ object Archives {
         ZIP, RAR, SEVEN_Z, TAR, TAR_GZ, TAR_BZ2, TAR_XZ, TAR_SPLIT, GZIP, BZIP2, XZ, UNSUPPORTED
     }
 
+    // ZIP 条目读取不设人为上限；其他格式仍保留保护阈值，避免损坏包无限枚举。
     private const val MAX_ENTRIES = 60_000
 
     /** .tar.partaa / .tar.part01 这类分卷 */
@@ -104,31 +106,18 @@ object Archives {
     }
 
     private fun zipEntries(file: File, password: String?): List<FileRepo.ZipItem> {
+        // Always use zip4j here. java.util.zip silently fails on some large/Zip64 and
+        // non-UTF8 archives, which used to make a valid archive look empty.
         val pw = password?.takeIf { it.isNotEmpty() }
-        if (pw != null) {
-            val zf = Z4File(file, pw.toCharArray())
-            return zf.fileHeaders.map { h ->
-                FileRepo.ZipItem(
-                    name = h.fileName,
-                    isDir = h.isDirectory,
-                    size = h.uncompressedSize.coerceAtLeast(0),
-                    compressed = h.compressedSize.coerceAtLeast(0),
-                    time = runCatching { h.lastModifiedTimeEpoch }.getOrDefault(0L)
-                )
-            }.take(MAX_ENTRIES)
-        }
-        return runCatching { FileRepo.zipEntries(file) }.getOrElse {
-            // 加密包用普通 ZipFile 读条目名仍然可行，这里兜底到 zip4j
-            val zf = Z4File(file)
-            zf.fileHeaders.map { h ->
-                FileRepo.ZipItem(
-                    name = h.fileName,
-                    isDir = h.isDirectory,
-                    size = h.uncompressedSize.coerceAtLeast(0),
-                    compressed = h.compressedSize.coerceAtLeast(0),
-                    time = runCatching { h.lastModifiedTimeEpoch }.getOrDefault(0L)
-                )
-            }.take(MAX_ENTRIES)
+        val zf = if (pw == null) Z4File(file) else Z4File(file, pw.toCharArray())
+        return zf.fileHeaders.map { h ->
+            FileRepo.ZipItem(
+                name = h.fileName.replace('\\', '/'),
+                isDir = h.isDirectory,
+                size = h.uncompressedSize.coerceAtLeast(0),
+                compressed = h.compressedSize.coerceAtLeast(0),
+                time = runCatching { h.lastModifiedTimeEpoch }.getOrDefault(0L)
+            )
         }
     }
 
@@ -252,14 +241,20 @@ object Archives {
     }
 
     private fun readLimited(input: InputStream, maxBytes: Long): ByteArray = input.use {
-        val buf = ByteArray(minOf(maxBytes, 16L * 1024 * 1024).toInt().coerceAtLeast(1))
-        var read = 0
-        while (read < buf.size) {
-            val n = it.read(buf, read, buf.size - read)
+        require(maxBytes > 0) { "读取上限必须大于 0" }
+        // Do not impose an unrelated 16 MiB ceiling. Grow in chunks so a caller can
+        // request a larger preview without allocating the entire limit up front.
+        val limit = maxBytes.coerceAtMost(Int.MAX_VALUE.toLong())
+        val out = ByteArrayOutputStream(minOf(limit, 64L * 1024).toInt())
+        val buf = ByteArray(128 * 1024)
+        var remaining = limit
+        while (remaining > 0) {
+            val n = it.read(buf, 0, minOf(buf.size.toLong(), remaining).toInt())
             if (n <= 0) break
-            read += n
+            out.write(buf, 0, n)
+            remaining -= n
         }
-        buf.copyOf(read)
+        out.toByteArray()
     }
 
     private fun readZipEntry(file: File, entryName: String, maxBytes: Long, password: String?): ByteArray {
@@ -279,14 +274,22 @@ object Archives {
         if (!password.isNullOrEmpty()) {
             val zf = Z4File(file, password.toCharArray())
             val header = zf.getFileHeader(entryName) ?: throw IOException("压缩包内不存在该文件")
-            val out = unique(destDir, header.fileName.substringAfterLast('/').ifEmpty { "entry" })
+            val out = unique(destDir, header.fileName.replace('\\', '/').substringAfterLast('/').ifEmpty { "entry" })
             zf.getInputStream(header).use { input ->
                 BufferedOutputStream(FileOutputStream(out), 128 * 1024).use { o -> input.copyTo(o, 128 * 1024) }
             }
             return out
         }
         return runCatching { FileRepo.extractZipEntry(file, entryName, destDir) }.getOrElse { e ->
-            throw e
+            val zf = Z4File(file)
+            val normalized = entryName.replace('\\', '/').trimStart('/')
+            val header = zf.fileHeaders.firstOrNull { it.fileName.replace('\\', '/').trimStart('/') == normalized }
+                ?: throw e
+            val out = unique(destDir, normalized.substringAfterLast('/').ifEmpty { "entry" })
+            zf.getInputStream(header).use { input ->
+                BufferedOutputStream(FileOutputStream(out), 128 * 1024).use { output -> input.copyTo(output, 128 * 1024) }
+            }
+            out
         }
     }
 
