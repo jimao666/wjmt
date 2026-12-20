@@ -53,6 +53,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.suibian.sunfile.data.ConflictPolicy
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.mutableIntStateOf
@@ -274,6 +275,15 @@ fun SettingsPage(
             SwitchRow("退出时提醒未保存", prefs.archiveExitWarn) {
                 apply { it.copy(archiveExitWarn = !it.archiveExitWarn) }
             }
+            // 解压遇到同名文件：弹窗里还能临时改，这里定的是默认值
+            ValueRow("解压同名文件", prefs.archiveConflict.label) {
+                val next = when (prefs.archiveConflict) {
+                    ConflictPolicy.OVERWRITE -> ConflictPolicy.SKIP
+                    ConflictPolicy.SKIP -> ConflictPolicy.RENAME
+                    ConflictPolicy.RENAME -> ConflictPolicy.OVERWRITE
+                }
+                apply { it.copy(archiveConflict = next) }
+            }
 
             Divider()
             Category("回收站")
@@ -418,7 +428,7 @@ fun SettingsPage(
             ActionRow("检测更新", "v${BuildConfig.VERSION_NAME}", onCheckUpdate)
             ActionRow("历史更新", "", onChangelog)
             ActionRow("特别鸣谢", "${com.suibian.sunfile.data.Credits.ALL.size} 项", onThanks)
-            ActionRow("梦盒软件库", "", onOpenSource)
+            ActionRow("开源地址", "", onOpenSource)
 
             Spacer(Modifier.height(28.dp))
         }
