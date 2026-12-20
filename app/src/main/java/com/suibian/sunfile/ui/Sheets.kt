@@ -139,6 +139,14 @@ sealed interface DialogKind {
     data class Chmod(val file: File, val current: String?) : DialogKind
     data class ZipRename(val zip: File, val entry: String) : DialogKind
     data class ArchiveDelete(val zip: File, val entries: List<String>, val pane: Int) : DialogKind
+    /** 解压目标选择：names=null 表示整个压缩包，非空表示压缩包内条目。 */
+    data class Extract(
+        val archive: File,
+        val names: List<String>?,
+        val currentDir: File,
+        val otherDir: File,
+        val sameNameDir: File
+    ) : DialogKind
     data class Filter(val current: String) : DialogKind
     data class Goto(val current: String) : DialogKind
     data object About : DialogKind
@@ -891,6 +899,47 @@ fun SunTextField(
         ),
         shape = SunShapes.Small,
         modifier = modifier.shadow(elevation, SunShapes.Small, ambientColor = Color.Black, spotColor = Color.Black)
+    )
+}
+
+@Composable
+fun ExtractTargetDialog(
+    currentDir: File,
+    sameNameDir: File,
+    otherDir: File,
+    onPick: (File) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var custom by remember { mutableStateOf("") }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = SunColors.Surface4,
+        shape = SunShapes.Dialog,
+        title = { Text("解压到", color = SunColors.TextPrimary, fontSize = 17.sp, fontWeight = FontWeight.Medium) },
+        text = {
+            Column {
+                Text("选择解压目标目录", color = SunColors.TextSecondary, fontSize = 11.sp,
+                    modifier = Modifier.padding(bottom = 8.dp))
+                listOf("当前目录" to currentDir, "同名目录" to sameNameDir, "另一窗口路径" to otherDir).forEach { (label, dir) ->
+                    Text("$label：${dir.absolutePath.ifBlank { "/" }}", color = SunColors.TextPrimary, fontSize = 11.5.sp,
+                        maxLines = 2, overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.fillMaxWidth().clickable { onPick(dir) }.padding(vertical = 9.dp))
+                }
+                SunTextField(
+                    value = custom,
+                    onValueChange = { custom = it },
+                    label = "自定义目录（绝对路径）",
+                    mono = true,
+                    modifier = Modifier.fillMaxWidth().padding(top = 5.dp)
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { if (custom.isNotBlank()) onPick(File(custom.trim())) }) {
+                Text("解压到自定义目录", color = SunColors.Accent, fontSize = 12.sp)
+            }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("取消", color = SunColors.TextSecondary, fontSize = 13.sp) } }
     )
 }
 
