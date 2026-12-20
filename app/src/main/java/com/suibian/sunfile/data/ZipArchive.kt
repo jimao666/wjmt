@@ -9,6 +9,7 @@ import net.lingala.zip4j.model.enums.CompressionMethod
 import net.lingala.zip4j.model.enums.EncryptionMethod
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
@@ -54,9 +55,11 @@ object ZipArchive {
         return zf.fileHeaders
     }
 
+    private fun normalizeEntryName(name: String): String = name.replace('\\', '/').trimStart('/')
+
     fun items(file: File, password: String? = null): List<Item> = headers(file, password).map { h ->
         Item(
-            name = h.fileName,
+            name = normalizeEntryName(h.fileName),
             isDir = h.isDirectory,
             size = h.uncompressedSize.coerceAtLeast(0),
             compressed = h.compressedSize.coerceAtLeast(0),
@@ -96,18 +99,24 @@ object ZipArchive {
 
     fun read(file: File, name: String, password: String? = null, maxBytes: Long = 512 * 1024): ByteArray {
         val zf = if (password.isNullOrEmpty()) Z4File(file) else Z4File(file, password.toCharArray())
-        val header = zf.getFileHeader(name) ?: throw IOException("压缩包内不存在该文件")
+        val normalizedName = normalizeEntryName(name)
+        val header = zf.getFileHeader(name) ?: zf.fileHeaders.firstOrNull {
+            normalizeEntryName(it.fileName) == normalizedName
+        } ?: throw IOException("压缩包内不存在该文件")
         if (header.isDirectory) throw IOException("这是一个文件夹")
         return zf.getInputStream(header).use { input ->
-            val limit = maxBytes.coerceIn(1, 16L * 1024 * 1024).toInt()
-            val buf = ByteArray(limit)
-            var read = 0
-            while (read < limit) {
-                val n = input.read(buf, read, limit - read)
+            require(maxBytes > 0) { "读取上限必须大于 0" }
+            val limit = maxBytes.coerceAtMost(Int.MAX_VALUE.toLong())
+            val out = ByteArrayOutputStream(minOf(limit, 64L * 1024).toInt())
+            val buf = ByteArray(128 * 1024)
+            var remaining = limit
+            while (remaining > 0) {
+                val n = input.read(buf, 0, minOf(buf.size.toLong(), remaining).toInt())
                 if (n <= 0) break
-                read += n
+                out.write(buf, 0, n)
+                remaining -= n
             }
-            buf.copyOf(read)
+            out.toByteArray()
         }
     }
 
@@ -131,16 +140,21 @@ object ZipArchive {
             all.forEach { if (!it.isDirectory) wanted.add(it.fileName) }
         } else {
             names.forEach { raw ->
-                val name = raw.trimEnd('/')
-                val exact = all.filter { it.fileName == raw || it.fileName.trimEnd('/') == name }
+                val name = normalizeEntryName(raw).trimEnd('/')
+                val exact = all.filter { normalizeEntryName(it.fileName).trimEnd('/') == name }
                 if (exact.any { it.isDirectory }) {
-                    val prefix = name + "/"
-                    all.forEach { if (it.fileName.startsWith(prefix) && !it.isDirectory) wanted.add(it.fileName) }
+                    val prefix = "$name/"
+                    all.forEach {
+                        if (normalizeEntryName(it.fileName).startsWith(prefix) && !it.isDirectory) wanted.add(it.fileName)
+                    }
                 } else if (exact.isNotEmpty()) {
                     exact.forEach { if (!it.isDirectory) wanted.add(it.fileName) }
                 } else {
-                    // 前缀匹配（多选目录时传入的就是目录名）
-                    all.forEach { if (it.fileName.startsWith(name + "/") && !it.isDirectory) wanted.add(it.fileName) }
+                    // 前缀匹配（多选目录时传入的就是目录名）；包内路径分隔符可能是反斜杠。
+                    val prefix = "$name/"
+                    all.forEach {
+                        if (normalizeEntryName(it.fileName).startsWith(prefix) && !it.isDirectory) wanted.add(it.fileName)
+                    }
                 }
             }
         }
@@ -151,7 +165,9 @@ object ZipArchive {
         destDir.mkdirs()
         targets.forEachIndexed { index, header ->
             if (isCancelled()) throw ArchiveCancelled()
-            val target = safeTarget(destDir, header.fileName)
+            // ZIP 条目有时使用反斜杠分隔符；统一后再落盘，确保目录浏览与解压路径一致。
+            val normalizedName = normalizeEntryName(header.fileName)
+            val target = safeTarget(destDir, normalizedName)
                 ?: throw IOException("非法条目路径：${header.fileName}")
             target.parentFile?.mkdirs()
             onProgress(Progress(header.fileName, index, targets.size, doneBytes, totalBytes))
