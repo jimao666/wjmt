@@ -412,7 +412,7 @@ fun ZipBrowserOverlay(
                                                     prefix = node.full.trimEnd('/') + "/"
                                                 } else {
                                                     scope.launch {
-                                                        val dir = File(context.cacheDir, "archive/${file.nameWithoutExtension}")
+                                                        val dir = File(context.cacheDir, "archive/${file.nameWithoutExtension}-${System.nanoTime()}")
                                                         dir.mkdirs()
                                                         val out = withContext(Dispatchers.IO) {
                                                             runCatching {
@@ -570,7 +570,7 @@ fun ZipBrowserOverlay(
         )
     }
 
-    // 单条长按菜单：所有项固定展示，不可用的置灰
+    // 单条长按菜单：根据条目类型与压缩包可写能力过滤
     menuNode?.let { node ->
         val canWrite = writable
         val canEdit = !node.isDir && canWrite && isTextLike(node.name) && !encrypted()
@@ -582,9 +582,10 @@ fun ZipBrowserOverlay(
         val canShare = !node.isDir
         val actions: List<Triple<String, Boolean, () -> Unit>> = listOf(
             Triple("打开", true, {
+                menuNode = null
                 if (node.isDir) prefix = node.full.trimEnd('/') + "/"
                 else scope.launch {
-                    val dir = File(context.cacheDir, "archive/${file.nameWithoutExtension}")
+                    val dir = File(context.cacheDir, "archive/${file.nameWithoutExtension}-${System.nanoTime()}")
                     dir.mkdirs()
                     val out = withContext(Dispatchers.IO) {
                         runCatching { ZipArchive.extract(file, listOf(node.full), dir, password.ifEmpty { null }).firstOrNull() }.getOrNull()
@@ -595,7 +596,7 @@ fun ZipBrowserOverlay(
             Triple("打开方式", canOpenWith, {
                 menuNode = null
                 scope.launch {
-                    val dir = File(context.cacheDir, "archive/${file.nameWithoutExtension}")
+                    val dir = File(context.cacheDir, "archive/${file.nameWithoutExtension}-${System.nanoTime()}")
                     dir.mkdirs()
                     val out = withContext(Dispatchers.IO) {
                         runCatching { ZipArchive.extract(file, listOf(node.full), dir, password.ifEmpty { null }).firstOrNull() }.getOrNull()
@@ -606,7 +607,7 @@ fun ZipBrowserOverlay(
             Triple("编辑", canEdit, {
                 menuNode = null
                 scope.launch {
-                    val dir = File(context.cacheDir, "archive/${file.nameWithoutExtension}")
+                    val dir = File(context.cacheDir, "archive/${file.nameWithoutExtension}-${System.nanoTime()}")
                     dir.mkdirs()
                     val out = withContext(Dispatchers.IO) {
                         runCatching { ZipArchive.extract(file, listOf(node.full), dir, password.ifEmpty { null }).firstOrNull() }.getOrNull()
@@ -939,20 +940,30 @@ private fun PropLine(label: String, value: String) {
 }
 
 private fun zipChildren(items: List<ZipArchive.Item>, prefix: String): List<ZipNode> {
+    val normalizedPrefix = prefix.replace('\\', '/').trim('/').let { if (it.isEmpty()) "" else "$it/" }
     val map = LinkedHashMap<String, ZipNode>()
     for (e in items) {
-        if (!e.name.startsWith(prefix)) continue
-        val rest = e.name.removePrefix(prefix)
+        val entryName = e.name.replace('\\', '/').trimStart('/')
+        val rest = if (normalizedPrefix.isEmpty()) entryName else {
+            if (!entryName.startsWith(normalizedPrefix)) continue
+            entryName.removePrefix(normalizedPrefix)
+        }
         if (rest.isEmpty()) continue
         val slash = rest.indexOf('/')
         if (slash >= 0) {
             val dir = rest.substring(0, slash)
             if (dir.isNotEmpty()) {
-                val full = prefix + dir + "/"
+                val full = normalizedPrefix + dir + "/"
                 map.putIfAbsent("D:$full", ZipNode(dir, full, true, 0, e.time))
             }
-        } else if (!e.isDir) {
-            map["F:${e.name}"] = ZipNode(rest, e.name, false, e.size, e.time)
+        } else if (e.isDir) {
+            val dir = rest.trimEnd('/')
+            if (dir.isNotEmpty()) {
+                val full = normalizedPrefix + dir + "/"
+                map.putIfAbsent("D:$full", ZipNode(dir, full, true, 0, e.time))
+            }
+        } else {
+            map["F:${normalizedPrefix}$rest"] = ZipNode(rest, normalizedPrefix + rest, false, e.size, e.time)
         }
     }
     return map.values.toList()
