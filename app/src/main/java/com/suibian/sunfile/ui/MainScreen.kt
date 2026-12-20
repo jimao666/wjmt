@@ -163,6 +163,7 @@ import androidx.core.content.FileProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.suibian.sunfile.BuildConfig
+import com.suibian.sunfile.data.ArchivePath
 import com.suibian.sunfile.data.FileEntry
 import com.suibian.sunfile.data.FileKind
 import com.suibian.sunfile.data.FileKinds
@@ -215,9 +216,23 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import com.suibian.sunfile.ui.GodHandScreen
-// 👇 专门用来触发新建后的自动滚动和高亮
+/**
+ * 全局「定位并高亮」目标：新建、复制、解压、添加到压缩包之后，
+ * 把刚出现的条目滚到可见位置并加底色。
+ *
+ * 两个面板的列表都监听它；[stamp] 每次写入都变，同一个路径再次产生也能重新触发。
+ */
 object WangJiScrollTarget {
     var path by androidx.compose.runtime.mutableStateOf<String?>(null)
+        private set
+    var stamp by androidx.compose.runtime.mutableIntStateOf(0)
+        private set
+
+    /** 指定要定位的条目；null 表示清掉高亮 */
+    fun to(target: String?) {
+        path = target
+        stamp++
+    }
 }
 sealed interface Page {
     data object Files : Page
@@ -256,7 +271,6 @@ data object GodHand : Page // 👈 加上这行
 private sealed interface Viewer {
     data class Hex(val file: File) : Viewer
     data class Image(val file: File, val playlist: List<File>) : Viewer
-    data class Archive(val file: File, val prefix: String = "") : Viewer
     data class Audio(val file: File, val playlist: List<File>) : Viewer
     data class Video(val file: File, val playlist: List<File>) : Viewer
     data class Doc(val file: File) : Viewer
@@ -300,7 +314,8 @@ fun MainScreen(
     val prefs by vm.prefsStore.prefs.collectAsStateWithLifecycle()
     val clipboard by vm.clipboard.collectAsStateWithLifecycle()
     val busy by vm.busy.collectAsStateWithLifecycle()
-    val cancelledExtract by vm.cancelledExtract.collectAsStateWithLifecycle()
+    // 解压 / 打包 / 添加到压缩包的实时日志
+    val archiveJob by vm.archiveJob.collectAsStateWithLifecycle()
     val searchState by vm.search.collectAsStateWithLifecycle()
     val updateState by updateVm.state.collectAsStateWithLifecycle()
     val updateTick by vm.updateTick.collectAsStateWithLifecycle()
@@ -349,6 +364,8 @@ fun MainScreen(
     var xiaojiRequest by remember { mutableStateOf(0) }
     var sheet by remember { mutableStateOf<SheetKind?>(null) }
     var dialog by remember { mutableStateOf<DialogKind?>(null) }
+    // 解压冲突策略：跟随设置，弹窗里改一次只对本次生效
+    var extractPolicy by remember { mutableStateOf(prefs.archiveConflict) }
     var editorTarget by remember { mutableStateOf<File?>(null) }
     var editorLine by remember { androidx.compose.runtime.mutableIntStateOf(0) }
     var editorOrigin by remember { mutableStateOf(Offset.Zero) }
@@ -356,11 +373,17 @@ fun MainScreen(
     var openWithTarget by remember { mutableStateOf<File?>(null) }
     var openFailure by remember { mutableStateOf<File?>(null) }
     var contextMenu by remember { mutableStateOf<Pair<FileEntry, Offset>?>(null) }
-    var archiveVersion by remember { androidx.compose.runtime.mutableIntStateOf(0) }
     var trashTick by remember { androidx.compose.runtime.mutableIntStateOf(0) }
     var safPath by remember { mutableStateOf("primary:Android/data") }
     var pluginOutput by remember { mutableStateOf<String?>(null) }
+    // 包内条目用编辑器打开时记下来源，关闭编辑器后按设置写回或询问一次；
+    // 双面板里不再有单独的压缩包页面，写回目标始终是这条条目所属的包。
     var zipEdit by remember { mutableStateOf<ZipEdit?>(null) }
+    // 从包里点开的预览副本 → (所属压缩包, 包内条目名)。编辑副本就等于编辑那个条目。
+    // 用 map 而不是单个变量：查看器栈里可能同时存在多个包的预览副本。
+    val archivePreviews = remember { mutableMapOf<String, Pair<File, String>>() }
+    // 打开加密压缩包时先要口令；输对了进包，输错了留在原地重试
+    var zipPasswordRequest by remember { mutableStateOf<File?>(null) }
     var archivePendingWrite by remember { mutableStateOf<Pair<String, () -> Unit>?>(null) }
     var searchOpen by remember { mutableStateOf(false) }
     var storeDialog by remember { mutableStateOf<StorageDialog?>(null) }
@@ -418,11 +441,9 @@ fun MainScreen(
             ).show()
         }
     }
-    // 从压缩包内打开文件时记住来源，关掉查看器/编辑器后回到原来的压缩包位置
     // 查看器栈：从压缩包、打开方式里再点开一个文件时压栈，返回时逐层退回。
     // 以前是「先清空 viewer 再打开」，中间必然闪一次空页面，还会和新页面重叠一帧。
     var viewerStack by remember { mutableStateOf<List<Viewer>>(emptyList()) }
-    var archivePrefix by remember { mutableStateOf("") }
 
     LaunchedEffect(Unit) {
         StorageBook.ensure(context)
@@ -503,6 +524,9 @@ fun MainScreen(
     BackHandler(enabled = drawerState.isClosed && page == Page.Files && !pane.selectionMode) {
         if (pane.canUp) {
             vm.goUp()
+        } else if (archivePendingWrite != null && prefs.archiveExitWarn) {
+            // 有改动还没写回压缩包：先提醒一次，避免直接退出丢掉编辑结果
+            Toast.makeText(context, "压缩包还有改动未写回，请先确认写回", Toast.LENGTH_SHORT).show()
         } else if (exitArmed) {
             (context as? android.app.Activity)?.finish()
         } else {
@@ -564,7 +588,7 @@ fun MainScreen(
             OpenMode.PLUGIN -> showViewer(Viewer.PluginFile(file))
             OpenMode.COMPARE -> showViewer(Viewer.ComparePick(file))
             // Jar 与普通压缩包同构：浏览条目、点开、解压都对
-            OpenMode.JAR -> showViewer(Viewer.Archive(file))
+            OpenMode.JAR -> openArchiveInPane(file)
             // 签名：APK 用内置密钥签名到同目录；keystore 走签名库导入
             OpenMode.SIGN -> {
                 val name = file.name.lowercase()
@@ -590,7 +614,7 @@ fun MainScreen(
             OpenMode.VIDEO -> showViewer(Viewer.Video(file, playlistOf(file, FileKind.VIDEO)))
             OpenMode.DOCUMENT -> showViewer(Viewer.Doc(file))
             OpenMode.PDF -> showViewer(Viewer.Pdf(file))
-            OpenMode.ARCHIVE -> showViewer(Viewer.Archive(file))
+            OpenMode.ARCHIVE -> openArchiveInPane(file)
             OpenMode.AXML -> showViewer(Viewer.Reverse(file, 1))
             OpenMode.DEX -> showViewer(Viewer.Reverse(file, 2))
             OpenMode.INFO -> showViewer(Viewer.Reverse(file, 0))
@@ -649,9 +673,9 @@ fun MainScreen(
     }
 
     fun openArchiveEntry(entry: FileEntry, origin: Offset) {
-        val path = entry.path.removePrefix("zip://")
-        val zip = File(path.substringBefore("!/"))
-        val inner = path.substringAfter("!/").trimEnd('/')
+        val parsed = ArchivePath.parse(entry.path) ?: return
+        val zip = parsed.archive
+        val inner = parsed.prefix
         scope.launch {
             runCatching {
                 withContext(Dispatchers.IO) {
@@ -660,9 +684,35 @@ fun MainScreen(
                     dir.mkdirs()
                     com.suibian.sunfile.data.Archives.extractEntry(zip, inner, dir)
                 }
-            }.onSuccess { openFromList(it, origin) }
+            }.onSuccess { preview ->
+                archivePreviews[preview.absolutePath] = zip to inner
+                openFromList(preview, origin)
+            }
                 .onFailure { Toast.makeText(context, "无法预览压缩包条目：${it.message}", Toast.LENGTH_LONG).show() }
         }
+    }
+
+    /**
+     * 在当前栏里打开压缩包。
+     *
+     * 压缩包不再是单独的页面/浮层：直接把这一栏的路径切成 `zip://…!/`，
+     * 之后前进、后退、选中、右键菜单都走和普通目录同一套列表逻辑。
+     */
+    fun openArchiveInPane(file: File) {
+        // 加密包在双面板里也要能进：先要一次口令，其余和普通包完全一样。
+        val needsPassword = vm.archivePasswordOf(file) == null && runCatching {
+            com.suibian.sunfile.data.Archives.needsPassword(file) ||
+                (com.suibian.sunfile.data.Archives.kindOf(file) == com.suibian.sunfile.data.Archives.Kind.ZIP &&
+                    com.suibian.sunfile.data.ZipArchive.meta(file).encrypted)
+        }.getOrDefault(false)
+        if (needsPassword) {
+            zipPasswordRequest = file
+            return
+        }
+        viewer = null
+        viewerStack = emptyList()
+        if (page == Page.ViewerPage || page == Page.EditorPage) backToFiles()
+        vm.openArchive(file, active)
     }
 
     /*
@@ -677,6 +727,14 @@ fun MainScreen(
     }
     LaunchedEffect(editorTarget, page) {
         if (editorTarget != null && page != Page.EditorPage) go(Page.EditorPage)
+    }
+    // 编辑的是从压缩包解出来的预览副本时，记下它属于哪个包的哪个条目：
+    // 关闭编辑器后就能按设置自动写回，或弹一次确认。
+    LaunchedEffect(editorTarget) {
+        val file = editorTarget ?: return@LaunchedEffect
+        val owner = archivePreviews[file.absolutePath] ?: return@LaunchedEffect
+        val hash = withContext(Dispatchers.IO) { runCatching { hashOf(file) }.getOrDefault("") }
+        zipEdit = ZipEdit(owner.first, owner.second, file, hash)
     }
 
     // 从其他应用「打开 / 分享」进来的文件：等目录初始化完再打开
@@ -849,13 +907,15 @@ fun MainScreen(
                         onPathClick = { sheet = SheetKind.Path },
                         onOpenEntry = { index, entry, origin ->
                             vm.setActive(index)
-                            if (entry.path.startsWith("zip://")) {
-                                if (entry.isDir) vm.open(index, entry.path) else openArchiveEntry(entry, origin)
-                            } else if (entry.isDir) {
+                            // 包内条目与本地文件同一套规则：目录就进去，文件就打开。
+                            if (entry.isDir) {
                                 vm.open(index, entry.path)
+                            } else if (ArchivePath.isArchivePath(entry.path)) {
+                                openArchiveEntry(entry, origin)
+                            } else if (FileKinds.isZipReadable(entry.file)) {
+                                openArchiveInPane(entry.file)
                             } else {
-                                if (FileKinds.isZipReadable(entry.file)) vm.openArchive(entry.file, index)
-                                else openFromList(entry.file, origin)
+                                openFromList(entry.file, origin)
                             }
                         },
                         onLongPress = { index, entry, origin ->
@@ -876,9 +936,29 @@ fun MainScreen(
                         onSync = { vm.syncPanes() },
                         onSelectionCopy = { vm.setClipboard(false) },
                         onSelectionCut = { vm.setClipboard(true) },
-                        onSelectionDelete = { dialog = DialogKind.Delete(pane.selected.toList()) },
+                        // 压缩包那一栏的批量删除/改名要走包编辑接口，不能拿虚拟路径当本地文件删
+                        onSelectionDelete = {
+                            val zip = pane.archive?.file
+                            if (zip != null) {
+                                val names = pane.selected.mapNotNull {
+                                    ArchivePath.entryNameOf(it)?.ifEmpty { null }
+                                }
+                                if (names.isNotEmpty()) dialog = DialogKind.ArchiveDelete(zip, names, active)
+                            } else {
+                                dialog = DialogKind.Delete(pane.selected.toList())
+                            }
+                        },
                         onSelectionRename = {
-                            pane.selected.singleOrNull()?.let { dialog = DialogKind.Rename(File(it)) }
+                            val one = pane.selected.singleOrNull()
+                            if (one != null) {
+                                val zip = pane.archive?.file
+                                val entryName = ArchivePath.entryNameOf(one)
+                                if (zip != null && entryName != null) {
+                                    dialog = DialogKind.ZipRename(zip, entryName)
+                                } else {
+                                    dialog = DialogKind.Rename(File(one))
+                                }
+                            }
                         },
                         onClearSelection = { vm.clearSelection() },
                         // 顶栏工具
@@ -890,22 +970,14 @@ fun MainScreen(
                         onToggleHidden = { vm.toggleHidden() },
                         onSettings = { go(Page.Settings) },
                         onCheckUpdate = { updateVm.check(silent = false, useAccelerator = prefs.useAccelerator) },
-                        onPaste = {
-    vm.paste()
-    // 👇 延迟半秒等文件生成，然后抓取当前栏最新文件高亮
-    android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
-        val latest = pane.entries.lastOrNull()
-        if (latest != null) {
-            WangJiScrollTarget.path = latest.path
-            vm.selectOnly(latest)
-        }
-    }, 500)
-},
+                        // 粘贴完成后由 VM 负责刷新、滚动并高亮新条目，这里不再猜「最后一个」
+                        onPaste = { vm.paste() },
                         onProperties = {
                             pane.selected.singleOrNull()?.let { dialog = DialogKind.Properties(File(it)) }
                         },
-                        onCompressSelection = { dialog = DialogKind.Compress(pane.selected.toList()) },
-                        onBatchRename = { dialog = DialogKind.BatchRename(pane.selected.toList()) },
+                        // 包内条目不能再打包，也不能批量改名（顶栏工具条同样按栏类型收起）
+                        onCompressSelection = { if (pane.archive == null) dialog = DialogKind.Compress(pane.selected.toList()) },
+                        onBatchRename = { if (pane.archive == null) dialog = DialogKind.BatchRename(pane.selected.toList()) },
                         onChecksum = {
                             pane.selected.singleOrNull()?.let { dialog = DialogKind.Checksum(File(it)) }
                         },
@@ -994,13 +1066,26 @@ fun MainScreen(
                                 }
                                 if (bytes != null) {
                                     val entryName = pending.entry
-                                    val write = { vm.zipPutEntry(pending.zip, entryName, bytes) { archiveVersion++ } }
+                                    // 写回后就地刷新压缩包那一栏，并重新高亮这个条目
+                                    val write = {
+                                        vm.zipPutEntry(pending.zip, entryName, bytes) { ok ->
+                                            if (ok) {
+                                                vm.refresh()
+                                                vm.revealInArchive(
+                                                    active,
+                                                    ArchivePath.parentPrefix(entryName),
+                                                    listOf(entryName.substringAfterLast('/'))
+                                                )
+                                            }
+                                        }
+                                    }
                                     // 设置里开启「自动写回」时不弹确认，直接更新压缩包。
                                     if (prefs.archiveAutoWrite) write() else archivePendingWrite = entryName to write
                                 }
                             }
                         }
                     }
+                    if (pending != null) archivePreviews.remove(pending.temp.absolutePath)
                     vm.refreshAll()
                     // 只弹出编辑器页面：底下的压缩包/预览还在查看器栈里，
                     // 返回后原地恢复，不会出现「先空白再重建」的闪动。
@@ -1020,7 +1105,16 @@ fun MainScreen(
                         // 查看器整体包一层：所有查看器都能透出底下的壁纸
                         Box(Modifier.fillMaxSize().pageBackground()) {
                             if (viewer == null) {
-                                LaunchedEffect(Unit) { goBack() }
+                                // 栈里还有一层就退回去，否则退出查看器页面
+                                LaunchedEffect(Unit) {
+                                    val back = viewerStack.lastOrNull()
+                                    if (back != null) {
+                                        viewerStack = viewerStack.dropLast(1)
+                                        viewer = back
+                                    } else {
+                                        goBack()
+                                    }
+                                }
                             } else {
         // 查看器
         when (val v = viewer) {
@@ -1066,7 +1160,7 @@ is Viewer.Web -> WebPreviewOverlay(
             is Viewer.Apks -> ApksScreen(
                 file = v.file,
                 onClose = { closeViewer() },
-                onOpenZip = { f -> showViewer(Viewer.Archive(f)) }
+                onOpenZip = { f -> openArchiveInPane(f) }
             )
             is Viewer.ClassFile -> ClassScreen(v.file) { closeViewer() }
             is Viewer.Script -> ScriptScreen(v.file) { closeViewer() }
@@ -1088,62 +1182,6 @@ is Viewer.Web -> WebPreviewOverlay(
                     if (!openExternally(context, f)) openWithTarget = f
                 }
             )
-            is Viewer.Archive -> ArchiveOverlay(
-                file = v.file,
-                destDir = panes[active].currentDir,
-                prefs = prefs,
-                otherDir = panes[1 - active].currentDir,
-                activePaneIndex = active,
-                onArchiveChanged = { archiveVersion++ },
-                onExtracted = { paneIndex, dir, names ->
-                    if (names.isNotEmpty()) vm.revealFiles(paneIndex, dir, names)
-                },
-                opVersion = archiveVersion,
-                initialPrefix = v.prefix,
-                onPrefixChange = { archivePrefix = it },
-                onClose = { closeViewer() },
-                onExtractAll = { pw ->
-                    val dest = panes[active].currentDir
-                    viewerStack = emptyList()
-                    viewer = null
-                    if (page == Page.ViewerPage) goBack()
-                    vm.extractArchive(v.file, dest, pw)
-                },
-                onOpenEntry = { temp, entryName ->
-                    // 不清空 viewer：压缩包仍留在栈底，返回时直接回到原目录位置
-                    // 与从文件列表打开走同一套判定：旧的「用其他应用打开」记忆对文档/压缩包一律作废，
-                    // 没有默认方式时弹「打开方式」，而不是一律当文本预览。
-                    val ext = FileKinds.extensionOf(temp)
-                    val remembered = prefs.openWith[ext]
-                    val stale = remembered == OpenMode.EXTERNAL &&
-                        (FileKinds.isDocumentReadable(temp) || FileKinds.isZipReadable(temp))
-                    val mode = (if (stale) null else remembered) ?: FileKinds.defaultMode(temp)
-                    when (mode) {
-                        OpenMode.TEXT -> scope.launch {
-                            val before = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                                runCatching { hashOf(temp) }.getOrDefault("")
-                            }
-                            zipEdit = ZipEdit(v.file, entryName, temp, before)
-                            editorOrigin = Offset.Zero
-                            editorTarget = temp
-                        }
-                        null -> openWithTarget = temp
-                        else -> openWith(temp, mode, Offset.Zero)
-                    }
-                },
-                onRenameRequest = { entry -> dialog = DialogKind.ZipRename(v.file, entry) },
-                onDeleteEntry = { entry ->
-                    vm.zipDeleteEntries(v.file, listOf(entry)) { archiveVersion++ }
-                },
-                onAddFiles = {
-                    val paths = panes[active].selected.toList()
-                    if (paths.isEmpty()) {
-                        Toast.makeText(context, "先在文件列表选中要添加的文件", Toast.LENGTH_SHORT).show()
-                    } else {
-                        vm.zipAddFiles(v.file, paths) { archiveVersion++ }
-                    }
-                }
-            )
             null -> Unit
         }
 
@@ -1156,6 +1194,7 @@ is Viewer.Web -> WebPreviewOverlay(
                     Page.Terminal -> TerminalPage(
                         onBack = { goBack() },
                         onOpenPath = { path ->
+                            // 终端里 cd 出来的路径可能还是压缩包内路径：交给 load 统一处理
                             vm.navigate(path)
                             go(Page.Files)
                         }
@@ -1359,6 +1398,82 @@ Page.GodHand -> GodHandScreen(
                 )
             }
 
+            // 加密压缩包：口令只留在本次运行的内存里，不写盘
+            zipPasswordRequest?.let { zip ->
+                InputDialog(
+                    title = "输入密码",
+                    label = "${zip.name} 的口令",
+                    initial = "",
+                    confirmText = "打开",
+                    onDismiss = { zipPasswordRequest = null },
+                    onConfirm = { pw ->
+                        val pass = pw.trim()
+                        if (pass.isEmpty()) {
+                            Toast.makeText(context, "请输入密码", Toast.LENGTH_SHORT).show()
+                        } else {
+                            zipPasswordRequest = null
+                            val ok = runCatching {
+                                com.suibian.sunfile.data.ZipArchive.verifyPassword(zip, pass)
+                            }.getOrDefault(true)
+                            if (!ok) {
+                                Toast.makeText(context, "密码不正确", Toast.LENGTH_SHORT).show()
+                            } else {
+                                vm.setArchivePassword(zip, pass)
+                                openArchiveInPane(zip)
+                            }
+                        }
+                    }
+                )
+            }
+
+            // 压缩包任务：进度 + 逐条日志。进行中不可关，结束后可以关掉看结果。
+            archiveJob?.let { job ->
+                SunDialog(onDismiss = { if (!job.running) vm.dismissArchiveJob() }) {
+                    Column(Modifier.fillMaxWidth().padding(16.dp)) {
+                        Text(
+                            job.title,
+                            color = SunColors.TextPrimary,
+                            fontSize = 16.sp,
+                            fontWeight = androidx.compose.ui.text.font.FontWeight.Medium
+                        )
+                        job.destDir?.let {
+                            Text(
+                                it.absolutePath,
+                                color = SunColors.TextTertiary,
+                                fontSize = 10.sp,
+                                maxLines = 2,
+                                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(top = 2.dp)
+                            )
+                        }
+                        Spacer(Modifier.height(10.dp))
+                        ArchiveLogPanel(
+                            title = if (job.running) "正在处理…" else "处理结果",
+                            lines = job.lines,
+                            running = job.running,
+                            progress = busy?.progress ?: 0f,
+                            current = busy?.currentFile.orEmpty(),
+                            ok = job.ok,
+                            maxHeight = 240.dp
+                        )
+                        Row(
+                            Modifier.fillMaxWidth().padding(top = 12.dp),
+                            horizontalArrangement = Arrangement.End
+                        ) {
+                            if (job.running) {
+                                androidx.compose.material3.TextButton(onClick = { vm.cancelBusy() }) {
+                                    Text("取消", color = SunColors.Danger, fontSize = 13.sp)
+                                }
+                            } else {
+                                androidx.compose.material3.TextButton(onClick = { vm.dismissArchiveJob() }) {
+                                    Text("完成", color = SunColors.Accent, fontSize = 13.sp)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
             // 包内文件修改后统一确认是否写回压缩包
             archivePendingWrite?.let { (entryName, write) ->
                 androidx.compose.material3.AlertDialog(
@@ -1387,31 +1502,6 @@ Page.GodHand -> GodHandScreen(
                 )
             }
 
-            // 取消解压后：保留已解压文件或清理
-            cancelledExtract?.let { info ->
-                androidx.compose.material3.AlertDialog(
-                    onDismissRequest = {},
-                    containerColor = SunColors.Surface4,
-                    title = { Text("已取消解压", color = SunColors.TextPrimary, fontSize = 15.sp) },
-                    text = {
-                        Text(
-                            "已解压 ${info.created.size} 项，是否保留？\n${info.destDir}",
-                            color = SunColors.TextSecondary, fontSize = 11.5.sp
-                        )
-                    },
-                    confirmButton = {
-                        androidx.compose.material3.TextButton(onClick = { vm.dismissCancelledExtract() }) {
-                            Text("保留", color = SunColors.Accent, fontSize = 13.sp)
-                        }
-                    },
-                    dismissButton = {
-                        androidx.compose.material3.TextButton(onClick = { vm.cleanupCancelledExtract() }) {
-                            Text("清理", color = SunColors.Danger, fontSize = 13.sp)
-                        }
-                    }
-                )
-            }
-
             SnackbarHost(
                 hostState = snackbarHost,
                 modifier = Modifier
@@ -1425,26 +1515,23 @@ Page.GodHand -> GodHandScreen(
 
     contextMenu?.let { (entry, anchorPos) ->
         val target = entry.file
-        val isArchiveEntry = entry.path.startsWith("zip://")
-        val archiveFile = if (isArchiveEntry) File(entry.path.removePrefix("zip://").substringBefore("!/")) else null
-        val archiveName = if (isArchiveEntry) entry.path.substringAfter("!/").trimEnd('/') else null
-        val isApk = target.extension.equals("apk", true)
-        val archiveWritable = archiveFile?.let {
-            runCatching { com.suibian.sunfile.data.Archives.kindOf(it) == com.suibian.sunfile.data.Archives.Kind.ZIP &&
-                com.suibian.sunfile.data.ZipArchive.meta(it).writable }.getOrDefault(false)
-        } == true
-        // 虚拟压缩包条目只能通过对应压缩包编辑接口改名/删除；只读格式（RAR/7z/tar）不展示写操作。
-        val archiveEntryWrite = !isArchiveEntry || archiveWritable
-        fun openExtractTarget(archive: File, names: List<String>?, sourceName: String) {
-            val parent = if (isArchiveEntry) (archive.parentFile ?: pane.currentDir) else pane.currentDir
-            dialog = DialogKind.Extract(
-                archive = archive,
-                names = names,
-                currentDir = pane.currentDir,
-                sameNameDir = File(parent, sourceName.substringBeforeLast('.', sourceName)),
-                otherDir = panes[1 - active].currentDir
-            )
+        // 这一栏在压缩包里，还是本地目录？两种情况菜单项一样、可用性不同。
+        val paneArchive = pane.archive
+        val isInZip = paneArchive != null && ArchivePath.isArchivePath(entry.path)
+        val entryArchive = if (isInZip) paneArchive?.file else null
+        val entryName = if (isInZip) ArchivePath.entryNameOf(entry.path) else null
+        val zipMeta = entryArchive?.let { z ->
+            runCatching { com.suibian.sunfile.data.ZipArchive.meta(z) }.getOrNull()
         }
+        // 只有未加密、未损坏的 ZIP 才能改名/删除条目
+        val entryWritable = entryArchive == null || zipMeta?.writable == true
+        // 对面那一栏如果也在压缩包里，就没有「本地目录」可以解压/复制过去
+        val other = panes[1 - active]
+        val otherArchive = other.archive
+        val otherRealDir: File? = otherArchive?.let { it.file.parentFile } ?: other.currentDir
+        // 「解压到当前目录」= 这个压缩包所在的本地目录；本地栏里就是当前目录本身
+        val currentRealDir: File = paneArchive?.file?.parentFile ?: pane.currentDir
+        val isApk = target.extension.equals("apk", true)
         /*
          * 多选 -> 批量。
          *
@@ -1463,6 +1550,26 @@ Page.GodHand -> GodHandScreen(
         val multi = selectedEntries.size > 1
         val paths = selectedEntries.map { it.path }
         val selectedFiles = selectedEntries.map { it.file }
+        // 目标压缩包：对面栏正停在包里时，那个包就是添加目标；
+        // 反过来，本栏在包里、对面是本地目录时，也可以用正常复制把条目送出去。
+        val targetZip = otherArchive?.file
+        // 添加只接受本地文件：压缩包内条目得先解压出来（A 可能是包、B 可能是包，都不行）
+        val localOnly = selectedEntries.none { ArchivePath.isArchivePath(it.path) }
+        val addHint = when {
+            isInZip -> "先解压出来再添加进目标压缩包"
+            !localOnly -> "先解压出来再添加进目标压缩包"
+            else -> targetZip?.name
+        }
+        // 解压前先过一遍确认框：同名冲突怎么处理、解到哪一栏，那里一次选完。
+        fun startExtract(archive: File, names: List<String>?, dir: File) {
+            extractPolicy = prefs.archiveConflict
+            dialog = DialogKind.Extract(
+                archive = archive,
+                names = names,
+                currentDir = dir,
+                otherDir = otherRealDir ?: dir
+            )
+        }
         val pluginActions = remember(entry.path, selectedFiles) {
             runCatching { com.suibian.sunfile.data.PluginHub.actionsFor(context, selectedFiles) }.getOrDefault(emptyList())
         }
@@ -1472,94 +1579,199 @@ Page.GodHand -> GodHandScreen(
             stack = if (selectedEntries.size > 1) selectedEntries else emptyList(),
             onDismiss = { contextMenu = null },
             actions = buildList {
+                // ---- 打开 ----
                 if (!multi) {
                     add(
                         EntryAction(
                             icon = if (entry.isDir) Icons.Outlined.FolderOpen else Icons.Outlined.OpenInNew,
-                            label = if (entry.isDir) "进入文件夹" else "打开"
+                            label = when {
+                                entry.isDir -> "进入文件夹"
+                                isInZip -> "打开预览"
+                                else -> "打开"
+                            }
                         ) {
-                            if (isArchiveEntry) {
+                            if (isInZip) {
                                 if (entry.isDir) vm.open(active, entry.path) else openArchiveEntry(entry, anchorPos)
-                            } else if (entry.isDir) vm.open(active, entry.path) else {
-                                if (FileKinds.isZipReadable(target)) vm.openArchive(target, active) else openFromList(target, anchorPos)
+                            } else if (entry.isDir) {
+                                vm.open(active, entry.path)
+                            } else if (FileKinds.isZipReadable(target)) {
+                                openArchiveInPane(target)
+                            } else {
+                                openFromList(target, anchorPos)
                             }
                         }
                     )
-                    if (!entry.isDir) {
+                    if (!entry.isDir && !isInZip) {
                         add(EntryAction(Icons.Outlined.OpenInNew, "打开方式…") { openWithTarget = target })
                     }
                 }
-// 压缩包条目允许提取到任意目标；VM 已支持虚拟 ZIP 条目复制到另一栏，但移动仍不支持。
-if (isArchiveEntry && !multi && archiveFile != null && archiveName != null) {
-    add(EntryAction(Icons.Outlined.Unarchive, "解压到另一栏") {
-        openExtractTarget(archiveFile, listOf(archiveName), archiveFile.name)
-    })
-}
-if (!isArchiveEntry || !multi) {
-    add(EntryAction(Icons.Outlined.ContentCopy, "复制到另一栏") {
-        vm.copyToOtherPane(paths)
-        android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
-            vm.setActive(1 - active)
-            val target = panes[1 - active].entries.lastOrNull()
-            if (target != null) {
-                WangJiScrollTarget.path = target.path
-                vm.selectOnly(target)
-            }
-        }, 500)
-    })
-}
-if (!isArchiveEntry) {
-    add(EntryAction(Icons.Outlined.ContentCut, "移动到另一栏") {
-        vm.moveToOtherPane(paths)
-        android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
-            vm.setActive(1 - active)
-            val target = panes[1 - active].entries.lastOrNull()
-            if (target != null) {
-                WangJiScrollTarget.path = target.path
-                vm.selectOnly(target)
-            }
-        }, 500)
-    })
-}
 
-// 剪切板复制现支持虚拟 ZIP 条目提取/写入；移动（剪切）仍只支持普通文件。
-add(EntryAction(Icons.Outlined.ContentCopy, if (multi) "复制这 ${paths.size} 项" else "复制") {
-    if (!multi) vm.selectOnly(entry)
-    vm.setClipboard(false)
-    WangJiScrollTarget.path = entry.path
-})
-if (!isArchiveEntry) {
-    add(EntryAction(Icons.Outlined.ContentCut, if (multi) "剪切这 ${paths.size} 项" else "剪切") {
-        if (!multi) vm.selectOnly(entry)
-        vm.setClipboard(true)
-        WangJiScrollTarget.path = entry.path
-    })
-}
-                if (!multi && archiveEntryWrite) {
-                    add(EntryAction(Icons.Outlined.DriveFileRenameOutline, "重命名") {
-                        if (isArchiveEntry && archiveFile != null && archiveName != null) {
-                            dialog = DialogKind.ZipRename(archiveFile, archiveName)
-                        } else dialog = DialogKind.Rename(target)
-                    })
+                // ---- 解压：当前目录 / 对面目录 ----
+                // 本地栏只能对整个压缩包解压；包内栏可以只解选中的条目（多选也行）
+                val wholeArchive = if (isInZip) entryArchive else target.takeIf { FileKinds.isZipReadable(it) }
+                if (wholeArchive != null && (isInZip || !multi)) {
+                    if (isInZip) {
+                        add(
+                            EntryAction(
+                                icon = Icons.Outlined.Unarchive,
+                                label = "解压到当前目录",
+                                hint = currentRealDir.absolutePath
+                            ) {
+                                startExtract(wholeArchive, listOfNotNull(entryName), currentRealDir)
+                            }
+                        )
+                        add(
+                            EntryAction(
+                                icon = Icons.Outlined.MoveToInbox,
+                                label = "解压到对面目录",
+                                hint = if (otherArchive != null) "对面也在压缩包里" else otherRealDir?.absolutePath,
+                                enabled = otherArchive == null && otherRealDir != null
+                            ) {
+                                val dir = otherRealDir ?: return@EntryAction
+                                startExtract(wholeArchive, listOfNotNull(entryName), dir)
+                            }
+                        )
+                    } else {
+                        // 本地栏里选中一个压缩包：解的是整个包
+                        add(
+                            EntryAction(
+                                icon = Icons.Outlined.Unarchive,
+                                label = "解压到当前目录",
+                                hint = currentRealDir.absolutePath
+                            ) {
+                                startExtract(wholeArchive, null, currentRealDir)
+                            }
+                        )
+                        add(
+                            EntryAction(
+                                icon = Icons.Outlined.MoveToInbox,
+                                label = "解压到对面目录",
+                                hint = if (otherArchive != null) "对面也在压缩包里" else otherRealDir?.absolutePath,
+                                enabled = otherArchive == null && otherRealDir != null
+                            ) {
+                                val dir = otherRealDir ?: return@EntryAction
+                                startExtract(wholeArchive, null, dir)
+                            }
+                        )
+                    }
                 }
-                // 压缩包内部条目不是普通文件系统路径，不能再次“压缩为 ZIP”；仅本地文件支持打包。
-                if (!isArchiveEntry) {
-                    add(EntryAction(Icons.Outlined.Archive, if (multi) "压缩为 ZIP（${paths.size} 项）" else "压缩为 ZIP") {
-                        dialog = DialogKind.Compress(paths)
-                    })
+
+                // ---- 两栏之间搬运 ----
+                // 对面在压缩包里 →「添加到压缩包」；否则才是普通复制/移动
+                if (targetZip != null) {
+                    add(
+                        EntryAction(
+                            icon = Icons.Outlined.Archive,
+                            label = if (multi) "添加 ${paths.size} 项到压缩包" else "添加到另一栏的压缩包",
+                            hint = addHint,
+                            // 两栏都在压缩包里时不允许直接互加，提示先解压
+                            enabled = localOnly && !isInZip
+                        ) {
+                            val sources = paths.filterNot { ArchivePath.isArchivePath(it) }
+                            if (sources.isEmpty()) {
+                                Toast.makeText(context, "压缩包内条目请先解压出来再添加", Toast.LENGTH_SHORT).show()
+                                return@EntryAction
+                            }
+                            dialog = DialogKind.AddToArchive(
+                                zip = targetZip,
+                                pane = 1 - active,
+                                targetPrefix = otherArchive?.prefix.orEmpty(),
+                                sources = sources
+                            )
+                        }
+                    )
+                } else {
+                    add(
+                        EntryAction(
+                            icon = Icons.Outlined.ContentCopy,
+                            label = if (multi) "复制 ${paths.size} 项到另一栏" else "复制到另一栏",
+                            hint = otherRealDir?.absolutePath
+                        ) {
+                            vm.copyToOtherPane(paths)
+                        }
+                    )
+                    add(
+                        EntryAction(
+                            icon = Icons.Outlined.ContentCut,
+                            label = if (multi) "移动 ${paths.size} 项到另一栏" else "移动到另一栏",
+                            enabled = !isInZip,
+                            hint = if (isInZip) "压缩包内条目请用复制" else null
+                        ) {
+                            vm.moveToOtherPane(paths)
+                        }
+                    )
                 }
-                add(EntryAction(Icons.Outlined.Lock, if (multi) "加密这 ${paths.size} 项…" else "文件加密…") {
-                    pqSealTarget = paths
+
+                // ---- 剪贴板 ----
+                add(EntryAction(Icons.Outlined.ContentCopy, if (multi) "复制这 ${paths.size} 项" else "复制") {
+                    if (!multi) vm.selectOnly(entry)
+                    vm.setClipboard(false)
                 })
-                if (!multi && !entry.isDir && !isArchiveEntry && FileKinds.isZipReadable(target)) {
-                    add(EntryAction(Icons.Outlined.Unarchive, "解压…") { openExtractTarget(target, null, target.name) })
+                add(
+                    EntryAction(
+                        icon = Icons.Outlined.ContentCut,
+                        label = if (multi) "剪切这 ${paths.size} 项" else "剪切",
+                        enabled = !isInZip,
+                        hint = if (isInZip) "压缩包内条目请用复制" else null
+                    ) {
+                        if (!multi) vm.selectOnly(entry)
+                        vm.setClipboard(true)
+                    }
+                )
+
+                // ---- 重命名：加密/只读的包里的条目不能改 ----
+                if (!multi) {
+                    add(
+                        EntryAction(
+                            icon = Icons.Outlined.DriveFileRenameOutline,
+                            label = "重命名",
+                            enabled = entryWritable,
+                            hint = if (!entryWritable) zipMeta?.blockedReason else null
+                        ) {
+                            if (isInZip) {
+                                if (entryName != null) dialog = DialogKind.ZipRename(entryArchive!!, entryName)
+                            } else {
+                                dialog = DialogKind.Rename(target)
+                            }
+                        }
+                    )
                 }
-                // 压缩包内部的文件/目录同样可提取；目录会递归导出其条目。
-                if (!multi && isArchiveEntry && archiveFile != null && archiveName != null) {
-                    add(EntryAction(Icons.Outlined.Unarchive, "解压…") {
-                        openExtractTarget(archiveFile, listOf(archiveName), archiveFile.name)
-                    })
+
+                // ---- 打包：压缩包里不能再打包 ----
+                add(
+                    EntryAction(
+                        icon = Icons.Outlined.Archive,
+                        label = if (multi) "压缩为 ZIP（${paths.size} 项）" else "压缩为 ZIP",
+                        enabled = !isInZip,
+                        hint = if (isInZip) "请先解压出来" else null
+                    ) {
+                        dialog = DialogKind.Compress(paths)
+                    }
+                )
+                add(
+                    EntryAction(
+                        icon = Icons.Outlined.Lock,
+                        label = if (multi) "加密这 ${paths.size} 项…" else "文件加密…",
+                        enabled = !isInZip,
+                        hint = if (isInZip) "请先解压出来" else null
+                    ) {
+                        pqSealTarget = paths
+                    }
+                )
+
+                // ---- 选中项是压缩包本身：随时整包解压 ----
+                if (!multi && !entry.isDir && !isInZip && FileKinds.isZipReadable(target)) {
+                    add(
+                        EntryAction(
+                            icon = Icons.Outlined.Unarchive,
+                            label = "解压…",
+                            hint = currentRealDir.absolutePath
+                        ) {
+                            startExtract(target, null, currentRealDir)
+                        }
+                    )
                 }
+
                 if (!multi && isApk) {
                     add(EntryAction(Icons.Outlined.Android, "安装") {
                         sheet = null
@@ -1598,21 +1810,25 @@ if (!isArchiveEntry) {
                     add(
                         EntryAction(
                             Icons.Outlined.BookmarkBorder,
-                            if (prefs.bookmarks.contains(if (entry.isDir) entry.path else (target.parent ?: entry.path)))
-                                "取消收藏" else "收藏当前目录"
+                            if (prefs.bookmarks.contains(currentRealDir.absolutePath)) "取消收藏" else "收藏当前目录"
                         ) {
-                            vm.toggleBookmark(if (entry.isDir) entry.path else (target.parent ?: entry.path))
+                            vm.toggleBookmark(currentRealDir.absolutePath)
                         }
                     )
                 }
                 add(EntryAction(Icons.Outlined.ContentCopy, if (multi) "复制 ${paths.size} 条路径" else "复制路径") {
                     copyPath(paths.joinToString("\n"))
                 })
-                if (multi && !isArchiveEntry) {
-                    add(EntryAction(Icons.Outlined.DriveFileRenameOutline, "批量重命名") {
+                add(
+                    EntryAction(
+                        icon = Icons.Outlined.DriveFileRenameOutline,
+                        label = "批量重命名",
+                        enabled = multi && !isInZip,
+                        hint = if (isInZip) "压缩包内不支持批量改名" else null
+                    ) {
                         dialog = DialogKind.BatchRename(paths)
-                    })
-                }
+                    }
+                )
                 pluginActions.forEach { act ->
                     add(
                         EntryAction(
@@ -1636,13 +1852,26 @@ if (!isArchiveEntry) {
                         }
                     )
                 }
-                if (archiveEntryWrite || !isArchiveEntry) {
-                    add(EntryAction(Icons.Outlined.Delete, "删除", danger = true) {
-                        if (isArchiveEntry && archiveFile != null && archiveName != null) {
-                            dialog = DialogKind.ArchiveDelete(archiveFile, listOf(archiveName), active)
-                        } else dialog = DialogKind.Delete(paths)
-                    })
-                }
+                add(
+                    EntryAction(
+                        icon = Icons.Outlined.Delete,
+                        label = if (multi) "删除这 ${paths.size} 项" else "删除",
+                        danger = true,
+                        enabled = entryWritable,
+                        hint = if (!entryWritable) zipMeta?.blockedReason else null
+                    ) {
+                        if (isInZip) {
+                            val names = selectedEntries.mapNotNull {
+                                it.path.substringAfter("!/").trimEnd('/').ifEmpty { null }
+                            }
+                            if (entryArchive != null && names.isNotEmpty()) {
+                                dialog = DialogKind.ArchiveDelete(entryArchive, names, active)
+                            }
+                        } else {
+                            dialog = DialogKind.Delete(paths)
+                        }
+                    }
+                )
             }
         )
     }
@@ -1831,9 +2060,10 @@ if (!isArchiveEntry) {
             onConfirm = { name ->
     dialog = null
     vm.rename(d.file.absolutePath, name)
-    // 👇 记录新路径，触发定位高亮
-    val newPath = java.io.File(d.file.parent, name).absolutePath
-    WangJiScrollTarget.path = newPath
+    // 记录新路径，触发定位高亮（包内条目交给 VM 重新读目录后自己定位）
+    if (!ArchivePath.isArchivePath(d.file.absolutePath)) {
+        WangJiScrollTarget.to(java.io.File(d.file.parent, name).absolutePath)
+    }
 }
 )
 // 👇 合并成这一个分支，不管建啥都弹这个窗口，里面的按钮自己决定建什么
@@ -1841,14 +2071,18 @@ DialogKind.NewFolder, DialogKind.NewFile -> WangJiCreateDialog(
     onDismiss = { dialog = null },
     onCreateFile = { name ->
         dialog = null
-        vm.create(false, name) { file ->
-            if (file != null) {
-                WangJiScrollTarget.path = file.absolutePath
-                val entry = pane.entries.find { it.path == file.absolutePath }
+        vm.createInPane(false, name) { created ->
+            // 本地新建成功返回 null（定位与选中已由 VM 处理）；压缩包内新建返回条目路径
+            if (created != null) {
+                WangJiScrollTarget.to(created)
+                val entry = pane.entries.find { it.path == created }
                 if (entry != null) {
-                    vm.selectOnly(entry) // 选中
-                    vm.setActive(active)  // 强制激活当前栏，保证底色刷新
+                    vm.selectOnly(entry)
+                    vm.setActive(active)
                 }
+            } else if (pane.archive == null) {
+                // 本地新建：走原来的逻辑，文本文件顺手打开编辑器
+                val file = File(pane.currentDir, name)
                 if (FileRepo.looksLikeText(file)) {
                     editorOrigin = Offset.Zero
                     editorTarget = file
@@ -1858,10 +2092,10 @@ DialogKind.NewFolder, DialogKind.NewFile -> WangJiCreateDialog(
     },
     onCreateFolder = { name ->
         dialog = null
-        vm.create(true, name) { dir ->
-            if (dir != null) {
-                WangJiScrollTarget.path = dir.absolutePath
-                val entry = pane.entries.find { it.path == dir.absolutePath }
+        vm.createInPane(true, name) { created ->
+            if (created != null) {
+                WangJiScrollTarget.to(created)
+                val entry = pane.entries.find { it.path == created }
                 if (entry != null) {
                     vm.selectOnly(entry)
                     vm.setActive(active)
@@ -1892,16 +2126,29 @@ is DialogKind.Delete -> DeleteDialog(
             }
         )
 
-        is DialogKind.Extract -> ExtractTargetDialog(
+        is DialogKind.Extract -> ExtractDialog(
+            archive = d.archive,
+            names = d.names,
             currentDir = d.currentDir,
-            sameNameDir = d.sameNameDir,
             otherDir = d.otherDir,
+            otherInArchive = panes[1 - active].archive != null,
+            policy = extractPolicy,
+            onPolicyChange = { extractPolicy = it },
             onDismiss = { dialog = null },
             onPick = { dir ->
                 dialog = null
-                if (!dir.exists()) dir.mkdirs()
-                if (d.names == null) vm.extractArchive(d.archive, dir)
-                else vm.extractArchiveEntries(d.archive, d.names, dir)
+                vm.extractTo(active, d.archive, dir, extractPolicy, d.names)
+            }
+        )
+
+        is DialogKind.AddToArchive -> AddToArchiveDialog(
+            zip = d.zip,
+            targetPrefix = d.targetPrefix,
+            sources = d.sources.map { File(it) },
+            onDismiss = { dialog = null },
+            onConfirm = {
+                dialog = null
+                vm.addToArchive(d.pane, d.zip, d.sources, d.targetPrefix)
             }
         )
 
@@ -1939,7 +2186,7 @@ is DialogKind.Delete -> DeleteDialog(
                 dialog = null
                 val target = name.trim()
                 if (target.isNotEmpty() && target != d.entry) {
-                    vm.zipRenameEntry(d.zip, d.entry, target) { archiveVersion++ }
+                    vm.zipRenameEntry(d.zip, d.entry, target) { ok -> if (ok) vm.refresh() }
                 }
             }
         )
@@ -2739,12 +2986,14 @@ private fun TopBar(
                         onOverflowChange(false); onPaste()
                     }
                 }
+                // 压缩包那一栏没有可收藏的本地路径；收藏落在包所在的目录上
+                val bookmarkPath = pane.archive?.file?.parentFile?.absolutePath ?: pane.path
                 ToolMenuItem(
-                    if (bookmarks.contains(pane.path)) Icons.Outlined.Star else Icons.Outlined.BookmarkBorder,
-                    if (bookmarks.contains(pane.path)) "取消收藏当前目录" else "收藏当前目录",
+                    if (bookmarks.contains(bookmarkPath)) Icons.Outlined.Star else Icons.Outlined.BookmarkBorder,
+                    if (bookmarks.contains(bookmarkPath)) "取消收藏当前目录" else "收藏当前目录",
                     null
                 ) {
-                    onOverflowChange(false); onToggleBookmark(pane.path)
+                    onOverflowChange(false); onToggleBookmark(bookmarkPath)
                 }
                 ToolMenuItem(Icons.Outlined.BookmarkBorder, "收藏夹", null) {
                     onOverflowChange(false); onBookmarks(activeIndex)
@@ -2768,12 +3017,13 @@ private fun TopBar(
                         }
                     }
                 }
-                if (pane.selected.isNotEmpty()) {
+                // 压缩包内条目不能再次打包，也不能批量改名（要改得逐条走包编辑接口）
+                if (pane.selected.isNotEmpty() && pane.archive == null) {
                     ToolMenuItem(Icons.Outlined.Archive, "压缩为 ZIP", "${pane.selected.size}") {
                         onOverflowChange(false); onCompress()
                     }
                 }
-                if (pane.selected.size > 1) {
+                if (pane.selected.size > 1 && pane.archive == null) {
                     ToolMenuItem(Icons.Outlined.DriveFileRenameOutline, "批量重命名", "${pane.selected.size}") {
                         onOverflowChange(false); onBatchRename()
                     }
@@ -3044,16 +3294,16 @@ private fun PaneList(
         }
     }
     
-    androidx.compose.runtime.LaunchedEffect(WangJiScrollTarget.path, pane.entries) {
-        val target = WangJiScrollTarget.path
-        if (target != null) {
-            val index = pane.entries.indexOfFirst { it.path == target }
-            if (index != -1) {
-                listState.animateScrollToItem(index)
-                kotlinx.coroutines.delay(10000)
-                WangJiScrollTarget.path = null
-            }
-        }
+    // 新产生的条目（复制、解压、添加到压缩包、新建）滚到可见位置并高亮。
+    // 高亮由 stamp 驱动：同一个路径再次产生也会重新滚动；
+    // 只有真正包含该条目的那一栏负责滚动和定时清除，另一栏不会抢着清掉高亮。
+    androidx.compose.runtime.LaunchedEffect(WangJiScrollTarget.stamp, pane.entries) {
+        val target = WangJiScrollTarget.path ?: return@LaunchedEffect
+        val index = pane.entries.indexOfFirst { it.path == target }
+        if (index == -1) return@LaunchedEffect
+        listState.animateScrollToItem(index)
+        kotlinx.coroutines.delay(4000)
+        if (WangJiScrollTarget.path == target) WangJiScrollTarget.to(null)
     }
     
     // Keep the exact row and pixel offset for every pane/directory. The list state
