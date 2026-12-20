@@ -134,7 +134,9 @@ data class AppPrefs(
     /** 写回压缩包前生成 .bak 备份 */
     val archiveBackup: Boolean = true,
     /** 退出压缩包页面时提醒未保存改动 */
-    val archiveExitWarn: Boolean = true
+    val archiveExitWarn: Boolean = true,
+    /** 解压遇到同名文件：覆盖 / 跳过 / 重命名 */
+    val archiveConflict: ConflictPolicy = ConflictPolicy.RENAME
 )
 
 /**
@@ -260,7 +262,10 @@ class PrefsStore private constructor(context: Context) {
         aiMaxRetries = sp.getInt("ai_max_retries", 3).coerceIn(0, 5),
         archiveAutoWrite = sp.getBoolean("archive_auto_write", false),
         archiveBackup = sp.getBoolean("archive_backup", true),
-        archiveExitWarn = sp.getBoolean("archive_exit_warn", true)
+        archiveExitWarn = sp.getBoolean("archive_exit_warn", true),
+        archiveConflict = runCatching {
+            ConflictPolicy.valueOf(sp.getString("archive_conflict", ConflictPolicy.RENAME.name)!!)
+        }.getOrDefault(ConflictPolicy.RENAME)
     )
 
     private fun decodeOpenWith(raw: String): Map<String, OpenMode> {
@@ -505,6 +510,7 @@ class PrefsStore private constructor(context: Context) {
             .putBoolean("archive_auto_write", p.archiveAutoWrite)
             .putBoolean("archive_backup", p.archiveBackup)
             .putBoolean("archive_exit_warn", p.archiveExitWarn)
+            .putString("archive_conflict", p.archiveConflict.name)
             .apply()
     }
 }
