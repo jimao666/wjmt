@@ -73,6 +73,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -101,6 +102,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.suibian.sunfile.data.Archives
+import com.suibian.sunfile.data.ConflictPolicy
 import com.suibian.sunfile.data.FileEntry
 import com.suibian.sunfile.data.FileKinds
 import com.suibian.sunfile.data.OpenMode
@@ -139,13 +141,24 @@ sealed interface DialogKind {
     data class Chmod(val file: File, val current: String?) : DialogKind
     data class ZipRename(val zip: File, val entry: String) : DialogKind
     data class ArchiveDelete(val zip: File, val entries: List<String>, val pane: Int) : DialogKind
+    /**
+     * 把本地文件添加到另一栏正在浏览的压缩包里。
+     *
+     * [pane] 是目标栏（压缩包那一栏），[targetPrefix] 是包内当前所在目录，
+     * [sources] 只能是本地路径 —— 压缩包内条目得先解压出来。
+     */
+    data class AddToArchive(
+        val zip: File,
+        val pane: Int,
+        val targetPrefix: String,
+        val sources: List<String>
+    ) : DialogKind
     /** 解压目标选择：names=null 表示整个压缩包，非空表示压缩包内条目。 */
     data class Extract(
         val archive: File,
         val names: List<String>?,
         val currentDir: File,
-        val otherDir: File,
-        val sameNameDir: File
+        val otherDir: File
     ) : DialogKind
     data class Filter(val current: String) : DialogKind
     data class Goto(val current: String) : DialogKind
@@ -903,10 +916,197 @@ fun SunTextField(
 }
 
 @Composable
-fun ExtractTargetDialog(
+fun ArchiveLogPanel(
+    title: String,
+    lines: List<String>,
+    running: Boolean,
+    progress: Float = 0f,
+    current: String = "",
+    ok: Boolean = true,
+    maxHeight: androidx.compose.ui.unit.Dp = 180.dp,
+    modifier: Modifier = Modifier
+) {
+    val scroll = rememberScrollState()
+    // 新日志进来时贴到底部，否则用户永远只看到开头几行
+    androidx.compose.runtime.LaunchedEffect(lines.size) { scroll.animateScrollTo(scroll.maxValue) }
+    Column(
+        modifier
+            .fillMaxWidth()
+            .glassCard(radius = 10.dp)
+            .padding(10.dp)
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                title,
+                color = SunColors.TextPrimary,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Medium,
+                modifier = Modifier.weight(1f)
+            )
+            Text(
+                if (running) "进行中" else if (ok) "完成" else "有错误",
+                color = when {
+                    running -> SunColors.Accent
+                    ok -> SunColors.TextTertiary
+                    else -> SunColors.Danger
+                },
+                fontSize = 10.sp
+            )
+        }
+        if (running) {
+            // material3 1.2.x 只提供 Float 版的 progress
+            androidx.compose.material3.LinearProgressIndicator(
+                progress = progress,
+                modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                color = SunColors.Accent,
+                trackColor = SunColors.Surface3
+            )
+            if (current.isNotBlank()) {
+                Text(
+                    current,
+                    color = SunColors.TextTertiary,
+                    fontSize = 10.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(top = 4.dp)
+                )
+            }
+        }
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .heightIn(max = maxHeight)
+                .padding(top = 8.dp)
+                .verticalScroll(scroll)
+        ) {
+            lines.forEach { line ->
+                Text(
+                    line,
+                    color = when {
+                        line.startsWith("✗") -> SunColors.Danger
+                        line.startsWith("✓") -> SunColors.TextSecondary
+                        line.startsWith("⤼") -> SunColors.TextTertiary
+                        else -> SunColors.TextTertiary
+                    },
+                    fontSize = 10.sp,
+                    fontFamily = FontFamily.Monospace,
+                    modifier = Modifier.padding(vertical = 1.dp)
+                )
+            }
+        }
+    }
+}
+
+/**
+ * 「添加到压缩包」确认框。
+ *
+ * 跨栏操作最容易出错的一步：把 A 栏选中的文件写进 B 栏正在浏览的包。
+ * 所以这里把目标包、包内目录、来源条目全部摊开，用户确认后才开始。
+ */
+@Composable
+fun AddToArchiveDialog(
+    zip: File,
+    targetPrefix: String,
+    sources: List<File>,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val inside = targetPrefix.trim('/')
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = SunColors.Surface4,
+        shape = SunShapes.Dialog,
+        title = { Text("添加到压缩包", color = SunColors.TextPrimary, fontSize = 17.sp, fontWeight = FontWeight.Medium) },
+        text = {
+            Column {
+                Text(
+                    "目标：${zip.name}${if (inside.isEmpty()) "（根目录）" else "/$inside"}",
+                    color = SunColors.TextPrimary,
+                    fontSize = 12.sp,
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    if (sources.size == 1) "来源：${sources.first().name}"
+                    else "来源：${sources.size} 项",
+                    color = SunColors.TextSecondary,
+                    fontSize = 11.sp,
+                    modifier = Modifier.padding(top = 6.dp)
+                )
+                Column(Modifier.fillMaxWidth().heightIn(max = 140.dp).verticalScroll(rememberScrollState()).padding(top = 6.dp)) {
+                    sources.take(40).forEach { f ->
+                        Text(
+                            "· ${f.name}${if (f.isDirectory) "/" else ""}",
+                            color = SunColors.TextTertiary,
+                            fontSize = 10.5.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    if (sources.size > 40) {
+                        Text("… 还有 ${sources.size - 40} 项", color = SunColors.TextTertiary, fontSize = 10.5.sp)
+                    }
+                }
+                if (!inside.isEmpty()) {
+                    Text(
+                        "文件会放进包内的「$inside」目录。",
+                        color = SunColors.TextTertiary,
+                        fontSize = 10.5.sp,
+                        modifier = Modifier.padding(top = 6.dp)
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onConfirm) { Text("添加", color = SunColors.Accent, fontSize = 13.sp) }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("取消", color = SunColors.TextSecondary, fontSize = 13.sp) } }
+    )
+}
+
+/** 冲突策略单选：覆盖 / 跳过 / 重命名，解压与添加共用 */
+@Composable
+fun ConflictPolicyRow(
+    value: ConflictPolicy,
+    onChange: (ConflictPolicy) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Row(modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        ConflictPolicy.entries.forEach { policy ->
+            val on = policy == value
+            Surface(
+                shape = CircleShape,
+                color = if (on) SunColors.AccentSoft else SunColors.Surface3,
+                modifier = Modifier.weight(1f).clip(CircleShape).clickable { onChange(policy) }
+            ) {
+                Text(
+                    policy.label,
+                    color = if (on) SunColors.Accent else SunColors.TextSecondary,
+                    fontSize = 12.sp,
+                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 9.dp)
+                )
+            }
+        }
+    }
+}
+
+/**
+ * 「解压到当前目录」/「解压到对面面板目录」的目标选择。
+ *
+ * 和以前那版「选目录」不同：这里同时给出冲突策略，并说明两个快捷目标
+ * 分别落在哪里 —— 压缩包那一栏的「当前目录」是包所在的本地目录，
+ * 不是 zip:// 虚拟路径，所以要多写一行，避免误解压到别处。
+ */
+@Composable
+fun ExtractDialog(
+    archive: File,
+    names: List<String>?,
     currentDir: File,
-    sameNameDir: File,
-    otherDir: File,
+    otherDir: File?,
+    otherInArchive: Boolean,
+    policy: ConflictPolicy,
+    onPolicyChange: (ConflictPolicy) -> Unit,
     onPick: (File) -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -915,22 +1115,33 @@ fun ExtractTargetDialog(
         onDismissRequest = onDismiss,
         containerColor = SunColors.Surface4,
         shape = SunShapes.Dialog,
-        title = { Text("解压到", color = SunColors.TextPrimary, fontSize = 17.sp, fontWeight = FontWeight.Medium) },
+        title = { Text("解压", color = SunColors.TextPrimary, fontSize = 17.sp, fontWeight = FontWeight.Medium) },
         text = {
             Column {
-                Text("选择解压目标目录", color = SunColors.TextSecondary, fontSize = 11.sp,
-                    modifier = Modifier.padding(bottom = 8.dp))
-                listOf("当前目录" to currentDir, "同名目录" to sameNameDir, "另一窗口路径" to otherDir).forEach { (label, dir) ->
-                    Text("$label：${dir.absolutePath.ifBlank { "/" }}", color = SunColors.TextPrimary, fontSize = 11.5.sp,
-                        maxLines = 2, overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.fillMaxWidth().clickable { onPick(dir) }.padding(vertical = 9.dp))
-                }
+                Text(
+                    if (names == null) "整个压缩包：${archive.name}" else "选中 ${names.size} 项：${archive.name}",
+                    color = SunColors.TextPrimary,
+                    fontSize = 12.sp,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text("同名文件", color = SunColors.TextSecondary, fontSize = 11.sp,
+                    modifier = Modifier.padding(top = 10.dp, bottom = 6.dp))
+                ConflictPolicyRow(value = policy, onChange = onPolicyChange)
+                Text("解压到", color = SunColors.TextSecondary, fontSize = 11.sp,
+                    modifier = Modifier.padding(top = 10.dp, bottom = 2.dp))
+                TargetRow("解压到当前目录", currentDir.absolutePath) { onPick(currentDir) }
+                TargetRow(
+                    label = "解压到对面面板目录",
+                    path = if (otherInArchive) "对面也在压缩包里，先解压出来" else otherDir?.absolutePath.orEmpty(),
+                    enabled = otherDir != null && !otherInArchive
+                ) { otherDir?.let(onPick) }
                 SunTextField(
                     value = custom,
                     onValueChange = { custom = it },
                     label = "自定义目录（绝对路径）",
                     mono = true,
-                    modifier = Modifier.fillMaxWidth().padding(top = 5.dp)
+                    modifier = Modifier.fillMaxWidth().padding(top = 8.dp)
                 )
             }
         },
@@ -941,6 +1152,37 @@ fun ExtractTargetDialog(
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("取消", color = SunColors.TextSecondary, fontSize = 13.sp) } }
     )
+}
+
+@Composable
+private fun TargetRow(
+    label: String,
+    path: String,
+    enabled: Boolean = true,
+    onClick: () -> Unit
+) {
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .padding(vertical = 2.dp)
+            .clip(SunShapes.Small)
+            .clickable(enabled = enabled) { onClick() }
+            .padding(vertical = 8.dp, horizontal = 4.dp)
+    ) {
+        Text(
+            label,
+            color = if (enabled) SunColors.TextPrimary else SunColors.TextTertiary.copy(alpha = 0.5f),
+            fontSize = 12.5.sp
+        )
+        Text(
+            path.ifBlank { "/" },
+            color = SunColors.TextTertiary,
+            fontSize = 10.sp,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            fontFamily = FontFamily.Monospace
+        )
+    }
 }
 
 @Composable
