@@ -328,41 +328,39 @@ object Shell {
     /**
      * 用 `ls -la` 列出真实目录内容。返回 null 表示连提权通道都读不到。
      */
-
-private val LS_LINE = Regex(
-    "^([bcdlps-][rwxsStT-]{9})[.+@]?\\s+\\d+\\s+\\S+\\s+\\S+\\s+(\\d+)\\s+" +
-        "(\\S+\\s+\\d+\\s+[\\d:]+|\\d{4}-\\d{2}-\\d{2}\\s+[\\d:]+)\\s+(.+)$"
-)
-
-/**
- * 用 `ls -la` 列出真实目录内容。返回 null 表示 shell 读不到或解析失败。
- */
-fun list(dir: String, showHidden: Boolean): List<FileEntry>? {
-    val r = sh("ls -la --color=never ${q(dir)} 2>/dev/null || ls -la ${q(dir)}")
-    if (!r.ok || r.out.isBlank()) return null
-    val entries = ArrayList<FileEntry>()
-    var sawAnyFileLine = false
-    for (line in r.out.lineSequence()) {
-        if (line.isBlank()) continue
-        val trimmed = line.trimStart()
-        if (trimmed.startsWith("total ") || trimmed.startsWith("总共")) continue
-        // 权限位开头的才是条目行（含 . 和 ..）
-        if (trimmed.firstOrNull() !in "bcdlps-") continue
-        sawAnyFileLine = true
-        val parsed = parseLine(dir, line) ?: continue
-        if (!showHidden && parsed.name.startsWith(".")) continue
-        entries.add(parsed)
+    fun list(dir: String, showHidden: Boolean): List<FileEntry>? {
+        val r = sh("ls -la --color=never ${q(dir)} 2>/dev/null || ls -la ${q(dir)}")
+        if (!r.ok || r.out.isBlank()) return null
+        val entries = ArrayList<FileEntry>()
+        for (line in r.out.lineSequence()) {
+            if (line.isBlank()) continue
+            val trimmed = line.trimStart()
+            if (trimmed.startsWith("total ") || trimmed.startsWith("总共")) continue
+            val parsed = parseLine(dir, line) ?: continue
+            if (!showHidden && parsed.name.startsWith(".")) continue
+            entries.add(parsed)
+        }
+        return entries
     }
-    // 如果连条目行都没解析出来，说明格式不匹配，返回 null 让上层走别的通道
-    if (!sawAnyFileLine) return null
-    return entries
-}
+
+    /**
+     * 解析一行 `ls -la` 输出。
+     *
+     * 不按空白切 8 段的原因：文件名里可以有空格（`My File.txt`），
+     * 切完只剩第一段，列表里就会凭空多出一堆不存在的文件。
+     * 这里用正则把前 7 个字段固定住，剩下的整体当名字。
+     */
+    private val LS_LINE = Regex(
+        "^([bcdlps-][rwxsStT-]{9})[.+@]?\\s+\\d+\\s+\\S+\\s+\\S+\\s+(\\d+)\\s+" +
+            "(\\S+\\s+\\d+\\s+[\\d:]+|\\d{4}-\\d{2}-\\d{2}\\s+[\\d:]+)\\s+(.+)$"
+    )
 
     internal fun parseLine(dir: String, line: String): FileEntry? {
         val m = LS_LINE.find(line.trim()) ?: return null
         val perms = m.groupValues[1]
         if (perms.length < 10) return null
-        val mode = perms[0]
+        // perms 是 String：下标取值是 Char?，这里先取到非空字符再比较
+        val mode = perms.getOrNull(0) ?: return null
         val size = m.groupValues[2].toLongOrNull() ?: 0L
         val stamp = m.groupValues[3].trim()
         val nameRaw = m.groupValues[4]
