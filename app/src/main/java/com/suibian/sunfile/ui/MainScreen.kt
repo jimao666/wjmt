@@ -87,6 +87,7 @@ import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.MoreVert
+import androidx.compose.material.icons.outlined.MoveToInbox
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Link
 import androidx.compose.material.icons.outlined.OpenInNew
@@ -186,6 +187,7 @@ import com.suibian.sunfile.ui.components.HamburgerIcon
 import com.suibian.sunfile.ui.components.MaterialFileIcon
 import com.suibian.sunfile.ui.components.RollingNumber
 import com.suibian.sunfile.ui.components.ShimmerList
+import com.suibian.sunfile.ui.components.SunDialog
 import com.suibian.sunfile.ui.components.FileTypeBadge
 import com.suibian.sunfile.ui.components.iconOf
 import com.suibian.sunfile.ui.components.pressScale
@@ -570,6 +572,29 @@ fun MainScreen(
         viewer = next
     }
 
+    /**
+     * 在当前栏里打开压缩包。
+     *
+     * 压缩包不再是单独的页面/浮层：直接把这一栏的路径切成 `zip://…!/`，
+     * 之后前进、后退、选中、右键菜单都走和普通目录同一套列表逻辑。
+     */
+    fun openArchiveInPane(file: File) {
+        // 加密包在双面板里也要能进：先要一次口令，其余和普通包完全一样。
+        val needsPassword = vm.archivePasswordOf(file) == null && runCatching {
+            com.suibian.sunfile.data.Archives.needsPassword(file) ||
+                (com.suibian.sunfile.data.Archives.kindOf(file) == com.suibian.sunfile.data.Archives.Kind.ZIP &&
+                    com.suibian.sunfile.data.ZipArchive.meta(file).encrypted)
+        }.getOrDefault(false)
+        if (needsPassword) {
+            zipPasswordRequest = file
+            return
+        }
+        viewer = null
+        viewerStack = emptyList()
+        if (page == Page.ViewerPage || page == Page.EditorPage) backToFiles()
+        vm.openArchive(file, active)
+    }
+
     fun openWith(file: File, mode: OpenMode, origin: Offset = Offset.Zero) {
         val ext = FileKinds.extensionOf(file)
         // 矢量图与网页：用 WebView 渲染，比当文本打开更接近真实效果。
@@ -690,29 +715,6 @@ fun MainScreen(
             }
                 .onFailure { Toast.makeText(context, "无法预览压缩包条目：${it.message}", Toast.LENGTH_LONG).show() }
         }
-    }
-
-    /**
-     * 在当前栏里打开压缩包。
-     *
-     * 压缩包不再是单独的页面/浮层：直接把这一栏的路径切成 `zip://…!/`，
-     * 之后前进、后退、选中、右键菜单都走和普通目录同一套列表逻辑。
-     */
-    fun openArchiveInPane(file: File) {
-        // 加密包在双面板里也要能进：先要一次口令，其余和普通包完全一样。
-        val needsPassword = vm.archivePasswordOf(file) == null && runCatching {
-            com.suibian.sunfile.data.Archives.needsPassword(file) ||
-                (com.suibian.sunfile.data.Archives.kindOf(file) == com.suibian.sunfile.data.Archives.Kind.ZIP &&
-                    com.suibian.sunfile.data.ZipArchive.meta(file).encrypted)
-        }.getOrDefault(false)
-        if (needsPassword) {
-            zipPasswordRequest = file
-            return
-        }
-        viewer = null
-        viewerStack = emptyList()
-        if (page == Page.ViewerPage || page == Page.EditorPage) backToFiles()
-        vm.openArchive(file, active)
     }
 
     /*
