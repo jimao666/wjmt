@@ -116,7 +116,8 @@ object Archives {
                 isDir = h.isDirectory,
                 size = h.uncompressedSize.coerceAtLeast(0),
                 compressed = h.compressedSize.coerceAtLeast(0),
-                time = runCatching { h.lastModifiedTimeEpoch }.getOrDefault(0L)
+                time = runCatching { h.lastModifiedTimeEpoch }.getOrDefault(0L),
+                encrypted = runCatching { h.isEncrypted }.getOrDefault(false)
             )
         }
     }
@@ -185,13 +186,25 @@ object Archives {
     // ---------------- 解压 ----------------
 
     fun extractEntry(file: File, entryName: String, destDir: File, password: String? = null): File =
+        extractEntry(file, entryName, destDir, password, ConflictPolicy.RENAME)
+            ?: throw IOException("同名文件已跳过")
+
+    /** [policy] 控制同名条目的处理：覆盖 / 跳过 / 重命名（默认重命名，不静默覆盖数据） */
+    fun extractEntry(
+        file: File,
+        entryName: String,
+        destDir: File,
+        password: String?,
+        policy: ConflictPolicy
+    ): File? =
         when (kindOf(file)) {
-            Kind.ZIP -> extractZip(file, entryName, destDir, password)
-            Kind.RAR -> extractRar(file, entryName, destDir, password)
-            Kind.SEVEN_Z -> extractSevenZ(file, entryName, destDir, password)
-            Kind.TAR, Kind.TAR_GZ, Kind.TAR_BZ2, Kind.TAR_XZ, Kind.TAR_SPLIT -> extractTar(file, entryName, destDir)
+            Kind.ZIP -> extractZip(file, entryName, destDir, password, policy)
+            Kind.RAR -> extractRar(file, entryName, destDir, password, policy)
+            Kind.SEVEN_Z -> extractSevenZ(file, entryName, destDir, password, policy)
+            Kind.TAR, Kind.TAR_GZ, Kind.TAR_BZ2, Kind.TAR_XZ, Kind.TAR_SPLIT ->
+                extractTar(file, entryName, destDir, policy)
             Kind.GZIP, Kind.BZIP2, Kind.XZ -> {
-                val out = unique(destDir, singleName(file))
+                val out = targetFor(destDir, singleName(file), policy) ?: throw IOException("已跳过同名文件")
                 decompressSingle(file).use { input ->
                     BufferedOutputStream(FileOutputStream(out), 128 * 1024).use { o -> input.copyTo(o, 128 * 1024) }
                 }
@@ -199,6 +212,18 @@ object Archives {
             }
             Kind.UNSUPPORTED -> throw IOException("暂不支持这种压缩格式")
         }
+
+    /** 按冲突策略给出落盘路径；null 表示跳过。 */
+    fun targetFor(destDir: File, name: String, policy: ConflictPolicy): File? {
+        val clean = name.replace('\\', '/').trimStart('/').ifEmpty { "entry" }
+        val out = safeTarget(destDir, clean) ?: throw IOException("非法条目路径：$name")
+        if (!out.exists()) return out
+        return when (policy) {
+            ConflictPolicy.OVERWRITE -> out
+            ConflictPolicy.SKIP -> null
+            ConflictPolicy.RENAME -> unique(destDir, clean.substringAfterLast('/'))
+        }
+    }
 
     fun extractAll(
         file: File,
@@ -270,22 +295,31 @@ object Archives {
         }
     }
 
-    private fun extractZip(file: File, entryName: String, destDir: File, password: String?): File {
+    private fun extractZip(
+        file: File,
+        entryName: String,
+        destDir: File,
+        password: String?,
+        policy: ConflictPolicy
+    ): File? {
         if (!password.isNullOrEmpty()) {
             val zf = Z4File(file, password.toCharArray())
             val header = zf.getFileHeader(entryName) ?: throw IOException("压缩包内不存在该文件")
-            val out = unique(destDir, header.fileName.replace('\\', '/').substringAfterLast('/').ifEmpty { "entry" })
+            val out = targetFor(destDir, header.fileName.replace('\\', '/').substringAfterLast('/').ifEmpty { "entry" }, policy)
+                ?: return null
             zf.getInputStream(header).use { input ->
                 BufferedOutputStream(FileOutputStream(out), 128 * 1024).use { o -> input.copyTo(o, 128 * 1024) }
             }
             return out
         }
-        return runCatching { FileRepo.extractZipEntry(file, entryName, destDir) }.getOrElse { e ->
+        return runCatching {
+            FileRepo.extractZipEntry(file, entryName, destDir)
+        }.getOrElse { e ->
             val zf = Z4File(file)
             val normalized = entryName.replace('\\', '/').trimStart('/')
             val header = zf.fileHeaders.firstOrNull { it.fileName.replace('\\', '/').trimStart('/') == normalized }
                 ?: throw e
-            val out = unique(destDir, normalized.substringAfterLast('/').ifEmpty { "entry" })
+            val out = targetFor(destDir, normalized.substringAfterLast('/').ifEmpty { "entry" }, policy) ?: return null
             zf.getInputStream(header).use { input ->
                 BufferedOutputStream(FileOutputStream(out), 128 * 1024).use { output -> input.copyTo(output, 128 * 1024) }
             }
@@ -319,20 +353,24 @@ object Archives {
         return done
     }
 
-    private fun extractRar(file: File, entryName: String, destDir: File, password: String?): File {
+    private fun extractRar(
+        file: File,
+        entryName: String,
+        destDir: File,
+        password: String?,
+        policy: ConflictPolicy
+    ): File? {
         val archive = if (password.isNullOrEmpty()) RarArchive(file) else RarArchive(file, password)
-        val found = archive.use { a ->
-            var out: File? = null
+        return archive.use { a ->
             for (h in a.fileHeaders) {
                 if (h.fileNameString != entryName || h.isDirectory) continue
-                val target = unique(destDir, entryName.substringAfterLast('/').ifEmpty { "entry" })
+                val target = targetFor(destDir, entryName.substringAfterLast('/').ifEmpty { "entry" }, policy)
+                    ?: return null
                 BufferedOutputStream(FileOutputStream(target), 128 * 1024).use { o -> a.extractFile(h, o) }
-                out = target
-                break
+                return target
             }
-            out
+            throw IOException("压缩包内不存在该文件")
         }
-        return found ?: throw IOException("压缩包内不存在该文件")
     }
 
     private fun extractRarAll(
@@ -359,22 +397,26 @@ object Archives {
         }
     }
 
-    private fun extractSevenZ(file: File, entryName: String, destDir: File, password: String?): File {
+    private fun extractSevenZ(
+        file: File,
+        entryName: String,
+        destDir: File,
+        password: String?,
+        policy: ConflictPolicy
+    ): File? {
         val zf = if (password.isNullOrEmpty()) SevenZFile(file) else SevenZFile(file, password.toCharArray())
-        val found = zf.use { z ->
-            var out: File? = null
+        return zf.use { z ->
             for (e in z.entries) {
                 if (e.name != entryName || e.isDirectory) continue
-                val target = unique(destDir, entryName.substringAfterLast('/').ifEmpty { "entry" })
+                val target = targetFor(destDir, entryName.substringAfterLast('/').ifEmpty { "entry" }, policy)
+                    ?: return null
                 BufferedOutputStream(FileOutputStream(target), 128 * 1024).use { o ->
                     z.getInputStream(e).copyTo(o, 128 * 1024)
                 }
-                out = target
-                break
+                return target
             }
-            out
+            throw IOException("压缩包内不存在该文件")
         }
-        return found ?: throw IOException("压缩包内不存在该文件")
     }
 
     private fun extractSevenZAll(
@@ -407,13 +449,14 @@ object Archives {
         }
     }
 
-    private fun extractTar(file: File, entryName: String, destDir: File): File {
+    private fun extractTar(file: File, entryName: String, destDir: File, policy: ConflictPolicy): File? {
         openTar(file).use { input ->
             val tin = TarArchiveInputStream(input)
             while (true) {
                 val e = tin.nextEntry ?: break
                 if (e.name != entryName || e.isDirectory) continue
-                val out = unique(destDir, entryName.substringAfterLast('/').ifEmpty { "entry" })
+                val out = targetFor(destDir, entryName.substringAfterLast('/').ifEmpty { "entry" }, policy)
+                    ?: return null
                 BufferedOutputStream(FileOutputStream(out), 128 * 1024).use { o -> tin.copyTo(o, 128 * 1024) }
                 return out
             }
@@ -633,7 +676,8 @@ object Archives {
         return cut.ifEmpty { "content" }
     }
 
-    private fun safeTarget(destDir: File, rawName: String): File? {
+    /** 把压缩包条目名映射到目标目录内的安全路径；越界或非法名返回 null。 */
+    fun safeTarget(destDir: File, rawName: String): File? {
         val name = rawName.replace('\\', '/').trimStart('/')
         if (name.isEmpty()) return null
         if (name.split('/').any { it == ".." }) return null
