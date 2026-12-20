@@ -511,6 +511,21 @@ fun MainScreen(
         }
     }
 
+    fun openArchiveEntry(entry: FileEntry, origin: Offset) {
+        val path = entry.path.removePrefix("zip://")
+        val zipPath = path.substringBefore("!/")
+        val inner = path.substringAfter("!/").trimEnd('/')
+        val zip = File(zipPath)
+        if (entry.isDir) { vm.open(active, entry.path); return }
+        scope.launch {
+            val tmp = withContext(Dispatchers.IO) {
+                val bytes = com.suibian.sunfile.data.Archives.readEntry(zip, inner, maxBytes = 64L * 1024 * 1024)
+                File.createTempFile("archive-entry-", "-${File(inner).name}", context.cacheDir).apply { writeBytes(bytes) }
+            }
+            openFromList(tmp, origin)
+        }
+    }
+
     // 同一目录下的同类文件，供查看器左右滑动切换
     fun playlistOf(file: File, kind: FileKind): List<File> {
         val list = panes[active].entries
@@ -832,10 +847,13 @@ fun MainScreen(
                         onPathClick = { sheet = SheetKind.Path },
                         onOpenEntry = { index, entry, origin ->
                             vm.setActive(index)
-                            if (entry.isDir) {
-                                vm.navigate(entry.path)
+                            if (entry.path.startsWith("zip://")) {
+                                if (entry.isDir) vm.open(index, entry.path) else openArchiveEntry(entry, origin)
+                            } else if (entry.isDir) {
+                                vm.open(index, entry.path)
                             } else {
-                                openFromList(entry.file, origin)
+                                if (FileKinds.isZipReadable(entry.file)) vm.openArchive(entry.file, index)
+                                else openFromList(entry.file, origin)
                             }
                         },
                         onLongPress = { index, entry, origin ->
@@ -1298,7 +1316,7 @@ is Viewer.Web -> WebPreviewOverlay(
                                 context.startActivity(
                                     Intent(
                                         Intent.ACTION_VIEW,
-                                        Uri.parse("https://mha.ct.ws/")
+                                        Uri.parse("https://github.com/jimao666/wjmt")
                                     ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                                 )
                             }
@@ -1405,6 +1423,9 @@ Page.GodHand -> GodHandScreen(
 
     contextMenu?.let { (entry, anchorPos) ->
         val target = entry.file
+        val isArchiveEntry = entry.path.startsWith("zip://")
+        val archiveFile = if (isArchiveEntry) File(entry.path.removePrefix("zip://").substringBefore("!/")) else null
+        val archiveName = if (isArchiveEntry) entry.path.substringAfter("!/").trimEnd('/') else null
         val isApk = target.extension.equals("apk", true)
         /*
          * 多选 -> 批量。
@@ -1439,7 +1460,11 @@ Page.GodHand -> GodHandScreen(
                             icon = if (entry.isDir) Icons.Outlined.FolderOpen else Icons.Outlined.OpenInNew,
                             label = if (entry.isDir) "进入文件夹" else "打开"
                         ) {
-                            if (entry.isDir) vm.open(active, entry.path) else openFromList(target, anchorPos)
+                            if (isArchiveEntry) {
+                                if (entry.isDir) vm.open(active, entry.path) else openArchiveEntry(entry, anchorPos)
+                            } else if (entry.isDir) vm.open(active, entry.path) else {
+                                if (FileKinds.isZipReadable(target)) vm.openArchive(target, active) else openFromList(target, anchorPos)
+                            }
                         }
                     )
                     if (!entry.isDir) {
@@ -1487,7 +1512,9 @@ add(EntryAction(Icons.Outlined.ContentCut, if (multi) "剪切这 ${paths.size} �
 })
                 if (!multi) {
                     add(EntryAction(Icons.Outlined.DriveFileRenameOutline, "重命名") {
-                        dialog = DialogKind.Rename(target)
+                        if (isArchiveEntry && archiveFile != null && archiveName != null) {
+                            dialog = DialogKind.ZipRename(archiveFile, archiveName)
+                        } else dialog = DialogKind.Rename(target)
                     })
                 }
                 add(EntryAction(Icons.Outlined.Archive, if (multi) "压缩为 ZIP（${paths.size} 项）" else "压缩为 ZIP") {
@@ -1576,7 +1603,9 @@ add(EntryAction(Icons.Outlined.ContentCut, if (multi) "剪切这 ${paths.size} �
                     )
                 }
                 add(EntryAction(Icons.Outlined.Delete, "删除", danger = true) {
-                    dialog = DialogKind.Delete(paths)
+                    if (isArchiveEntry && archiveFile != null && archiveName != null) {
+                        dialog = DialogKind.ArchiveDelete(archiveFile, listOf(archiveName), active)
+                    } else dialog = DialogKind.Delete(paths)
                 })
             }
         )
@@ -1816,6 +1845,16 @@ is DialogKind.Delete -> DeleteDialog(
         vm.deletePaths(d.paths, trash = toTrash)
     }
 )
+
+        is DialogKind.ArchiveDelete -> DeleteDialog(
+            count = d.entries.size,
+            names = d.entries.take(4).joinToString("\n") { it.substringAfterLast('/') } + if (d.entries.size > 4) "\n…" else "",
+            onDismiss = { dialog = null },
+            onConfirm = { _ ->
+                dialog = null
+                vm.deleteArchiveEntries(d.zip, d.entries, d.pane)
+            }
+        )
 
         is DialogKind.Properties -> PropertiesDialog(
             file = d.file,
