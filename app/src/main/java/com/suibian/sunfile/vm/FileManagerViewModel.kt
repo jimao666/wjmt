@@ -273,7 +273,7 @@ class FileManagerViewModel(app: Application) : AndroidViewModel(app) {
                     val children = LinkedHashMap<String, FileEntry>()
                     val base = if (prefix.isEmpty()) "" else "$prefix/"
                     for (item in all) {
-                        val name = item.name.replace('\\\\', '/')
+                        val name = item.name.replace('\\', '/')
                         if (!name.startsWith(base)) continue
                         val rest = name.removePrefix(base).trimEnd('/')
                         if (rest.isEmpty()) continue
@@ -289,7 +289,9 @@ class FileManagerViewModel(app: Application) : AndroidViewModel(app) {
                             file = virtual, name = childName, isDir = dir,
                             size = if (dir) 0 else item.size, lastModified = item.time,
                             isHidden = childName.startsWith('.'), canRead = true,
-                            canWrite = ZipArchive.meta(archiveFile).writable
+                            canWrite = if (com.suibian.sunfile.data.Archives.kindOf(archiveFile) == com.suibian.sunfile.data.Archives.Kind.ZIP) {
+                                com.suibian.sunfile.data.ZipArchive.meta(archiveFile).writable
+                            } else false
                         )
                     }
                     FileRepo.sort(children.values.toList(), prefsStore.prefs.value.sort)
