@@ -40,6 +40,14 @@ object ZipArchive {
         val error: String = ""
     ) {
         val writable: Boolean get() = !encrypted && !readOnly && !corrupt
+
+        /** 不可写时的原因，用于菜单置灰提示与弹窗标题。 */
+        val blockedReason: String? get() = when {
+            encrypted -> "压缩包已加密，需先解密才能修改"
+            corrupt -> error.ifBlank { "压缩包已损坏，无法修改" }
+            readOnly -> "压缩包所在位置只读，无法修改"
+            else -> null
+        }
     }
 
     data class Progress(
