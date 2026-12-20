@@ -329,19 +329,24 @@ object Shell {
      * 用 `ls -la` 列出真实目录内容。返回 null 表示连提权通道都读不到。
      */
     fun list(dir: String, showHidden: Boolean): List<FileEntry>? {
-        val r = sh("ls -la --color=never ${q(dir)} 2>/dev/null || ls -la ${q(dir)}")
-        if (!r.ok || r.out.isBlank()) return null
-        val entries = ArrayList<FileEntry>()
-        for (line in r.out.lineSequence()) {
-            if (line.isBlank()) continue
-            val trimmed = line.trimStart()
-            if (trimmed.startsWith("total ") || trimmed.startsWith("总共")) continue
-            val parsed = parseLine(dir, line) ?: continue
-            if (!showHidden && parsed.name.startsWith(".")) continue
-            entries.add(parsed)
-        }
-        return entries
+    val r = sh("ls -la --color=never ${q(dir)} 2>/dev/null || ls -la ${q(dir)}")
+    if (!r.ok || r.out.isBlank()) return null
+    val entries = ArrayList<FileEntry>()
+    var sawAnyFileLine = false
+    for (line in r.out.lineSequence()) {
+        if (line.isBlank()) continue
+        val trimmed = line.trimStart()
+        if (trimmed.startsWith("total ") || trimmed.startsWith("总共")) continue
+        val ch = trimmed.firstOrNull() ?: continue
+        if (ch !in "bcdlps-") continue
+        sawAnyFileLine = true
+        val parsed = parseLine(dir, line) ?: continue
+        if (!showHidden && parsed.name.startsWith(".")) continue
+        entries.add(parsed)
     }
+    if (!sawAnyFileLine) return null
+    return entries
+}
 
     /**
      * 解析一行 `ls -la` 输出。
@@ -351,16 +356,15 @@ object Shell {
      * 这里用正则把前 7 个字段固定住，剩下的整体当名字。
      */
     private val LS_LINE = Regex(
-        "^([bcdlps-][rwxsStT-]{9})[.+@]?\\s+\\d+\\s+\\S+\\s+\\S+\\s+(\\d+)\\s+" +
-            "(\\S+\\s+\\d+\\s+[\\d:]+|\\d{4}-\\d{2}-\\d{2}\\s+[\\d:]+)\\s+(.+)$"
-    )
+    "^([bcdlps-][rwxsStT-]{9})[.+@]?\\s+\\d+\\s+\\S+\\s+\\S+\\s+(\\d+)\\s+" +
+        "(\\S+\\s+\\d+\\s+[\\d:]+|\\d{4}-\\d{2}-\\d{2}\\s+[\\d:]+)\\s+(.+)$"
+)
 
     internal fun parseLine(dir: String, line: String): FileEntry? {
         val m = LS_LINE.find(line.trim()) ?: return null
         val perms = m.groupValues[1]
         if (perms.length < 10) return null
-        // perms 是 String：下标取值是 Char?，这里先取到非空字符再比较
-        val mode = perms.getOrNull(0) ?: return null
+        val mode = perms[0]
         val size = m.groupValues[2].toLongOrNull() ?: 0L
         val stamp = m.groupValues[3].trim()
         val nameRaw = m.groupValues[4]
