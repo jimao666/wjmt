@@ -328,37 +328,40 @@ object Shell {
     /**
      * 用 `ls -la` 列出真实目录内容。返回 null 表示连提权通道都读不到。
      */
-    fun list(dir: String, showHidden: Boolean): List<FileEntry>? {
-    val r = sh("ls -la --color=never ${q(dir)} 2>/dev/null || ls -la ${q(dir)}")
-    if (!r.ok || r.out.isBlank()) return null
+ private val LS_LINE = Regex(
+    "^([bcdlps-][rwxsStT-]{9})[.+@]?\\s+\\d+\\s+\\S+\\s+\\S+\\s+(\\d+(?:,\\s*\\d+)?)\\s+" +
+        "(\\S+\\s+\\d+\\s+[\\d:]+|\\d{4}-\\d{2}-\\d{2}\\s+[\\d:]+)\\s+(.+)$"
+)
+
+fun list(dir: String, showHidden: Boolean): List<FileEntry>? {
+    // 不加 || 重跑，避免重复条目；--color=never 不支持就靠 2>/dev/null 兜底
+    val r = sh("ls -la --color=never ${q(dir)} 2>/dev/null")
+    if (r.out.isBlank()) {
+        // 老机型不支持 --color=never 时再退回普通 ls
+        val r2 = sh("ls -la ${q(dir)} 2>/dev/null")
+        if (r2.out.isBlank()) return null
+        return parseListing(dir, r2.out, showHidden)
+    }
+    return parseListing(dir, r.out, showHidden)
+}
+
+private fun parseListing(dir: String, out: String, showHidden: Boolean): List<FileEntry>? {
     val entries = ArrayList<FileEntry>()
-    var sawAnyFileLine = false
-    for (line in r.out.lineSequence()) {
+    val seen = HashSet<String>()
+    var sawAny = false
+    for (line in out.lineSequence()) {
         if (line.isBlank()) continue
         val trimmed = line.trimStart()
         if (trimmed.startsWith("total ") || trimmed.startsWith("总共")) continue
         val ch = trimmed.firstOrNull() ?: continue
         if (ch !in "bcdlps-") continue
-        sawAnyFileLine = true
+        sawAny = true
         val parsed = parseLine(dir, line) ?: continue
         if (!showHidden && parsed.name.startsWith(".")) continue
-        entries.add(parsed)
+        if (seen.add(parsed.name)) entries.add(parsed)
     }
-    if (!sawAnyFileLine) return null
-    return entries
+    return if (sawAny) entries else null
 }
-
-    /**
-     * 解析一行 `ls -la` 输出。
-     *
-     * 不按空白切 8 段的原因：文件名里可以有空格（`My File.txt`），
-     * 切完只剩第一段，列表里就会凭空多出一堆不存在的文件。
-     * 这里用正则把前 7 个字段固定住，剩下的整体当名字。
-     */
-    private val LS_LINE = Regex(
-    "^([bcdlps-][rwxsStT-]{9})[.+@]?\\s+\\d+\\s+\\S+\\s+\\S+\\s+(\\d+)\\s+" +
-        "(\\S+\\s+\\d+\\s+[\\d:]+|\\d{4}-\\d{2}-\\d{2}\\s+[\\d:]+)\\s+(.+)$"
-)
 
     internal fun parseLine(dir: String, line: String): FileEntry? {
         val m = LS_LINE.find(line.trim()) ?: return null
