@@ -226,8 +226,11 @@ class FileManagerViewModel(app: Application) : AndroidViewModel(app) {
         direction: Int = 0
     ) {
         val dir = File(path)
-        if (ArchivePath.isArchivePath(path)) {
-            loadArchive(index, path, pushHistory, selectAfter, direction)
+        // 目标路径落在某个压缩包里面 → 进包内目录。判定依据是「包文件 + 包内相对路径」
+        // 拼出的真实路径，而不是路径里藏 zip:// 标记。
+        val archive = archiveOwning(path)
+        if (archive != null) {
+            loadArchive(index, archive, path, pushHistory, selectAfter, direction)
             return
         }
         mutate(index) {
@@ -239,9 +242,7 @@ class FileManagerViewModel(app: Application) : AndroidViewModel(app) {
                 runCatching { FileRepo.listDetailed(dir, cfg.showHidden, cfg.sort) }
             }
             result.onSuccess { listing ->
-                // 压缩包内的虚拟路径不进「上次位置 / 最近访问」——下次启动时它已经没有意义，
-                // 还会把 /storage/... 的本地位置顶掉。
-                if (record && !ArchivePath.isArchivePath(_panes.value[index].path)) {
+                if (record) {
                     prefsStore.saveLastPath(index, dir.absolutePath)
                     prefsStore.pushRecent(dir.absolutePath)
                 }
@@ -286,16 +287,31 @@ class FileManagerViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    private fun loadArchive(index: Int, path: String, pushHistory: Boolean, selectAfter: Set<String>?, direction: Int) {
-        // zip://<absolute archive>!/<directory prefix>; keep the URI separator
-        // distinct from filesystem paths and normalize separators at the boundary.
-        val parsed = ArchivePath.parse(path)
-        if (parsed == null) {
-            mutate(index) { it.copy(loading = false, firstLoad = false, error = "无法识别的压缩包路径", restricted = true) }
-            return
+    /** 这一栏正在浏览的包；不在包里返回 null */
+    fun archiveOfPane(index: Int = _active.value): File? = _panes.value[index].archive?.file
+
+    /**
+     * 从一条真实路径反推它属于哪个已打开的压缩包。
+     *
+     * 只在当前栏已经在包里、且路径就在这个包下面时才算是包内路径 ——
+     * 这样本地目录里恰好有个叫 `a.zip/xxx` 的普通文件夹也不会被误判。
+     */
+    private fun archiveOwning(path: String): File? =
+        _panes.value.firstNotNullOfOrNull { pane ->
+            val file = pane.archive?.file ?: return@firstNotNullOfOrNull null
+            file.takeIf { ArchivePath.insideOf(it, path) != null }
         }
-        val archiveFile = parsed.archive
-        val prefix = parsed.prefix
+
+    private fun loadArchive(
+        index: Int,
+        archiveFile: File,
+        path: String,
+        pushHistory: Boolean,
+        selectAfter: Set<String>?,
+        direction: Int
+    ) {
+        // 包内相对路径：真实路径减去包文件路径（空 = 包根目录）
+        val prefix = ArchivePath.insideOf(archiveFile, path) ?: ""
         // 进入新目录时先清空旧列表：否则在读取完成前，界面显示的还是上一层的内容，
         // 点目录看起来像「没反应」；读失败时更会一直停在上层。
         // 只有同一条路径的刷新才保留现有项，避免刷新时闪一下空列表。
@@ -324,13 +340,12 @@ class FileManagerViewModel(app: Application) : AndroidViewModel(app) {
                         if (rest.isEmpty()) continue
                         val childName = rest.substringBefore('/')
                         val dir = rest.contains('/') || item.isDir
-                        val virtualPath = ArchivePath.build(archiveFile, base + childName, dir)
-                        // file 只是展示用的占位；真正的定位路径放在 virtualPath 里原样保存
-                        val virtual = File(virtualPath)
+                        // 真实路径：压缩包文件路径 + 包内相对路径（目录带上结尾斜杠便于区分）
+                        val childInner = base + childName + if (dir) "/" else ""
+                        val real = File(ArchivePath.entryPath(archiveFile, childInner))
                         val old = children[childName]
                         if (old == null || dir) children[childName] = FileEntry(
-                            file = virtual, name = childName, isDir = dir,
-                            virtualPath = virtualPath,
+                            file = real, name = childName, isDir = dir,
                             size = if (dir) 0 else item.size, lastModified = item.time,
                             isHidden = childName.startsWith('.'), canRead = true,
                             canWrite = writable, encrypted = item.encrypted
@@ -366,7 +381,7 @@ class FileManagerViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun openArchive(file: File, index: Int = _active.value) {
-        load(index, ArchivePath.build(file), record = false, pushHistory = true)
+        loadArchive(index, file, file.absolutePath, pushHistory = true, selectAfter = null, direction = 0)
     }
 
     /** 记下用户输入的压缩包密码并重新读一次当前目录。 */
@@ -397,12 +412,12 @@ class FileManagerViewModel(app: Application) : AndroidViewModel(app) {
         val archive = p.archive
         if (archive != null) {
             // 包内目录：先退到上一层。已经在包的根目录时，退到压缩包所在的本地目录，
-            // 和普通文件夹的「上一级」手感一致，而不是卡在 zip:// 根上。
-            val parent = ArchivePath.parentPrefix(archive.prefix)
+            // 和普通文件夹的「上一级」手感一致。
             val target = if (archive.prefix.isEmpty()) {
+                // 已经在包根目录：退到压缩包所在的本地目录
                 archive.file.parentFile?.absolutePath ?: return
             } else {
-                ArchivePath.build(archive.file, parent, directory = parent.isNotEmpty())
+                ArchivePath.entryPath(archive.file, ArchivePath.parentOf(archive.prefix))
             }
             load(index, target, record = true, pushHistory = true, direction = -1)
             return
@@ -605,9 +620,25 @@ class FileManagerViewModel(app: Application) : AndroidViewModel(app) {
 
     private data class ArchiveUri(val file: File, val entry: String)
 
+    /**
+     * 判断一条路径是不是包内条目，并取出它属于哪个包。
+     *
+     * 现在包内条目的路径就是「包文件路径/包内路径」，所以从路径本身就能反推：
+     * 从最深一级父目录往上找，第一个存在的压缩包就是它的归属。
+     * 这样即使这一栏已经离开压缩包，剪贴板里存下来的条目也照样能认出来。
+     */
     private fun archiveUri(path: String): ArchiveUri? {
-        val parsed = ArchivePath.parse(path) ?: return null
-        return ArchiveUri(parsed.archive, parsed.prefix)
+        var probe = File(path).parentFile
+        var guard = 0
+        while (probe != null && guard < 32) {
+            guard++
+            if (probe.isFile && Archives.supported(probe)) {
+                val inner = ArchivePath.insideOf(probe, path)
+                if (!inner.isNullOrEmpty()) return ArchiveUri(probe, inner)
+            }
+            probe = probe.parentFile
+        }
+        return null
     }
 
     private fun archiveEntriesFor(uri: ArchiveUri): List<String> {
@@ -704,9 +735,9 @@ class FileManagerViewModel(app: Application) : AndroidViewModel(app) {
             refreshAll()
             // 粘贴到本地目录时把新条目选中并滚到可见位置
             if (fail == null && changed && destArchive == null && destDir != null) {
-                val names = clip.paths.map {
-                    ArchivePath.parse(it)?.prefix?.substringAfterLast('/')?.ifEmpty { File(it).name }
-                        ?: File(it).name
+                val names = clip.paths.map { path ->
+                    val inner = archiveUri(path)?.entry
+                    inner?.substringAfterLast('/')?.ifEmpty { File(path).name } ?: File(path).name
                 }
                 val hits = names.map { File(destDir, it) }.filter { it.exists() }.map { it.absolutePath }
                 if (hits.isNotEmpty()) {
@@ -899,15 +930,15 @@ class FileManagerViewModel(app: Application) : AndroidViewModel(app) {
 
     fun rename(path: String, newName: String, onDone: () -> Unit = {}) {
         // 压缩包内条目改名要改包内路径，不能当成本地文件重命名
-        val archived = ArchivePath.parse(path)
+        val archived = archiveUri(path)
         if (archived != null) {
             viewModelScope.launch {
-                val oldName = archived.prefix
-                val parent = ArchivePath.parentPrefix(oldName)
-                val target = ArchivePath.childPrefix(parent, newName.trim().trimEnd('/'))
+                val oldName = archived.entry
+                val parent = ArchivePath.parentOf(oldName)
+                val target = ArchivePath.childOf(parent, newName.trim().trimEnd('/'))
                 val backup = prefsStore.prefs.value.archiveBackup
                 val ok = withContext(Dispatchers.IO) {
-                    runCatching { ArchiveEdit.zipRename(archived.archive, oldName, target, backup) }.getOrDefault(false)
+                    runCatching { ArchiveEdit.zipRename(archived.file, oldName, target, backup) }.getOrDefault(false)
                 }
                 refreshAll()
                 onDone()
@@ -1205,13 +1236,13 @@ class FileManagerViewModel(app: Application) : AndroidViewModel(app) {
     ) {
         if (_busy.value != null) return
         // 弹窗里的「地址」是包内目录（可能被用户改成别的层级），空串表示包根目录
-        val prefix = resolveArchivePrefix(targetPath)
+        val prefix = resolveArchivePrefix(targetPath, zip)
         beginArchiveJob("添加到压缩包", null)
         busyJob = viewModelScope.launch {
             _busy.value = OpState("正在添加到压缩包…", "", 0, sources.size.toLong(), canCancel = true)
             val result = withContext(Dispatchers.IO) {
                 runCatching {
-                    val files = sources.filterNot { ArchivePath.isArchivePath(it) }.map { File(it) }
+                    val files = sources.filterNot { archiveUri(it) != null }.map { File(it) }
                     if (files.isEmpty()) throw IOException("压缩包内条目不能直接添加，请先解压出来")
                     appendArchiveLog("更新方式：${mode.label} · 压缩级别 $level")
                     ArchiveJobs.addToZip(
@@ -1247,20 +1278,22 @@ class FileManagerViewModel(app: Application) : AndroidViewModel(app) {
     /**
      * 把「添加」弹窗里的地址解析成包内前缀。
      *
-     * 用户可能输入 `/docs`、`docs`、`docs/`，也可能原样保留弹窗给的包内路径；
-     * 一律归成不带首尾斜杠的相对前缀，空串即包根目录。
+     * 地址是真实路径：可能是「包文件/包内路径」（自动填入的另一栏地址），
+     * 也可能用户手输了包内相对路径（`docs`、`/docs/`）。统一归成
+     * 不带首尾斜杠的相对前缀，空串即包根目录。
      */
-    private fun resolveArchivePrefix(raw: String): String {
+    private fun resolveArchivePrefix(raw: String, zip: File): String {
         val clean = raw.trim().replace('\\', '/').trim('/')
-        // 弹窗里显示的是「包名/包内路径」（如 123.zip/assets），去掉包名这一段；
-        // 用户在包里改了路径也照样能对上。不带包名时按包内路径原样理解。
+        if (clean.isEmpty()) return ""
+        // 落在目标包下面：直接减去包文件路径
+        ArchivePath.insideOf(zip, clean)?.let { return it }
+        // 手输的包内路径：去掉可能带上的包名
         val slash = clean.indexOf('/')
-        val withoutName = if (slash >= 0 && clean.substring(0, slash).contains('.')) {
-            clean.substring(slash + 1)
+        return if (slash >= 0 && clean.substring(0, slash).endsWith(".zip", true)) {
+            clean.substring(slash + 1).trim('/')
         } else {
             clean
         }
-        return withoutName.trim('/')
     }
 
     /** 在压缩包栏里滚动并高亮刚写入的条目（按当前前缀拼出虚拟路径）。 */
@@ -1269,7 +1302,7 @@ class FileManagerViewModel(app: Application) : AndroidViewModel(app) {
         val archive = p.archive?.file ?: return
         val keys = names.mapNotNull { name ->
             p.entries.firstOrNull { it.name == name }?.path
-                ?: archive.let { ArchivePath.build(it, ArchivePath.childPrefix(prefix, name)) }
+                ?: ArchivePath.entryPath(archive, ArchivePath.childOf(prefix, name))
         }
         if (keys.isEmpty()) return
         mutate(index) { it.copy(selected = keys.toSet()) }
