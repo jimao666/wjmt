@@ -239,7 +239,9 @@ class FileManagerViewModel(app: Application) : AndroidViewModel(app) {
                 runCatching { FileRepo.listDetailed(dir, cfg.showHidden, cfg.sort) }
             }
             result.onSuccess { listing ->
-                if (record) {
+                // 压缩包内的虚拟路径不进「上次位置 / 最近访问」——下次启动时它已经没有意义，
+                // 还会把 /storage/... 的本地位置顶掉。
+                if (record && !ArchivePath.isArchivePath(pane.path)) {
                     prefsStore.saveLastPath(index, dir.absolutePath)
                     prefsStore.pushRecent(dir.absolutePath)
                 }
@@ -294,7 +296,18 @@ class FileManagerViewModel(app: Application) : AndroidViewModel(app) {
         }
         val archiveFile = parsed.archive
         val prefix = parsed.prefix
-        mutate(index) { it.copy(loading = true, error = null, notice = null, selected = emptySet(), firstLoad = it.entries.isEmpty()) }
+        // 进入新目录时先清空旧列表：否则在读取完成前，界面显示的还是上一层的内容，
+        // 点目录看起来像「没反应」；读失败时更会一直停在上层。
+        // 只有同一条路径的刷新才保留现有项，避免刷新时闪一下空列表。
+        mutate(index) {
+            val sameDir = it.path == path
+            it.copy(
+                loading = true, error = null, notice = null, selected = emptySet(),
+                firstLoad = it.entries.isEmpty(),
+                entries = if (sameDir) it.entries else emptyList(),
+                allEntries = if (sameDir) it.allEntries else emptyList()
+            )
+        }
         viewModelScope.launch {
             val result = withContext(Dispatchers.IO) {
                 runCatching {
@@ -335,7 +348,17 @@ class FileManagerViewModel(app: Application) : AndroidViewModel(app) {
                         archive = ArchiveLocation(archiveFile, prefix)
                     )
                 }
-            }.onFailure { e -> mutate(index) { it.copy(loading = false, firstLoad = false, error = e.message ?: "无法读取压缩包", restricted = true) } }
+            }.onFailure { e ->
+                // 读失败时把原因说出来，并把路径留在目标上 —— 停在上层目录会让用户以为点击没生效
+                val msg = e.message ?: "无法读取压缩包"
+                mutate(index) {
+                    it.copy(
+                        loading = false, firstLoad = false, error = msg, restricted = true,
+                        path = path, archive = ArchiveLocation(archiveFile, prefix)
+                    )
+                }
+                _messages.tryEmit(msg)
+            }
         }
     }
 
