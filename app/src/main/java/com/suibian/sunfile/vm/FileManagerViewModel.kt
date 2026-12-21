@@ -291,6 +291,20 @@ class FileManagerViewModel(app: Application) : AndroidViewModel(app) {
     fun archiveOfPane(index: Int = _active.value): File? = _panes.value[index].archive?.file
 
     /**
+     * 「添加」弹窗里默认填的地址。
+     *
+     * 压缩包根目录只给包名（`GuiMusic_Web.zip`），往里子目录才带上层级
+     * （`GuiMusic_Web.zip/assets`），本地目录则给完整路径。
+     * 这样在包根添加时，条目直接落在包的根目录下。
+     */
+    fun addTargetLabel(index: Int): String {
+        val pane = _panes.value[index]
+        val archive = pane.archive ?: return pane.path
+        val inner = archive.prefix.trim('/')
+        return if (inner.isEmpty()) archive.file.name else "${archive.file.name}/$inner"
+    }
+
+    /**
      * 从一条真实路径反推它属于哪个已打开的压缩包。
      *
      * 只在当前栏已经在包里、且路径就在这个包下面时才算是包内路径 ——
@@ -1085,7 +1099,8 @@ class FileManagerViewModel(app: Application) : AndroidViewModel(app) {
         val pane = activePaneState
         val archive = pane.archive
         if (archive == null) {
-            create(createDir, name) { onDone(it?.absolutePath) }
+            // 本地目录：设置不走压缩包，定位/打开由调用方沿用原有逻辑（回调给 null）
+            create(createDir, name) { _ -> onDone(null) }
             return
         }
         if (_busy.value != null) return
@@ -1116,10 +1131,13 @@ class FileManagerViewModel(app: Application) : AndroidViewModel(app) {
             }
             _busy.value = null
             if (err == null) {
+                // 刷新当前栏并高亮刚建出来的条目；另一栏若开着同一个包也要跟着更新
                 refreshPane(_active.value)
                 revealInArchive(_active.value, prefix, listOf(trimmed))
+                onDone(ArchivePath.entryPath(archive.file, "$prefix/$trimmed".trim('/')))
+            } else {
+                onDone(null)
             }
-            onDone(if (err == null) null else err)
             _messages.tryEmit(err ?: if (createDir) "已在压缩包内创建文件夹" else "已在压缩包内创建文件")
         }
     }
@@ -1257,12 +1275,17 @@ class FileManagerViewModel(app: Application) : AndroidViewModel(app) {
             finishArchiveJob()
             result.onSuccess { count ->
                 if (count > 0) {
-                    // 只有目标栏正停在这个包里的这一层才需要重读；否则包内容变了也不必跳走
+                    val names = sources.map { File(it).name }
                     val p = _panes.value[index]
                     if (p.archive?.file?.absolutePath == zip.absolutePath) {
+                        // 目标栏正开着这个包：刷新它的当前层并高亮新条目
                         refreshPane(index)
                         appendArchiveLog("已刷新面板", ok = true)
-                        revealInArchive(index, prefix, sources.map { File(it).name })
+                        // 添加到了当前层才滚动定位；加到别的层级只需刷新列表
+                        if (p.archive.prefix.trim('/') == prefix) revealInArchive(index, prefix, names)
+                    } else {
+                        // 目标栏开着别的目录：也刷新一下，压缩包体积/时间变了
+                        refreshAll()
                     }
                 }
             }
@@ -1283,10 +1306,12 @@ class FileManagerViewModel(app: Application) : AndroidViewModel(app) {
      * 不带首尾斜杠的相对前缀，空串即包根目录。
      */
     private fun resolveArchivePrefix(raw: String, zip: File): String {
-        val clean = raw.trim().replace('\\', '/').trim('/')
-        if (clean.isEmpty()) return ""
-        // 落在目标包下面：直接减去包文件路径
-        ArchivePath.insideOf(zip, clean)?.let { return it }
+        val normalized = raw.trim().replace('\\', '/')
+        if (normalized.isEmpty()) return ""
+        // 注意不能先 trim('/')：绝对路径以 / 开头，去掉就和 zip.absolutePath 对不上了，
+        // 结果会把整条 /storage/... 当成包内目录，添加出来的条目全落进深路径里。
+        ArchivePath.insideOf(zip, normalized)?.let { return it }
+        val clean = normalized.trim('/')
         // 手输的包内路径：去掉可能带上的包名
         val slash = clean.indexOf('/')
         return if (slash >= 0 && clean.substring(0, slash).endsWith(".zip", true)) {
@@ -1473,10 +1498,18 @@ class FileManagerViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             _busy.value = OpState("正在更新压缩包…", "", 0, 1)
             val ok = withContext(Dispatchers.IO) {
-                runCatching { com.suibian.sunfile.data.ArchiveEdit.zipDelete(zip, names.toSet(), prefsStore.prefs.value.archiveBackup) }.getOrDefault(false)
+                runCatching {
+                    com.suibian.sunfile.data.ArchiveEdit.zipDelete(
+                        zip, names.toSet(), prefsStore.prefs.value.archiveBackup
+                    )
+                }.getOrDefault(false)
             }
             _busy.value = null
-            if (ok) refreshPane(index)
+            if (ok) {
+                // 删除后两栏都刷新：另一个面板可能正开着同一个包
+                clearSelection(index)
+                refreshAll()
+            }
             _messages.tryEmit(if (ok) "已从压缩包删除 ${names.size} 项" else "更新压缩包失败（加密包不能修改）")
         }
     }
