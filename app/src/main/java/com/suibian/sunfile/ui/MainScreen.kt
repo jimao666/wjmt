@@ -236,6 +236,28 @@ object WangJiScrollTarget {
         stamp++
     }
 }
+/** 路径栏最多显示多少个字符（超出就省略前段）。 */
+private const val PATH_TAIL_BUDGET = 46
+
+/**
+ * 只保留路径的尾部：`/storage/emulated/0/a.zip/assets/css` → `…/a.zip/assets/css`。
+ *
+ * 按目录段丢弃而不是按字符硬切，保证显示出来的仍是完整的一段路径。
+ */
+private fun tailOf(path: String, budget: Int): String {
+    if (path.length <= budget) return path
+    val parts = path.trim('/').split('/')
+    val tail = StringBuilder()
+    for (i in parts.indices.reversed()) {
+        val seg = parts[i]
+        val next = if (tail.isEmpty()) seg else "$seg/${tail}"
+        if (next.length + 2 > budget && tail.isNotEmpty()) break
+        tail.setLength(0)
+        tail.append(next)
+    }
+    return "…/${tail}"
+}
+
 sealed interface Page {
     data object Files : Page
     data object Search : Page
@@ -1563,8 +1585,6 @@ Page.GodHand -> GodHandScreen(
         // 目标压缩包：对面栏正停在包里时，那个包就是添加目标；
         // 反过来，本栏在包里、对面是本地目录时，也可以用正常复制把条目送出去。
         val targetZip = otherArchive?.file
-        // 添加只接受本地文件：包内条目得先解压出来
-        val localOnly = !isInZip
         // 解压前先过一遍确认框：同名冲突怎么处理、解到哪一栏，那里一次选完。
         fun startExtract(archive: File, names: List<String>?, dir: File) {
             extractPolicy = prefs.archiveConflict
@@ -1613,23 +1633,17 @@ Page.GodHand -> GodHandScreen(
 
                 // ---- 两栏之间搬运 ----
                 // 对面在压缩包里 →「添加到压缩包」；否则才是普通复制/移动
-                if (targetZip != null) {
+                // 本栏在压缩包里时不能往别的包添加（先解压出来），这一项直接不显示
+                if (targetZip != null && !isInZip) {
                     add(
                         EntryAction(
                             icon = Icons.Outlined.Archive,
-                            label = if (multi) "添加 ${paths.size} 项" else "添加",
-                            // 两栏都在压缩包里时不允许直接互加；置灰原因由菜单的小字给出
-                            hint = if (!localOnly || isInZip) "先解压出来再添加" else null,
-                            enabled = localOnly && !isInZip
+                            label = if (multi) "添加 ${paths.size} 项" else "添加"
                         ) {
-                            val sources = if (isInZip) emptyList() else paths
-                            if (sources.isEmpty()) {
-                                Toast.makeText(context, "压缩包内条目请先解压出来再添加", Toast.LENGTH_SHORT).show()
-                                return@EntryAction
-                            }
-                            // 地址自动填「目标栏当前所在的真实路径」：
-                            // 对面在包里就是 …/xxx.zip/assets，否则就是那个本地目录。
-                            val otherAddress = panes[1 - active].path
+                            val sources = paths
+                            // 地址自动填目标栏当前位置：包根目录就是 GuiMusic_Web.zip，
+                            // 包里子目录才带层级；本地目录给完整路径。
+                            val otherAddress = vm.addTargetLabel(1 - active)
                             dialog = DialogKind.AddToArchive(
                                 zip = targetZip,
                                 pane = 1 - active,
@@ -1647,16 +1661,17 @@ Page.GodHand -> GodHandScreen(
                             vm.copyToOtherPane(paths)
                         }
                     )
-                    add(
-                        EntryAction(
-                            icon = Icons.Outlined.ContentCut,
-                            label = if (multi) "移动 ${paths.size} 项到另一栏" else "移动到另一栏",
-                            enabled = !isInZip,
-                            hint = if (isInZip) "压缩包内条目请用复制" else null
-                        ) {
-                            vm.moveToOtherPane(paths)
-                        }
-                    )
+                    // 压缩包里不能移动（只能解压出来），直接不显示
+                    if (!isInZip) {
+                        add(
+                            EntryAction(
+                                icon = Icons.Outlined.ContentCut,
+                                label = if (multi) "移动 ${paths.size} 项到另一栏" else "移动到另一栏"
+                            ) {
+                                vm.moveToOtherPane(paths)
+                            }
+                        )
+                    }
                 }
 
                 // ---- 剪贴板 ----
@@ -1664,17 +1679,17 @@ Page.GodHand -> GodHandScreen(
                     if (!multi) vm.selectOnly(entry)
                     vm.setClipboard(false)
                 })
-                add(
-                    EntryAction(
-                        icon = Icons.Outlined.ContentCut,
-                        label = if (multi) "剪切这 ${paths.size} 项" else "剪切",
-                        enabled = !isInZip,
-                        hint = if (isInZip) "压缩包内条目请用复制" else null
-                    ) {
-                        if (!multi) vm.selectOnly(entry)
-                        vm.setClipboard(true)
-                    }
-                )
+                if (!isInZip) {
+                    add(
+                        EntryAction(
+                            icon = Icons.Outlined.ContentCut,
+                            label = if (multi) "剪切这 ${paths.size} 项" else "剪切"
+                        ) {
+                            if (!multi) vm.selectOnly(entry)
+                            vm.setClipboard(true)
+                        }
+                    )
+                }
 
                 // ---- 重命名：加密/只读的包里的条目不能改 ----
                 if (!multi) {
@@ -1694,27 +1709,25 @@ Page.GodHand -> GodHandScreen(
                     )
                 }
 
-                // ---- 打包：压缩包里不能再打包 ----
-                add(
-                    EntryAction(
-                        icon = Icons.Outlined.Archive,
-                        label = if (multi) "压缩为 ZIP（${paths.size} 项）" else "压缩为 ZIP",
-                        enabled = !isInZip,
-                        hint = if (isInZip) "请先解压出来" else null
-                    ) {
-                        dialog = DialogKind.Compress(paths)
-                    }
-                )
-                add(
-                    EntryAction(
-                        icon = Icons.Outlined.Lock,
-                        label = if (multi) "加密这 ${paths.size} 项…" else "文件加密…",
-                        enabled = !isInZip,
-                        hint = if (isInZip) "请先解压出来" else null
-                    ) {
-                        pqSealTarget = paths
-                    }
-                )
+                // ---- 打包：压缩包里不能再打包、也不能再加密，直接不显示 ----
+                if (!isInZip) {
+                    add(
+                        EntryAction(
+                            icon = Icons.Outlined.Archive,
+                            label = if (multi) "压缩为 ZIP（${paths.size} 项）" else "压缩为 ZIP"
+                        ) {
+                            dialog = DialogKind.Compress(paths)
+                        }
+                    )
+                    add(
+                        EntryAction(
+                            icon = Icons.Outlined.Lock,
+                            label = if (multi) "加密这 ${paths.size} 项…" else "文件加密…"
+                        ) {
+                            pqSealTarget = paths
+                        }
+                    )
+                }
 
                 // ---- 选中项是压缩包本身：随时整包解压 ----
                 if (!multi && !entry.isDir && !isInZip && FileKinds.isZipReadable(target)) {
@@ -1817,9 +1830,10 @@ Page.GodHand -> GodHandScreen(
                         hint = if (!entryWritable) zipMeta?.blockedReason else null
                     ) {
                         if (isInZip) {
-                            val names = selectedEntries.mapNotNull {
-                                it.path.substringAfter("!/").trimEnd('/').ifEmpty { null }
-                            }
+                            // 包内条目的真实路径减去包文件路径 = 包内相对路径
+                            val names = entryArchive?.let { zip ->
+                                selectedEntries.mapNotNull { ArchivePath.insideOf(zip, it.path)?.ifEmpty { null } }
+                            }.orEmpty()
                             if (entryArchive != null && names.isNotEmpty()) {
                                 dialog = DialogKind.ArchiveDelete(entryArchive, names, active)
                             }
@@ -2874,7 +2888,10 @@ private fun TopBar(
                 },
                 label = "path"
             ) { path ->
-                val shown = path.ifEmpty { "/" }
+                // 路径太长时保留尾部（当前在哪一层最重要），前面用省略号收起来。
+                // Compose 1.6 没有 StartEllipsis，所以自己按长度裁前段。
+                val full = path.ifEmpty { "/" }
+                val shown = tailOf(full, PATH_TAIL_BUDGET)
                 Text(
                     shown,
                     color = SunColors.OnTopBar,
@@ -2883,7 +2900,8 @@ private fun TopBar(
                     letterSpacing = 0.sp,
                     lineHeight = 20.sp,
                     maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+                    softWrap = false,
+                    overflow = TextOverflow.Visible
                 )
             }
             Spacer(Modifier.height(1.dp))
