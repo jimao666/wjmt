@@ -915,16 +915,10 @@ fun MainScreen(
                             // 包内条目与本地文件同一套规则：目录就进去，文件就打开。
                             // 目录一律用它自己记录的那条路径进，不依赖列表当前所在层。
                             if (entry.isDir) {
+                                // 目录路径本身就带前缀，直接进即可。
+                                // 这里不要再拿 panes[index] 做「补偿」—— 点击时它还是上一层，
+                                // 补偿会把刚进对的目录用旧前缀顶掉，表现为「点不进去」。
                                 vm.open(index, entry.path)
-                                if (ArchivePath.isArchivePath(entry.path)) {
-                                    val parsed = ArchivePath.parse(entry.path)
-                                    val paneNow = panes[index]
-                                    // 兜底：路径若没带上末尾斜杠或前缀不对，按包内目录重新拼一次
-                                    if (parsed != null && (paneNow.archive == null ||
-                                            paneNow.archive.prefix != parsed.prefix)) {
-                                        vm.open(index, ArchivePath.build(parsed.archive, parsed.prefix, true))
-                                    }
-                                }
                             } else if (ArchivePath.isArchivePath(entry.path)) {
                                 openArchiveEntry(entry, origin)
                             } else if (FileKinds.isZipReadable(entry.file)) {
