@@ -52,8 +52,24 @@ object ArchiveEdit {
         }.getOrDefault(false)
     }
 
-    fun zipDelete(zip: File, names: Set<String>, backup: Boolean = false): Boolean =
-        rewriteZip(zip, drop = names, rename = emptyMap(), replaced = emptyMap(), additions = emptyList(), backup = backup)
+    /**
+     * 删除若干条目。
+     *
+     * [names] 里的目录会连同其下所有条目一起删掉（`assets` 删掉 `assets/**`），
+     * 否则删完目录还会剩下半截内容。调用方传进来的名字不带结尾斜杠。
+     */
+    fun zipDelete(zip: File, names: Set<String>, backup: Boolean = false): Boolean {
+        if (names.isEmpty()) return false
+        // 目录名同时按「目录条目」和「前缀」两种形式投递，rewriteZip 两边都能命中
+        val drop = LinkedHashSet<String>()
+        for (raw in names) {
+            val name = raw.replace('\\', '/').trim('/')
+            if (name.isEmpty()) continue
+            drop.add(name)
+            drop.add("$name/")
+        }
+        return rewriteZip(zip, drop = drop, rename = emptyMap(), replaced = emptyMap(), additions = emptyList(), backup = backup)
+    }
 
     fun zipRename(zip: File, oldName: String, newName: String, backup: Boolean = false): Boolean {
         if (newName.isBlank() || newName == oldName) return false
