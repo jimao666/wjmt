@@ -9,6 +9,7 @@ import android.widget.Toast
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
@@ -1003,8 +1004,8 @@ fun ArchiveLogPanel(
 /**
  * 「添加」到另一栏压缩包。
  *
- * 布局固定：标题 → 目标路径输入框（默认是另一栏的路径，可改）
- * → 压缩级别 → 更新方式（全部替换 / 更新替换 / 全部跳过）→ 关闭 / 确定。
+ * 布局：标题 → 地址输入框（自动填当前路径，可改）→ 压缩级别（单选）
+ * → 更新方式（单选）→ 关闭 / 确定。
  */
 @Composable
 fun AddToArchiveDialog(
@@ -1017,6 +1018,7 @@ fun AddToArchiveDialog(
     onConfirm: (path: String) -> Unit,
     onDismiss: () -> Unit
 ) {
+    // 打开时自动填入当前路径；用户改过之后再切换目录也不覆盖他的输入
     var path by remember(defaultPath) { mutableStateOf(defaultPath) }
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -1024,31 +1026,21 @@ fun AddToArchiveDialog(
         shape = SunShapes.Dialog,
         title = { Text("添加", color = SunColors.TextPrimary, fontSize = 17.sp, fontWeight = FontWeight.Medium) },
         text = {
-            Column {
+            Column(Modifier.heightIn(max = 380.dp).verticalScroll(rememberScrollState())) {
                 SunTextField(
                     value = path,
                     onValueChange = { path = it },
-                    label = "另一栏路径",
+                    label = "路径",
                     modifier = Modifier.fillMaxWidth(),
                     mono = true
                 )
-                Text(
-                    "压缩级别",
-                    color = SunColors.TextSecondary,
-                    fontSize = 11.sp,
-                    modifier = Modifier.padding(top = 12.dp, bottom = 6.dp)
-                )
+                SectionLabel("压缩级别")
                 OptionCircles(
                     options = LEVEL_OPTIONS.map { it.first },
                     selected = LEVEL_OPTIONS.indexOfFirst { it.second == level }.coerceAtLeast(0),
                     onSelect = { onLevel(LEVEL_OPTIONS[it].second) }
                 )
-                Text(
-                    "更新方式",
-                    color = SunColors.TextSecondary,
-                    fontSize = 11.sp,
-                    modifier = Modifier.padding(top = 12.dp, bottom = 6.dp)
-                )
+                SectionLabel("更新方式")
                 OptionCircles(
                     options = UpdateMode.entries.map { it.label },
                     selected = UpdateMode.entries.indexOf(mode).coerceAtLeast(0),
@@ -1065,6 +1057,17 @@ fun AddToArchiveDialog(
     )
 }
 
+/** 分组小标题：左对齐、统一间距，弹窗里各段排列才不会忽松忽紧 */
+@Composable
+private fun SectionLabel(text: String) {
+    Text(
+        text,
+        color = SunColors.TextSecondary,
+        fontSize = 11.sp,
+        modifier = Modifier.padding(top = 12.dp, bottom = 2.dp)
+    )
+}
+
 /** 压缩级别：值 0/1/3/6/9 与 ZipArchive 的 level 对应 */
 private val LEVEL_OPTIONS = listOf(
     "存储" to 0,
@@ -1077,38 +1080,64 @@ private val LEVEL_OPTIONS = listOf(
  * 圆形选择项：水平排列，选中的那个填充强调色。
  * 添加与解压弹窗的所有选择框都用它，保持一致的观感。
  */
+/**
+ * 单选按钮列表：每行一个圆形按钮 + 文字。
+ *
+ * [vertical] 为 true 时竖排（解压弹窗），否则横排换行（添加弹窗）。
+ * 选中态用实心圆点表达，而不是只换背景色 —— 一眼能看出「这是单选」。
+ */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun OptionCircles(
     options: List<String>,
     selected: Int,
     onSelect: (Int) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    vertical: Boolean = false
 ) {
-    FlowRow(
-        modifier = modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-        maxItemsInEachRow = 4
-    ) {
-        options.forEachIndexed { index, label ->
-            val on = index == selected
+    val content: @Composable (Int, String) -> Unit = { index, label ->
+        val on = index == selected
+        Row(
+            Modifier
+                .then(if (vertical) Modifier.fillMaxWidth() else Modifier)
+                .clip(RoundedCornerShape(10.dp))
+                .clickable { onSelect(index) }
+                .padding(horizontal = 6.dp, vertical = 7.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            // 外圈 + 内点：Material 单选按钮的经典形态
             Box(
                 Modifier
-                    .size(58.dp)
-                    .clip(CircleShape)
-                    .background(if (on) SunColors.AccentSoft else SunColors.Surface3)
-                    .clickable { onSelect(index) },
+                    .size(17.dp)
+                    .border(1.5.dp, if (on) SunColors.Accent else SunColors.TextTertiary.copy(alpha = 0.6f), CircleShape),
                 contentAlignment = Alignment.Center
             ) {
-                Text(
-                    label,
-                    color = if (on) SunColors.Accent else SunColors.TextSecondary,
-                    fontSize = 11.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+                if (on) {
+                    Box(Modifier.size(9.dp).background(SunColors.Accent, CircleShape))
+                }
             }
+            Spacer(Modifier.width(8.dp))
+            Text(
+                label,
+                color = if (on) SunColors.TextPrimary else SunColors.TextSecondary,
+                fontSize = 12.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+    if (vertical) {
+        Column(modifier.fillMaxWidth()) {
+            options.forEachIndexed { index, label -> content(index, label) }
+        }
+    } else {
+        FlowRow(
+            modifier = modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+            maxItemsInEachRow = 3
+        ) {
+            options.forEachIndexed { index, label -> content(index, label) }
         }
     }
 }
@@ -1116,8 +1145,8 @@ fun OptionCircles(
 /**
  * 解压弹窗。
  *
- * 从上到下：目标选择（圆形选择框）→ 地址输入框（默认当前目录，可改）
- * → 同名文件处理（圆形选择框）→ 关闭 / 确定。
+ * 顺序：目标单选（竖排）→ 地址输入框 → 另一栏选项（在编辑框下面）
+ * → 同名文件处理 → 关闭 / 确定。编辑框本身沿用统一的 SunTextField。
  */
 @Composable
 fun ExtractDialog(
@@ -1130,38 +1159,52 @@ fun ExtractDialog(
     onExtract: (dest: String) -> Unit,
     onDismiss: () -> Unit
 ) {
-    // 目标目录：默认当前目录，可以改成另一栏或手输
     var dest by remember(defaultDir) { mutableStateOf(defaultDir) }
     var choice by remember { mutableStateOf(0) }
-    // 「解压到文件夹」= 解出来的东西放进一个与压缩包同名的文件夹，不会和现有文件混在一起
-    val sameName = archivePath.substringAfterLast('/').substringBeforeLast('.')
-        .ifEmpty { "解压结果" }
-    val targets = listOfNotNull(
-        "解压到当前目录" to defaultDir,
-        "解压到文件夹" to File(defaultDir, sameName).absolutePath,
-        if (otherDir != null && !otherInArchive) "解压到另一栏" to otherDir else null
-    )
+    // 「解压到文件夹」= 放一个与压缩包同名的文件夹里，不和现有文件混在一起
+    val sameName = archivePath.substringAfterLast('/').substringBeforeLast('.').ifEmpty { "解压结果" }
+    val folderDir = File(defaultDir, sameName).absolutePath
+    // 另一栏单独成项，排在编辑框下面
+    val canOther = otherDir != null && !otherInArchive
+    val targets = listOf("解压到当前目录" to defaultDir, "解压到文件夹" to folderDir)
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = SunColors.Surface4,
         shape = SunShapes.Dialog,
         title = { Text("解压", color = SunColors.TextPrimary, fontSize = 17.sp, fontWeight = FontWeight.Medium) },
         text = {
-            Column(Modifier.heightIn(max = 380.dp).verticalScroll(rememberScrollState())) {
+            Column(Modifier.heightIn(max = 400.dp).verticalScroll(rememberScrollState())) {
                 OptionCircles(
                     options = targets.map { it.first },
-                    selected = choice.coerceIn(0, targets.lastIndex),
+                    // 选了「另一栏」之后这两项都不再高亮：choice 为 -1 表示目标是别处
+                    selected = if (choice in targets.indices) choice else -1,
                     onSelect = { index ->
                         choice = index
                         dest = targets[index].second
-                    }
+                    },
+                    vertical = true
                 )
                 SunTextField(
                     value = dest,
                     onValueChange = { dest = it },
                     label = "解压地址",
                     mono = true,
-                    modifier = Modifier.fillMaxWidth().padding(top = 10.dp)
+                    modifier = Modifier.fillMaxWidth().padding(top = 8.dp)
+                )
+                // 另一栏路径选择：放在编辑框下面，点了就把地址换成对面栏的路径
+                OptionCircles(
+                    options = listOf(
+                        if (otherInArchive) "解压到另一栏（对面也在压缩包里）" else "解压到另一栏"
+                    ),
+                    selected = if (dest == otherDir) 0 else -1,
+                    onSelect = {
+                        if (canOther && otherDir != null) {
+                            choice = -1
+                            dest = otherDir
+                        }
+                    },
+                    vertical = true,
+                    modifier = Modifier.padding(top = 2.dp)
                 )
                 Text(
                     "压缩包：$archivePath",
@@ -1169,27 +1212,15 @@ fun ExtractDialog(
                     fontSize = 10.5.sp,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(top = 6.dp)
+                    modifier = Modifier.padding(top = 4.dp)
                 )
-                Text(
-                    "同名文件",
-                    color = SunColors.TextSecondary,
-                    fontSize = 11.sp,
-                    modifier = Modifier.padding(top = 12.dp, bottom = 6.dp)
-                )
+                SectionLabel("同名文件")
                 OptionCircles(
                     options = ConflictPolicy.entries.map { it.label },
                     selected = ConflictPolicy.entries.indexOf(policy).coerceAtLeast(0),
-                    onSelect = { onPolicyChange(ConflictPolicy.entries[it]) }
+                    onSelect = { onPolicyChange(ConflictPolicy.entries[it]) },
+                    vertical = true
                 )
-                if (otherInArchive) {
-                    Text(
-                        "另一栏也在压缩包里，不能直接解压过去",
-                        color = SunColors.TextTertiary,
-                        fontSize = 10.5.sp,
-                        modifier = Modifier.padding(top = 8.dp)
-                    )
-                }
             }
         },
         confirmButton = {
