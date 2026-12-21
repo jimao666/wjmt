@@ -18,18 +18,15 @@ data class FileEntry(
     /** 权限串（如 rw-r--r--），仅在通过 shell 枚举时可用 */
     val mode: String? = null,
     /** 是否为本应用产出的加密容器（列表里显示锁标） */
-    val encrypted: Boolean = false,
-    /**
-     * 压缩包内条目的虚拟路径（`zip://…!/inner/`）。
-     *
-     * 不能靠 [file] 存这个值：`File("zip://a.zip!/x")` 会被 Android 的文件名规范化
-     * 吃掉结尾斜杠、合并双斜杠，目录于是变成文件路径，进入后列表为空。
-     * 所以虚拟路径单独存原样字符串，[file] 只作为可展示的占位。
-     */
-    val virtualPath: String? = null
+    val encrypted: Boolean = false
 ) {
-    /** 真实的定位路径：包内条目取虚拟路径原文，其余取文件系统绝对路径。 */
-    val path: String get() = virtualPath ?: file.absolutePath
+    /**
+     * 定位路径。
+     *
+     * 压缩包内条目现在也用真实路径（`…/a.zip/assets/css`），所以这里就是
+     * 文件系统绝对路径，不再有 `zip://` 这类特殊编码。
+     */
+    val path: String get() = file.absolutePath
 }
 
 enum class SortMode(val label: String) {
