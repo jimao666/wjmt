@@ -213,9 +213,16 @@ object Archives {
             Kind.UNSUPPORTED -> throw IOException("暂不支持这种压缩格式")
         }
 
-    /** 按冲突策略给出落盘路径；null 表示跳过。 */
+    /**
+     * 按冲突策略给出落盘路径；null 表示跳过。
+     *
+     * 目标目录不存在时先建出来：解压一个条目到「还不存在的目录」是很常见的调用方式，
+     * 不能要求调用方自己 mkdirs —— 否则 Linux 上会抛一个只提到文件名、
+     * 看不出是「目录不存在」的 FileNotFoundException。
+     */
     fun targetFor(destDir: File, name: String, policy: ConflictPolicy): File? {
         val clean = name.replace('\\', '/').trimStart('/').ifEmpty { "entry" }
+        if (!destDir.isDirectory) destDir.mkdirs()
         val out = safeTarget(destDir, clean) ?: throw IOException("非法条目路径：$name")
         if (!out.exists()) return out
         return when (policy) {
@@ -307,6 +314,7 @@ object Archives {
             val header = zf.getFileHeader(entryName) ?: throw IOException("压缩包内不存在该文件")
             val out = targetFor(destDir, header.fileName.replace('\\', '/').substringAfterLast('/').ifEmpty { "entry" }, policy)
                 ?: return null
+            out.parentFile?.mkdirs()
             zf.getInputStream(header).use { input ->
                 BufferedOutputStream(FileOutputStream(out), 128 * 1024).use { o -> input.copyTo(o, 128 * 1024) }
             }
@@ -320,6 +328,7 @@ object Archives {
             val header = zf.fileHeaders.firstOrNull { it.fileName.replace('\\', '/').trimStart('/') == normalized }
                 ?: throw e
             val out = targetFor(destDir, normalized.substringAfterLast('/').ifEmpty { "entry" }, policy) ?: return null
+            out.parentFile?.mkdirs()
             zf.getInputStream(header).use { input ->
                 BufferedOutputStream(FileOutputStream(out), 128 * 1024).use { output -> input.copyTo(output, 128 * 1024) }
             }
@@ -366,6 +375,7 @@ object Archives {
                 if (h.fileNameString != entryName || h.isDirectory) continue
                 val target = targetFor(destDir, entryName.substringAfterLast('/').ifEmpty { "entry" }, policy)
                     ?: return null
+                target.parentFile?.mkdirs()
                 BufferedOutputStream(FileOutputStream(target), 128 * 1024).use { o -> a.extractFile(h, o) }
                 return target
             }
@@ -410,6 +420,7 @@ object Archives {
                 if (e.name != entryName || e.isDirectory) continue
                 val target = targetFor(destDir, entryName.substringAfterLast('/').ifEmpty { "entry" }, policy)
                     ?: return null
+                target.parentFile?.mkdirs()
                 BufferedOutputStream(FileOutputStream(target), 128 * 1024).use { o ->
                     z.getInputStream(e).copyTo(o, 128 * 1024)
                 }
@@ -457,6 +468,7 @@ object Archives {
                 if (e.name != entryName || e.isDirectory) continue
                 val out = targetFor(destDir, entryName.substringAfterLast('/').ifEmpty { "entry" }, policy)
                     ?: return null
+                out.parentFile?.mkdirs()
                 BufferedOutputStream(FileOutputStream(out), 128 * 1024).use { o -> tin.copyTo(o, 128 * 1024) }
                 return out
             }
