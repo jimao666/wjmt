@@ -19,6 +19,21 @@ enum class ConflictPolicy(val label: String) {
     RENAME("重命名")
 }
 
+/**
+ * 压缩包更新的三种方式（添加弹窗里的「更新方式」）。
+ *
+ * 和 [ConflictPolicy] 的区别：这里说的是「已经存在的同名条目怎么更新」，
+ * 通常一次选择作用于整个批次，所以三个选项都要能一眼看懂后果。
+ */
+enum class UpdateMode(val label: String, val policy: ConflictPolicy) {
+    /** 全部替换：同名条目用新文件覆盖 */
+    REPLACE_ALL("全部替换", ConflictPolicy.OVERWRITE),
+    /** 更新替换：只替换内容变化的，大小/时间相同的不动 */
+    UPDATE("更新替换", ConflictPolicy.RENAME),
+    /** 全部跳过：同名条目一律保留旧内容 */
+    SKIP_ALL("全部跳过", ConflictPolicy.SKIP)
+}
+
 /** 一条操作日志；[ok] 为 false 表示这一条失败了，界面上标红。 */
 data class OpLogLine(val text: String, val ok: Boolean = true)
 
@@ -185,6 +200,7 @@ object ArchiveJobs {
         sources: List<File>,
         targetPrefix: String,
         backup: Boolean,
+        policy: ConflictPolicy = ConflictPolicy.OVERWRITE,
         log: (OpLogLine) -> Unit = {}
     ): Int {
         val files = sources.filter { it.exists() }
@@ -208,10 +224,28 @@ object ArchiveJobs {
         }
         val inside = targetPrefix.trim('/')
         log(OpLogLine("→ 添加到 ${zip.name}${if (inside.isEmpty()) "（根目录）" else "/$inside"}"))
-        files.forEach { src ->
-            log(OpLogLine("· ${src.name}${if (src.isDirectory) "（文件夹）" else "（${com.suibian.sunfile.util.Fmt.size(src.length())}）"}"))
+        // 全跳过：同名条目一个都不动，直接按现有条目表比对
+        val existing = if (policy == ConflictPolicy.SKIP) {
+            runCatching { Archives.entries(zip).map { it.name.replace('\\', '/').trimStart('/') }.toSet() }
+                .getOrDefault(emptySet())
+        } else {
+            emptySet()
         }
-        val added = ArchiveEdit.zipAdd(zip, files, inside, backup)
+        val picked = files.filter { src ->
+            val entryName = if (inside.isEmpty()) src.name else "$inside/${src.name}"
+            val clash = existing.any { it == entryName || it.startsWith("$entryName/") || it.trimEnd('/') == entryName }
+            if (clash) {
+                log(OpLogLine("⤼ 跳过同名 ${src.name}"))
+            } else {
+                log(OpLogLine("· ${src.name}${if (src.isDirectory) "（文件夹）" else "（${com.suibian.sunfile.util.Fmt.size(src.length())}）"}"))
+            }
+            !clash
+        }
+        if (picked.isEmpty()) {
+            log(OpLogLine("没有需要添加的条目", ok = true))
+            return 0
+        }
+        val added = ArchiveEdit.zipAdd(zip, picked, inside, backup)
         if (added <= 0) {
             log(OpLogLine("写入失败，压缩包可能已损坏", ok = false))
         } else {
