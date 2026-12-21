@@ -910,8 +910,18 @@ fun MainScreen(
                         onOpenEntry = { index, entry, origin ->
                             vm.setActive(index)
                             // 包内条目与本地文件同一套规则：目录就进去，文件就打开。
+                            // 目录一律用它自己记录的那条路径进，不依赖列表当前所在层。
                             if (entry.isDir) {
                                 vm.open(index, entry.path)
+                                if (ArchivePath.isArchivePath(entry.path)) {
+                                    val parsed = ArchivePath.parse(entry.path)
+                                    val paneNow = panes[index]
+                                    // 兜底：路径若没带上末尾斜杠或前缀不对，按包内目录重新拼一次
+                                    if (parsed != null && (paneNow.archive == null ||
+                                            paneNow.archive.prefix != parsed.prefix)) {
+                                        vm.open(index, ArchivePath.build(parsed.archive, parsed.prefix, true))
+                                    }
+                                }
                             } else if (ArchivePath.isArchivePath(entry.path)) {
                                 openArchiveEntry(entry, origin)
                             } else if (FileKinds.isZipReadable(entry.file)) {
@@ -1935,8 +1945,13 @@ Page.GodHand -> GodHandScreen(
             onOpenAsText = { sheet = null; openWith(s.entry.file, OpenMode.TEXT) }
         )
 
+        // 压缩包那一栏给「123.zip/docs」这种展示路径；它不是绝对路径，PathSheet 里据此
+        // 只显示定位说明，不把 zip:// 内部编码当成可编辑的绝对路径
         is SheetKind.Path -> PathSheet(
-            current = pane.path,
+            current = pane.archive?.let { location ->
+                val inner = location.prefix.trim('/')
+                if (inner.isEmpty()) location.file.name else "${location.file.name}/$inner"
+            } ?: pane.path,
             bookmarks = prefs.bookmarks,
             onDismiss = { sheet = null },
             onGo = { path -> sheet = null; vm.navigate(path) }
@@ -2910,9 +2925,11 @@ private fun TopBar(
                 .padding(horizontal = 2.dp, vertical = 4.dp)
         ) {
             AnimatedContent(
+                // 压缩包里：路径栏显示「123.zip/docs」，与本地路径同一行格式，
+                // 不再出现 zip://… 的内部编码；根目录就是包名本身。
                 targetState = pane.archive?.let { location ->
-                    val inner = location.prefix.trim('/').let { if (it.isEmpty()) "" else "/$it" }
-                    "${location.file.name}:$inner"
+                    val inner = location.prefix.trim('/')
+                    if (inner.isEmpty()) location.file.name else "${location.file.name}/$inner"
                 } ?: pane.path,
                 transitionSpec = {
                     (fadeIn(tween(Motion.Base)) + slideInVertically(tween(Motion.Base)) { it / 3 }) togetherWith
