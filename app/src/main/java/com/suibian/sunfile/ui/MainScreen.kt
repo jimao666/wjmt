@@ -701,9 +701,10 @@ fun MainScreen(
     }
 
     fun openArchiveEntry(entry: FileEntry, origin: Offset) {
-        val parsed = ArchivePath.parse(entry.path) ?: return
-        val zip = parsed.archive
-        val inner = parsed.prefix
+        // 包内条目的路径就是「包文件路径/包内路径」，当前栏的 archive 就是那个包
+        val zip = vm.archiveOfPane(active) ?: return
+        val inner = ArchivePath.insideOf(zip, entry.path) ?: return
+        if (inner.isEmpty()) return
         scope.launch {
             runCatching {
                 withContext(Dispatchers.IO) {
@@ -915,11 +916,10 @@ fun MainScreen(
                             // 包内条目与本地文件同一套规则：目录就进去，文件就打开。
                             // 目录一律用它自己记录的那条路径进，不依赖列表当前所在层。
                             if (entry.isDir) {
-                                // 目录路径本身就带前缀，直接进即可。
-                                // 这里不要再拿 panes[index] 做「补偿」—— 点击时它还是上一层，
-                                // 补偿会把刚进对的目录用旧前缀顶掉，表现为「点不进去」。
+                                // 目录路径本身就是「包内上一层」拼出来的真实路径，直接进即可
                                 vm.open(index, entry.path)
-                            } else if (ArchivePath.isArchivePath(entry.path)) {
+                            } else if (panes[index].archive != null) {
+                                // 这一栏在包里：文件先解到缓存再打开
                                 openArchiveEntry(entry, origin)
                             } else if (FileKinds.isZipReadable(entry.file)) {
                                 openArchiveInPane(entry.file)
@@ -949,8 +949,8 @@ fun MainScreen(
                         onSelectionDelete = {
                             val zip = pane.archive?.file
                             if (zip != null) {
-                                val names = pane.selected.mapNotNull {
-                                    ArchivePath.entryNameOf(it)?.ifEmpty { null }
+                                val names = pane.selected.mapNotNull { path ->
+                                    ArchivePath.insideOf(zip, path)?.ifEmpty { null }
                                 }
                                 if (names.isNotEmpty()) dialog = DialogKind.ArchiveDelete(zip, names, active)
                             } else {
@@ -961,7 +961,7 @@ fun MainScreen(
                             val one = pane.selected.singleOrNull()
                             if (one != null) {
                                 val zip = pane.archive?.file
-                                val entryName = ArchivePath.entryNameOf(one)
+                                val entryName = zip?.let { ArchivePath.insideOf(it, one) }?.ifEmpty { null }
                                 if (zip != null && entryName != null) {
                                     dialog = DialogKind.ZipRename(zip, entryName)
                                 } else {
@@ -1082,7 +1082,7 @@ fun MainScreen(
                                                 vm.refresh()
                                                 vm.revealInArchive(
                                                     active,
-                                                    ArchivePath.parentPrefix(entryName),
+                                                    ArchivePath.parentOf(entryName),
                                                     listOf(entryName.substringAfterLast('/'))
                                                 )
                                             }
@@ -1366,7 +1366,7 @@ is Viewer.Web -> WebPreviewOverlay(
                                 context.startActivity(
                                     Intent(
                                         Intent.ACTION_VIEW,
-                                        Uri.parse("https://github.com/jimao666/wjmt")
+                                        Uri.parse("https://mha.ct.ws/")
                                     ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                                 )
                             }
@@ -1526,9 +1526,10 @@ Page.GodHand -> GodHandScreen(
         val target = entry.file
         // 这一栏在压缩包里，还是本地目录？两种情况菜单项一样、可用性不同。
         val paneArchive = pane.archive
-        val isInZip = paneArchive != null && ArchivePath.isArchivePath(entry.path)
-        val entryArchive = if (isInZip) paneArchive?.file else null
-        val entryName = if (isInZip) ArchivePath.entryNameOf(entry.path) else null
+        // 这一栏处于压缩包中就是包内条目（路径是「包文件/包内路径」的真实路径）
+        val isInZip = paneArchive != null
+        val entryArchive = paneArchive?.file
+        val entryName = entryArchive?.let { ArchivePath.insideOf(it, entry.path) }?.ifEmpty { null }
         val zipMeta = entryArchive?.let { z ->
             runCatching { com.suibian.sunfile.data.ZipArchive.meta(z) }.getOrNull()
         }
@@ -1562,8 +1563,8 @@ Page.GodHand -> GodHandScreen(
         // 目标压缩包：对面栏正停在包里时，那个包就是添加目标；
         // 反过来，本栏在包里、对面是本地目录时，也可以用正常复制把条目送出去。
         val targetZip = otherArchive?.file
-        // 添加只接受本地文件：压缩包内条目得先解压出来（A 可能是包、B 可能是包，都不行）
-        val localOnly = selectedEntries.none { ArchivePath.isArchivePath(it.path) }
+        // 添加只接受本地文件：包内条目得先解压出来
+        val localOnly = !isInZip
         // 解压前先过一遍确认框：同名冲突怎么处理、解到哪一栏，那里一次选完。
         fun startExtract(archive: File, names: List<String>?, dir: File) {
             extractPolicy = prefs.archiveConflict
@@ -1621,15 +1622,18 @@ Page.GodHand -> GodHandScreen(
                             hint = if (!localOnly || isInZip) "先解压出来再添加" else null,
                             enabled = localOnly && !isInZip
                         ) {
-                            val sources = paths.filterNot { ArchivePath.isArchivePath(it) }
+                            val sources = if (isInZip) emptyList() else paths
                             if (sources.isEmpty()) {
                                 Toast.makeText(context, "压缩包内条目请先解压出来再添加", Toast.LENGTH_SHORT).show()
                                 return@EntryAction
                             }
+                            // 地址自动填「目标栏当前所在的真实路径」：
+                            // 对面在包里就是 …/xxx.zip/assets，否则就是那个本地目录。
+                            val otherAddress = panes[1 - active].path
                             dialog = DialogKind.AddToArchive(
                                 zip = targetZip,
                                 pane = 1 - active,
-                                targetPrefix = otherArchive?.prefix.orEmpty(),
+                                targetPrefix = otherAddress,
                                 sources = sources
                             )
                         }
@@ -1885,13 +1889,9 @@ Page.GodHand -> GodHandScreen(
             onOpenAsText = { sheet = null; openWith(s.entry.file, OpenMode.TEXT) }
         )
 
-        // 压缩包那一栏给「123.zip/docs」这种展示路径；它不是绝对路径，PathSheet 里据此
-        // 只显示定位说明，不把 zip:// 内部编码当成可编辑的绝对路径
+        // 跳转面板里的当前地址就是这一栏的真实路径（包内目录即 …/xxx.zip/assets）
         is SheetKind.Path -> PathSheet(
-            current = pane.archive?.let { location ->
-                val inner = location.prefix.trim('/')
-                if (inner.isEmpty()) location.file.name else "${location.file.name}/$inner"
-            } ?: pane.path,
+            current = pane.path,
             bookmarks = prefs.bookmarks,
             onDismiss = { sheet = null },
             onGo = { path -> sheet = null; vm.navigate(path) }
@@ -2018,9 +2018,8 @@ Page.GodHand -> GodHandScreen(
     dialog = null
     vm.rename(d.file.absolutePath, name)
     // 记录新路径，触发定位高亮（包内条目交给 VM 重新读目录后自己定位）
-    if (!ArchivePath.isArchivePath(d.file.absolutePath)) {
-        WangJiScrollTarget.to(java.io.File(d.file.parent, name).absolutePath)
-    }
+    // 目录里的文件改名后定位到新名字（包内条目由 VM 重新读目录后自己定位）
+    WangJiScrollTarget.to(java.io.File(d.file.parent, name).absolutePath)
 }
 )
 // 👇 合并成这一个分支，不管建啥都弹这个窗口，里面的按钮自己决定建什么
@@ -2084,11 +2083,7 @@ is DialogKind.Delete -> DeleteDialog(
         )
 
         is DialogKind.Extract -> ExtractDialog(
-            // 弹窗里给可读的「123.zip/docs」，不暴露 zip:// 内部编码
-            archivePath = panes[active].archive?.let { location ->
-                val inner = location.prefix.trim('/')
-                if (inner.isEmpty()) location.file.name else "${location.file.name}/$inner"
-            } ?: d.archive.absolutePath,
+            archivePath = d.archive.absolutePath,
             defaultDir = d.currentDir.absolutePath,
             otherDir = d.otherDir.absolutePath,
             otherInArchive = panes[1 - active].archive != null,
@@ -2871,12 +2866,8 @@ private fun TopBar(
                 .padding(horizontal = 2.dp, vertical = 4.dp)
         ) {
             AnimatedContent(
-                // 压缩包里：路径栏显示「123.zip/docs」，与本地路径同一行格式，
-                // 不再出现 zip://… 的内部编码；根目录就是包名本身。
-                targetState = pane.archive?.let { location ->
-                    val inner = location.prefix.trim('/')
-                    if (inner.isEmpty()) location.file.name else "${location.file.name}/$inner"
-                } ?: pane.path,
+                // 路径栏直接显示这一栏的真实路径：包内目录就是「…/GuiMusic_Web.zip/assets」
+                targetState = pane.path,
                 transitionSpec = {
                     (fadeIn(tween(Motion.Base)) + slideInVertically(tween(Motion.Base)) { it / 3 }) togetherWith
                         fadeOut(tween(Motion.Fast))
