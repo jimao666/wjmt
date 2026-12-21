@@ -60,24 +60,24 @@ fun EntryActionMenu(
         Surface(
             modifier = Modifier
                 .padding(horizontal = 16.dp) 
-                .widthIn(max = 320.dp), 
+                .widthIn(max = 268.dp), 
             shape = RoundedCornerShape(20.dp),
             color = SunColors.Surface4,
             tonalElevation = 8.dp
         ) {
-            Column(Modifier.padding(12.dp)) {
+            Column(Modifier.padding(9.dp)) {
                 // 顶部信息栏
                 Row(
-                    Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 6.dp),
+                    Modifier.fillMaxWidth().padding(horizontal = 2.dp, vertical = 2.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    FileTypeBadge(entry.file, entry.isDir, 32.dp)
-                    Spacer(Modifier.width(10.dp))
+                    FileTypeBadge(entry.file, entry.isDir, 26.dp)
+                    Spacer(Modifier.width(8.dp))
                     Column(Modifier.weight(1f)) {
                         Text(
                             entry.name,
                             color = SunColors.TextPrimary,
-                            fontSize = 14.sp,
+                            fontSize = 13.sp,
                             fontWeight = FontWeight.Medium,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
@@ -85,36 +85,36 @@ fun EntryActionMenu(
                         Text(
                             if (entry.isDir) "文件夹" else Fmt.size(entry.size),
                             color = SunColors.TextTertiary,
-                            fontSize = 10.sp
+                            fontSize = 9.5.sp
                         )
                     }
                 }
                 
-                HorizontalDivider(color = SunColors.Hairline, thickness = 0.5.dp, modifier = Modifier.padding(vertical = 6.dp))
+                HorizontalDivider(color = SunColors.Hairline, thickness = 0.5.dp, modifier = Modifier.padding(vertical = 4.dp))
                 
                 // 一排 4 个网格
                 FlowRow(
-                    modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
-                    horizontalArrangement = Arrangement.SpaceEvenly, 
-                    maxItemsInEachRow = 4 
+                    modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
+                    horizontalArrangement = Arrangement.SpaceEvenly,
+                    maxItemsInEachRow = 4
                 ) {
                     actions.forEach { action ->
                         val enabled = action.enabled
                         Column(
                             horizontalAlignment = Alignment.CenterHorizontally,
                             modifier = Modifier
-                                .width(72.dp) 
-                                .padding(vertical = 6.dp)
+                                .width(60.dp) 
+                                .padding(vertical = 3.dp)
                                 .clip(RoundedCornerShape(10.dp))
                                 .clickable(enabled = enabled) {
                                     onDismiss()
                                     action.onClick()
                                 }
-                                .padding(4.dp)
+                                .padding(2.dp)
                         ) {
                             Box(
                                 modifier = Modifier
-                                    .size(34.dp)
+                                    .size(30.dp)
                                     .background(
                                         color = when {
                                             !enabled -> SunColors.Surface3
@@ -133,10 +133,10 @@ fun EntryActionMenu(
                                         action.danger -> SunColors.Danger
                                         else -> SunColors.Accent
                                     },
-                                    modifier = Modifier.size(20.dp)
+                                    modifier = Modifier.size(18.dp)
                                 )
                             }
-                            Spacer(Modifier.height(4.dp))
+                            Spacer(Modifier.height(3.dp))
                             Text(
                                 text = action.label,
                                 color = when {
@@ -144,7 +144,7 @@ fun EntryActionMenu(
                                     action.danger -> SunColors.Danger
                                     else -> SunColors.TextSecondary
                                 },
-                                fontSize = 10.sp,
+                                fontSize = 9.5.sp,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
