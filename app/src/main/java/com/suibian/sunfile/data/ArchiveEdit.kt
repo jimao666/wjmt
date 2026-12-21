@@ -55,7 +55,7 @@ object ArchiveEdit {
     /**
      * 删除若干条目。
      *
-     * [names] 里的目录会连同其下所有条目一起删掉（`assets` 删掉 `assets/**`），
+     * [names] 里的目录会连同其下所有条目一起删掉（`assets` 连同它下面的全部条目），
      * 否则删完目录还会剩下半截内容。调用方传进来的名字不带结尾斜杠。
      */
     fun zipDelete(zip: File, names: Set<String>, backup: Boolean = false): Boolean {
