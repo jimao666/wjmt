@@ -324,10 +324,13 @@ class FileManagerViewModel(app: Application) : AndroidViewModel(app) {
                         if (rest.isEmpty()) continue
                         val childName = rest.substringBefore('/')
                         val dir = rest.contains('/') || item.isDir
-                        val virtual = File(ArchivePath.build(archiveFile, base + childName, dir))
+                        val virtualPath = ArchivePath.build(archiveFile, base + childName, dir)
+                        // file 只是展示用的占位；真正的定位路径放在 virtualPath 里原样保存
+                        val virtual = File(virtualPath)
                         val old = children[childName]
                         if (old == null || dir) children[childName] = FileEntry(
                             file = virtual, name = childName, isDir = dir,
+                            virtualPath = virtualPath,
                             size = if (dir) 0 else item.size, lastModified = item.time,
                             isHidden = childName.startsWith('.'), canRead = true,
                             canWrite = writable, encrypted = item.encrypted
@@ -1247,8 +1250,18 @@ class FileManagerViewModel(app: Application) : AndroidViewModel(app) {
      * 用户可能输入 `/docs`、`docs`、`docs/`，也可能原样保留弹窗给的包内路径；
      * 一律归成不带首尾斜杠的相对前缀，空串即包根目录。
      */
-    private fun resolveArchivePrefix(raw: String): String =
-        raw.trim().replace('\\', '/').trim('/')
+    private fun resolveArchivePrefix(raw: String): String {
+        val clean = raw.trim().replace('\\', '/').trim('/')
+        // 弹窗里显示的是「包名/包内路径」（如 123.zip/assets），去掉包名这一段；
+        // 用户在包里改了路径也照样能对上。不带包名时按包内路径原样理解。
+        val slash = clean.indexOf('/')
+        val withoutName = if (slash >= 0 && clean.substring(0, slash).contains('.')) {
+            clean.substring(slash + 1)
+        } else {
+            clean
+        }
+        return withoutName.trim('/')
+    }
 
     /** 在压缩包栏里滚动并高亮刚写入的条目（按当前前缀拼出虚拟路径）。 */
     fun revealInArchive(index: Int, prefix: String, names: List<String>) {
