@@ -241,7 +241,7 @@ class FileManagerViewModel(app: Application) : AndroidViewModel(app) {
             result.onSuccess { listing ->
                 // 压缩包内的虚拟路径不进「上次位置 / 最近访问」——下次启动时它已经没有意义，
                 // 还会把 /storage/... 的本地位置顶掉。
-                if (record && !ArchivePath.isArchivePath(pane.path)) {
+                if (record && !ArchivePath.isArchivePath(_panes.value[index].path)) {
                     prefsStore.saveLastPath(index, dir.absolutePath)
                     prefsStore.pushRecent(dir.absolutePath)
                 }
@@ -1192,8 +1192,17 @@ class FileManagerViewModel(app: Application) : AndroidViewModel(app) {
      *
      * @param index 目标栏（正在浏览压缩包的那一栏）
      */
-    fun addToArchive(index: Int, zip: File, sources: List<String>, targetPrefix: String) {
+    fun addToArchive(
+        index: Int,
+        zip: File,
+        sources: List<String>,
+        targetPath: String = "",
+        level: Int = 6,
+        mode: com.suibian.sunfile.data.UpdateMode = com.suibian.sunfile.data.UpdateMode.REPLACE_ALL
+    ) {
         if (_busy.value != null) return
+        // 弹窗里的「地址」是包内目录（可能被用户改成别的层级），空串表示包根目录
+        val prefix = resolveArchivePrefix(targetPath)
         beginArchiveJob("添加到压缩包", null)
         busyJob = viewModelScope.launch {
             _busy.value = OpState("正在添加到压缩包…", "", 0, sources.size.toLong(), canCancel = true)
@@ -1201,7 +1210,10 @@ class FileManagerViewModel(app: Application) : AndroidViewModel(app) {
                 runCatching {
                     val files = sources.filterNot { ArchivePath.isArchivePath(it) }.map { File(it) }
                     if (files.isEmpty()) throw IOException("压缩包内条目不能直接添加，请先解压出来")
-                    ArchiveJobs.addToZip(zip, files, targetPrefix, prefsStore.prefs.value.archiveBackup) { line ->
+                    appendArchiveLog("更新方式：${mode.label} · 压缩级别 $level")
+                    ArchiveJobs.addToZip(
+                        zip, files, prefix, prefsStore.prefs.value.archiveBackup, mode.policy
+                    ) { line ->
                         appendArchiveLog(line.text, line.ok)
                     }
                 }
@@ -1216,7 +1228,7 @@ class FileManagerViewModel(app: Application) : AndroidViewModel(app) {
                     if (p.archive?.file?.absolutePath == zip.absolutePath) {
                         refreshPane(index)
                         appendArchiveLog("已刷新面板", ok = true)
-                        revealInArchive(index, targetPrefix, sources.map { File(it).name })
+                        revealInArchive(index, prefix, sources.map { File(it).name })
                     }
                 }
             }
@@ -1228,6 +1240,15 @@ class FileManagerViewModel(app: Application) : AndroidViewModel(app) {
             )
         }
     }
+
+    /**
+     * 把「添加」弹窗里的地址解析成包内前缀。
+     *
+     * 用户可能输入 `/docs`、`docs`、`docs/`，也可能原样保留弹窗给的包内路径；
+     * 一律归成不带首尾斜杠的相对前缀，空串即包根目录。
+     */
+    private fun resolveArchivePrefix(raw: String): String =
+        raw.trim().replace('\\', '/').trim('/')
 
     /** 在压缩包栏里滚动并高亮刚写入的条目（按当前前缀拼出虚拟路径）。 */
     fun revealInArchive(index: Int, prefix: String, names: List<String>) {
