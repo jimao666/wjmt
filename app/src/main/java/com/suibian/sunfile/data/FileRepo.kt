@@ -53,14 +53,8 @@ data class TextWindow(
 /** 文件系统的读写、遍历与增删改 */
 object FileRepo {
 
-    /**
-     * 一次性载入输入框的文本上限。超过此值改用逐段加载，
-     * 因为 Compose 对超大文本的排版开销会直接拖垮滚动，而不是内存不够。
-     */
     const val TEXT_EDIT_LIMIT = 8L * 1024 * 1024
-    /** 编辑器首屏与每次追加的段大小 */
     const val EDITOR_WINDOW = 64 * 1024
-    /** 旧常量保留，供历史代码引用 */
     const val TEXT_PREVIEW_BYTES = TEXT_EDIT_LIMIT
     const val MAX_TEXT_BYTES = TEXT_EDIT_LIMIT
 
@@ -80,14 +74,13 @@ object FileRepo {
 
     // ---------------- 目录枚举 ----------------
 
-    /** 这些一级目录直接交给 `ls -la`，比 Java 层枚举更完整 */
     private val SYSTEM_ROOTS = setOf(
         "/system", "/system_ext", "/vendor", "/product", "/odm", "/oem",
         "/apex", "/data", "/data/local", "/data/local/tmp", "/proc", "/sys",
         "/dev", "/mnt", "/storage", "/sdcard", "/init.rc"
     )
 
-    /** 根目录兜底项：/proc/mounts 拿不到时也要能显示常见一级目录（对齐 MT） */
+    /** 根目录兜底项 */
     private val ROOT_NAMES = listOf(
         "data", "etc", "mnt", "proc", "product", "sdcard",
         "storage", "system", "system_ext", "vendor", "odm", "oem",
@@ -97,9 +90,6 @@ object FileRepo {
     fun list(dir: File, showHidden: Boolean, sort: SortSpec): List<FileEntry> =
         listDetailed(dir, showHidden, sort).entries
 
-    /**
-     * 这个目录能不能用普通列表直接打开（目录存在、当前身份读得到）。
-     */
     fun canBrowse(path: String): Boolean {
         if (path.isBlank()) return false
         return runCatching {
@@ -108,10 +98,6 @@ object FileRepo {
         }.getOrDefault(false)
     }
 
-    /**
-     * 读取目录。普通 API 受限时自动改用 shell 枚举真实内容；
-     * 根目录 "/" 在非 root 下可能禁止 readdir，用挂载表 + 常见根路径兜底。
-     */
     fun listDetailed(dir: File, showHidden: Boolean, sort: SortSpec): DirListing {
         val probe = if (dir.exists()) {
             if (dir.isDirectory) PathState.DIR else PathState.FILE
@@ -123,14 +109,31 @@ object FileRepo {
 
         val path = dir.absolutePath
 
-        // 👇 根目录兜底：非 root 下 / 通常被禁止 readdir，ls/File.list 都拿不到条目，
-        // 用 /proc/mounts + 常见一级目录合成，保证和 MT 一样能列出根目录。
+        // 根目录 "/" 兜底
         if (path == "/") {
             val viaShell = if (Shell.shellReady) Shell.list(path, showHidden) else null
             if (!viaShell.isNullOrEmpty()) {
                 return DirListing(sort(viaShell, sort), false, null)
             }
             val fallback = syntheticRoot(showHidden)
+            if (fallback.isNotEmpty()) {
+                return DirListing(sort(fallback, sort), false, null)
+            }
+        }
+
+        // /storage、/storage/emulated、/storage/self 兜底（711/771，普通应用不能 readdir）
+        val knownChildren: List<String>? = when (path) {
+            "/storage" -> listOf("emulated", "self")
+            "/storage/emulated" -> listOf("0")
+            "/storage/self" -> listOf("primary")
+            else -> null
+        }
+        if (knownChildren != null) {
+            val viaShell = if (Shell.shellReady) Shell.list(path, showHidden) else null
+            if (!viaShell.isNullOrEmpty()) {
+                return DirListing(sort(viaShell, sort), false, null)
+            }
+            val fallback = syntheticDir(path, knownChildren, showHidden)
             if (fallback.isNotEmpty()) {
                 return DirListing(sort(fallback, sort), false, null)
             }
@@ -211,10 +214,6 @@ object FileRepo {
         return DirListing(sorted, false, null)
     }
 
-    /**
-     * 根目录 "/" 兜底：普通身份无法 readdir("/") 时，用 /proc/mounts 一级挂载点
-     * 和常见根目录名合成列表。lstat 失败也保留条目（点击后再提示该目录需提权）。
-     */
     private fun syntheticRoot(showHidden: Boolean): List<FileEntry> {
         val names = LinkedHashSet<String>()
         runCatching {
@@ -233,12 +232,18 @@ object FileRepo {
             }
         }
         names.addAll(ROOT_NAMES)
+        return buildSyntheticEntries("/", names, showHidden)
+    }
 
+    private fun syntheticDir(dirPath: String, children: List<String>, showHidden: Boolean): List<FileEntry> =
+        buildSyntheticEntries(dirPath, children, showHidden)
+
+    private fun buildSyntheticEntries(dirPath: String, names: Collection<String>, showHidden: Boolean): List<FileEntry> {
         val result = ArrayList<FileEntry>()
         for (n in names) {
             if (n.isBlank() || n.contains('/')) continue
             if (!showHidden && n.startsWith(".")) continue
-            val f = File("/", n)
+            val f = File(dirPath, n)
             val st = runCatching { Os.lstat(f.absolutePath) }.getOrNull()
                 ?: runCatching { Os.stat(f.absolutePath) }.getOrNull()
             val mode = st?.st_mode
@@ -257,7 +262,6 @@ object FileRepo {
                     size = size,
                     lastModified = mtime,
                     isHidden = n.startsWith("."),
-                    // 根目录条目一律可点，点进去若受限由子目录再给权限提示
                     canRead = true,
                     canWrite = false,
                     encrypted = false
