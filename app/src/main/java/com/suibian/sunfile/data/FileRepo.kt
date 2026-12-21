@@ -87,13 +87,18 @@ object FileRepo {
         "/dev", "/mnt", "/storage", "/sdcard", "/init.rc"
     )
 
+    /** 根目录兜底项：/proc/mounts 拿不到时也要能显示常见一级目录（对齐 MT） */
+    private val ROOT_NAMES = listOf(
+        "data", "etc", "mnt", "proc", "product", "sdcard",
+        "storage", "system", "system_ext", "vendor", "odm", "oem",
+        "apex", "dev", "sys"
+    )
+
     fun list(dir: File, showHidden: Boolean, sort: SortSpec): List<FileEntry> =
         listDetailed(dir, showHidden, sort).entries
 
     /**
      * 这个目录能不能用普通列表直接打开（目录存在、当前身份读得到）。
-     * 加了 SAF 授权的存储靠它决定走普通列表还是走 SAF 浏览：
-     * 内部存储这类读得到的，用普通列表才能用上复制、压缩、重命名这些完整操作。
      */
     fun canBrowse(path: String): Boolean {
         if (path.isBlank()) return false
@@ -104,16 +109,10 @@ object FileRepo {
     }
 
     /**
-     * 读取目录。普通 API 受限时自动改用 root shell 枚举真实内容；
-     * 两者都不可用时返回空列表与一句原因，不再伪造挂载点条目。
+     * 读取目录。普通 API 受限时自动改用 shell 枚举真实内容；
+     * 根目录 "/" 在非 root 下可能禁止 readdir，用挂载表 + 常见根路径兜底。
      */
     fun listDetailed(dir: File, showHidden: Boolean, sort: SortSpec): DirListing {
-        /*
-         * 「不存在」和「存在但读不到」必须分开说。
-         * 以前这里问的是 `!exists() && !shellExists()`，而 shell 的 `[ -e ]`
-         * 对没权限的路径同样返回假，于是 /data/data/com.termux 这类目录
-         * 被报成「目录不存在」，用户只能怀疑自己路径写错了。
-         */
         val probe = if (dir.exists()) {
             if (dir.isDirectory) PathState.DIR else PathState.FILE
         } else {
@@ -122,21 +121,29 @@ object FileRepo {
         if (probe == PathState.FILE) return DirListing(emptyList(), true, "不是目录")
         if (probe == PathState.MISSING) return DirListing(emptyList(), true, "目录不存在")
 
-        // 根目录与系统分区：普通 API 要么直接失败，要么只吐出零星几条（隐藏了大部分）。
-        // 本地 sh（应用自己的 uid）就能完整枚举 /、/system、/vendor 这些公开区域，
-        // 不需要 Shizuku 或 Root —— 这正是终端里 `ls -la /` 的同一条通道。
-        // 一级系统目录一律走 shell：Java 的 File.list 会漏掉 SELinux 放行但 stat 失败的项，
-        // 而且在部分机型上对 / 直接返回 null。
-        // probe 说是「没权限」时也直接走 shell：根身份能读的目录，File.list 永远拿不到。
         val path = dir.absolutePath
+
+        // 👇 根目录兜底：非 root 下 / 通常被禁止 readdir，ls/File.list 都拿不到条目，
+        // 用 /proc/mounts + 常见一级目录合成，保证和 MT 一样能列出根目录。
+        if (path == "/") {
+            val viaShell = if (Shell.shellReady) Shell.list(path, showHidden) else null
+            if (!viaShell.isNullOrEmpty()) {
+                return DirListing(sort(viaShell, sort), false, null)
+            }
+            val fallback = syntheticRoot(showHidden)
+            if (fallback.isNotEmpty()) {
+                return DirListing(sort(fallback, sort), false, null)
+            }
+        }
+
         val preferShell = probe == PathState.DENIED || path == "/" || path in SYSTEM_ROOTS ||
             (isSystemRestricted(dir) && !dir.canRead())
-if (Shell.shellReady && preferShell) {
-    val viaShell = Shell.list(path, showHidden)
-    if (viaShell != null) {
-        return DirListing(sort(viaShell, sort), false, null)
-    }
-}
+        if (Shell.shellReady && preferShell) {
+            val viaShell = Shell.list(path, showHidden)
+            if (!viaShell.isNullOrEmpty()) {
+                return DirListing(sort(viaShell, sort), false, null)
+            }
+        }
 
         val names: Array<String>? = try {
             dir.list()
@@ -147,7 +154,6 @@ if (Shell.shellReady && preferShell) {
         }
 
         if (names == null) {
-            // 系统限制 → 交给 shell 拿真实数据（本地身份读不到的，提权后能读到）
             val viaRoot = if (Shell.shellReady) Shell.list(dir.absolutePath, showHidden) else null
             if (viaRoot != null) return DirListing(sort(viaRoot, sort), false, null)
             return DirListing(emptyList(), true, restrictedMessage(dir))
@@ -157,8 +163,6 @@ if (Shell.shellReady && preferShell) {
         for (n in names) {
             if (!showHidden && n.startsWith(".")) continue
             val f = File(dir, n)
-            // 一次 stat 同时拿到类型 / 大小 / 修改时间，避免每项 3 次独立系统调用。
-            // 千级目录下这一处能省下几千次 syscall，滚动前的等待明显缩短。
             val st = runCatching { Os.stat(f.absolutePath) }.getOrNull()
             val isDir = if (st != null) {
                 (st.st_mode and OsConstants.S_IFMT) == OsConstants.S_IFDIR
@@ -194,7 +198,6 @@ if (Shell.shellReady && preferShell) {
             )
         }
         if (result.isEmpty()) {
-            // 空可能是权限导致的"假空目录"，用 shell 复核一次
             val viaRoot = if (Shell.shellReady) Shell.list(dir.absolutePath, showHidden) else null
             if (viaRoot != null && viaRoot.isNotEmpty()) return DirListing(sort(viaRoot, sort), false, null)
         }
@@ -206,6 +209,62 @@ if (Shell.shellReady && preferShell) {
             return DirListing(emptyList(), true, "没有存储访问权限")
         }
         return DirListing(sorted, false, null)
+    }
+
+    /**
+     * 根目录 "/" 兜底：普通身份无法 readdir("/") 时，用 /proc/mounts 一级挂载点
+     * 和常见根目录名合成列表。lstat 失败也保留条目（点击后再提示该目录需提权）。
+     */
+    private fun syntheticRoot(showHidden: Boolean): List<FileEntry> {
+        val names = LinkedHashSet<String>()
+        runCatching {
+            val mounts = File("/proc/mounts")
+            if (mounts.exists()) {
+                mounts.forEachLine { line ->
+                    val parts = line.trim().split(Regex("\\s+"))
+                    if (parts.size >= 2) {
+                        val mp = parts[1]
+                        if (mp.startsWith("/") && mp.length > 1) {
+                            val rest = mp.substring(1)
+                            if (!rest.contains('/')) names.add(rest)
+                        }
+                    }
+                }
+            }
+        }
+        names.addAll(ROOT_NAMES)
+
+        val result = ArrayList<FileEntry>()
+        for (n in names) {
+            if (n.isBlank() || n.contains('/')) continue
+            if (!showHidden && n.startsWith(".")) continue
+            val f = File("/", n)
+            val st = runCatching { Os.lstat(f.absolutePath) }.getOrNull()
+                ?: runCatching { Os.stat(f.absolutePath) }.getOrNull()
+            val mode = st?.st_mode
+            val isLink = mode != null && (mode and OsConstants.S_IFMT) == OsConstants.S_IFLNK
+            val isDir = when {
+                mode != null && !isLink -> (mode and OsConstants.S_IFMT) == OsConstants.S_IFDIR
+                else -> runCatching { f.isDirectory }.getOrDefault(true)
+            }
+            val size = if (isDir) 0L else (st?.st_size ?: runCatching { f.length() }.getOrDefault(0L))
+            val mtime = (st?.st_mtime ?: runCatching { f.lastModified() / 1000L }.getOrDefault(0L)) * 1000L
+            result.add(
+                FileEntry(
+                    file = f,
+                    name = n,
+                    isDir = isDir,
+                    size = size,
+                    lastModified = mtime,
+                    isHidden = n.startsWith("."),
+                    // 根目录条目一律可点，点进去若受限由子目录再给权限提示
+                    canRead = true,
+                    canWrite = false,
+                    encrypted = false
+                )
+            )
+        }
+        return result
     }
 
     private fun isSystemRestricted(dir: File): Boolean {
@@ -229,7 +288,6 @@ if (Shell.shellReady && preferShell) {
             p == "/storage/emulated/0" || p.startsWith("/storage/emulated/0/") -> "缺少存储访问权限"
             else -> "没有读取权限"
         }
-        // 本地身份读不到时，告诉用户升级到哪一级；已经用了 Shizuku 仍失败，说明确实要 Root
         return when (Shell.engine) {
             ShellEngine.NONE -> "$base · 启用本地 shell 后即可浏览公开区域"
             ShellEngine.NATIVE -> "$base · 本地身份只能读公开区域，可在设置里接入 Shizuku 或 Root"
@@ -247,7 +305,6 @@ if (Shell.shellReady && preferShell) {
                 .thenBy { it.name.lowercase() }
         }
         val sorted = if (spec.ascending) items.sortedWith(cmp) else items.sortedWith(cmp.reversed())
-        // 目录始终排在文件前面，与 MT 管理器行为一致
         return sorted.sortedBy { if (it.isDir) 0 else 1 }
     }
 
@@ -289,7 +346,6 @@ if (Shell.shellReady && preferShell) {
         return dirs to files
     }
 
-    /** 目标目录已存在同名项时，生成 "名称 (1).ext" 形式的可用文件名 */
     fun uniqueTarget(destDir: File, name: String): File {
         var target = File(destDir, name)
         if (!target.exists()) return target
@@ -337,7 +393,6 @@ if (Shell.shellReady && preferShell) {
 
     fun delete(file: File) {
         if (!file.exists()) {
-            // 受限目录里普通 API 看不到，但仍可能是真实存在的条目
             if (Shell.rootAvailable && Shell.delete(file.absolutePath)) return
             throw IOException("文件不存在")
         }
@@ -351,7 +406,6 @@ if (Shell.shellReady && preferShell) {
         }
     }
 
-    /** 受限目录下拿到真实大小与时间 */
     fun statSize(file: File): Long {
         val len = runCatching { file.length() }.getOrDefault(0L)
         if (len > 0) return len
@@ -360,10 +414,6 @@ if (Shell.shellReady && preferShell) {
         return r.out.trim().toLongOrNull() ?: len
     }
 
-    /**
-     * 复制文件或目录到目标目录，回调进度。
-     * @param onProgress (当前文件相对路径, 已完成字节, 总字节)
-     */
     fun copy(
         src: File,
         destDir: File,
@@ -403,7 +453,6 @@ if (Shell.shellReady && preferShell) {
                     output.flush()
                 }
             }
-            // 保留原文件时间：整理素材时排序不会因为复制而全跳到今天
             if (keepTime) target.setLastModified(src.lastModified())
         }
     }
@@ -445,7 +494,6 @@ if (Shell.shellReady && preferShell) {
         "iso", "img", "vmdk", "bak", "dat", "pak", "obb", "wasm", "pyc", "o", "a", "lib"
     )
 
-    /** 判断是否值得用内置编辑器打开：扩展名白名单，或文件头无 NUL 字节 */
     fun looksLikeText(file: File): Boolean {
         if (file.isDirectory) return false
         val ext = file.extension.lowercase()
@@ -468,10 +516,6 @@ if (Shell.shellReady && preferShell) {
         return decodeText(file.readBytes(), file.length().toInt()).first
     }
 
-    /**
-     * 打开文本：只取首屏一段（默认 200KB），后续内容在用户向下滑动时继续追加。
-     * 小文件一次读完，行为与普通编辑器完全一致。
-     */
     fun readTextSmart(file: File, encoding: String? = null): TextContent {
         val w = readWindow(file, 0L, EDITOR_WINDOW, encoding)
         return TextContent(
@@ -486,7 +530,6 @@ if (Shell.shellReady && preferShell) {
         )
     }
 
-    /** 编辑器里可切换的编码，顺序即菜单顺序 */
     val ENCODINGS = listOf(
         "UTF-8", "GB18030", "GBK", "Big5", "Shift_JIS", "EUC-KR",
         "UTF-16LE", "UTF-16BE", "ISO-8859-1", "windows-1252"
@@ -495,10 +538,6 @@ if (Shell.shellReady && preferShell) {
     fun charsetOf(name: String?): Charset? =
         name?.let { runCatching { Charset.forName(it) }.getOrNull() }
 
-    /**
-     * 读取文件头判断编码：先看 BOM，再严格试 UTF-8，最后按中文环境兜底 GB18030。
-     * 用户可以在编辑器里手动改成 Big5 / Shift_JIS 等。
-     */
     fun detectCharset(file: File): Charset {
         val head = ByteArray(32768)
         val n = runCatching { file.inputStream().use { it.read(head) } }.getOrDefault(0)
@@ -515,14 +554,9 @@ if (Shell.shellReady && preferShell) {
             true
         }.getOrDefault(false)
         if (utf8) return Charsets.UTF_8
-        // 非 UTF-8：GB18030 覆盖面最广，适合作为中文默认
         return charsetOf("GB18030") ?: Charsets.UTF_8
     }
 
-    /**
-     * 逐段读取一段文本：起点对齐到字符首字节，终点优先落在行尾，
-     * 因此相邻两段拼起来既不重复也不丢字，且每段都以完整行结束。
-     */
     fun readWindow(
         file: File,
         from: Long,
@@ -532,7 +566,6 @@ if (Shell.shellReady && preferShell) {
         val size = file.length()
         val charset = charsetOf(encoding) ?: detectCharset(file)
         val wide = charset.name().startsWith("UTF-16")
-        // UTF-16 按 2 字节对齐，不能套用 UTF-8 的续字节回退
         val start = when {
             from <= 0L -> 0L
             wide -> from - (from % 2)
@@ -546,7 +579,6 @@ if (Shell.shellReady && preferShell) {
         if (rawEnd < size) {
             val chunk = readChunk(file, start, (rawEnd - start).toInt())
             var nl = -1
-            // UTF-16 的换行是 0A 00 / 00 0A，直接找 0A 也能对齐
             for (i in chunk.indices.reversed()) {
                 if (chunk[i] == '\n'.code.toByte()) { nl = i; break }
             }
@@ -569,7 +601,6 @@ if (Shell.shellReady && preferShell) {
         )
     }
 
-    /** 从 pos 向前找到最近的字符首字节，返回其后的位置（UTF-8 续字节为 10xxxxxx） */
     private fun boundaryBack(file: File, pos: Long): Long {
         if (pos <= 0) return 0
         val back = minOf(4L, pos)
@@ -580,10 +611,6 @@ if (Shell.shellReady && preferShell) {
         return if (i < 0) pos else pos - back + (i + 1)
     }
 
-    /**
-     * 逐段编辑后的保存：写入新的前段，再把尚未加载的尾部原样接到后面。
-     * 这样即使文件有几百 MB，也只重写屏幕上看得到的部分。
-     */
     fun writeHeadAndTail(
         file: File,
         head: ByteArray,
@@ -591,11 +618,6 @@ if (Shell.shellReady && preferShell) {
         bom: Boolean = false
     ): Boolean = writeHeadAndTail(file, file, head, tailFrom, bom)
 
-    /**
-     * Writes [head] followed by the untouched tail of [source] to [destination].
-     * The source and destination may be the same file, but need not be: this is
-     * required by partial Save As, where the destination does not exist yet.
-     */
     fun writeHeadAndTail(
         source: File,
         destination: File,
@@ -626,10 +648,6 @@ if (Shell.shellReady && preferShell) {
         true
     }.getOrDefault(false)
 
-    /**
-     * 替换文件中的一段字节：前段原样复制 → 写入新内容 → 后段原样复制。
-     * 只占用一个缓冲区，长度任意变化都能正确处理。
-     */
     fun replaceRange(file: File, offset: Long, oldLength: Long, newBytes: ByteArray): Boolean {
         val tmp = File(file.parentFile, ".${file.name}.suntmp")
         return try {
@@ -688,7 +706,6 @@ if (Shell.shellReady && preferShell) {
         val cs = runCatching { Charset.forName(encoding) }.getOrDefault(Charsets.UTF_8)
         val bytes = text.toByteArray(cs)
         val ok = runCatching { file.writeBytes(bytes) }.isSuccess
-        // 普通 API 无权限时走 root 覆盖写，保证系统分区外也能保存
         if (!ok && Shell.rootAvailable) {
             Shell.writeAll(file.absolutePath, bytes)
         } else if (!ok) {
@@ -698,7 +715,6 @@ if (Shell.shellReady && preferShell) {
 
     private fun decodeText(bytes: ByteArray, length: Int): Pair<String, String> {
         decodeTextStrict(bytes, length)?.let { return it }
-        // 非 UTF-8，按 GBK 兜底（中文文本常见）
         val gbk = runCatching { String(bytes, 0, length, Charset.forName("GBK")) }.getOrNull()
         if (gbk != null) return gbk to "GBK"
         return String(bytes, 0, length, Charsets.UTF_8) to "UTF-8"
@@ -726,7 +742,6 @@ if (Shell.shellReady && preferShell) {
 
     // ---------------- 十六进制 ----------------
 
-    /** 读取任意偏移的字节块，超大文件也不会占满内存；受限文件走 root */
     fun readChunk(file: File, offset: Long, length: Int): ByteArray {
         return try {
             RandomAccessFile(file, "r").use { raf ->
@@ -756,11 +771,8 @@ if (Shell.shellReady && preferShell) {
         val size: Long,
         val compressed: Long,
         val time: Long,
-        /** 该条目是否加密；加密条目在双面板里不能直接预览 */
         val encrypted: Boolean = false
     )
-
-    // ---------------- 压缩包：zip / tar / tar.gz / gz ----------------
 
     enum class ArchiveKind { ZIP, TAR, GZIP, SEVEN_Z, RAR, BZIP2, XZ, UNSUPPORTED }
 
@@ -776,7 +788,6 @@ if (Shell.shellReady && preferShell) {
         Archives.Kind.UNSUPPORTED -> ArchiveKind.UNSUPPORTED
     }
 
-    /** 统一的条目列表，zip / rar / 7z / tar 族 / 单流压缩全部走 Archives */
     fun archiveEntries(file: File, password: String? = null): List<ZipItem> =
         Archives.entries(file, password)
 
@@ -787,10 +798,6 @@ if (Shell.shellReady && preferShell) {
         password: String? = null
     ): ByteArray = Archives.readEntry(file, name, maxBytes, password)
 
-    /**
-     * 解压单个条目。同名文件默认「重命名」而不是覆盖 —— 双面板里的解压
-     * 统一走 [com.suibian.sunfile.data.ArchiveJobs]，这里只服务于零散调用。
-     */
     fun extractArchiveEntry(
         archive: File,
         entryName: String,
@@ -840,7 +847,6 @@ if (Shell.shellReady && preferShell) {
             }
         }
 
-    /** 解压单个条目到目标目录 */
     fun extractZipEntry(zipFile: File, entryName: String, destDir: File): File {
         ZipFile(zipFile).use { zf ->
             val entry = zf.getEntry(entryName) ?: throw IOException("压缩包内不存在该文件")
@@ -860,7 +866,6 @@ if (Shell.shellReady && preferShell) {
         }
     }
 
-    /** 解压全部，带路径穿越防护 */
     fun extractZip(zipFile: File, destDir: File, onProgress: (String, Int, Int) -> Unit): Int {
         val destCanonical = destDir.canonicalFile
         var count = 0
@@ -969,23 +974,19 @@ if (Shell.shellReady && preferShell) {
 
     // ---------------- 搜索 ----------------
 
-    /** 文件名匹配方式，对应搜索面板最上面那个下拉 */
     enum class MatchMode(val label: String) {
         GLOB("文件名通配表达式（*和?）"),
         CONTAINS("文件名包含"),
         REGEX("文件名正则表达式")
     }
 
-    /** 搜索条件：与 MT 搜索面板逐项对应 */
     data class SearchOptions(
         val match: MatchMode = MatchMode.GLOB,
         val caseSensitive: Boolean = false,
         val recursive: Boolean = true,
         val minSize: Long = 0L,
         val maxSize: Long = Long.MAX_VALUE,
-        /** 只要这个时间点之后修改过的文件，0 表示不限 */
         val since: Long = 0L,
-        /** 文件内容必须包含的文字，空表示不限 */
         val contains: String = ""
     ) {
         val hasSizeFilter: Boolean get() = minSize > 0L || maxSize != Long.MAX_VALUE
@@ -1072,7 +1073,6 @@ if (Shell.shellReady && preferShell) {
         }.getOrDefault(false)
     }
 
-    /** 把通配符表达式转成正则：* 任意串、? 单个字符，其余字符按字面量 */
     fun matcherOf(query: String, options: SearchOptions): (String) -> Boolean {
         val flags = if (options.caseSensitive) emptySet() else setOf(RegexOption.IGNORE_CASE)
         return when (options.match) {
@@ -1100,13 +1100,8 @@ if (Shell.shellReady && preferShell) {
         }
     }
 
-    /** 正文命中：文件 + 行号 + 该行片段 */
     data class ContentHit(val file: File, val line: Int, val preview: String)
 
-    /**
-     * 全文搜索：只扫描文本文件，单文件 4MB 以内，跳过 .git 等目录。
-     * 与 MT 管理器的「搜索内容」一致，命中后可直接跳到对应行。
-     */
     fun searchContent(
         root: File,
         query: String,
