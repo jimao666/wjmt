@@ -255,12 +255,16 @@ class ToolsTest {
         val out = File(dir, "out.7z")
         val count = Archives.create(listOf(a, sub), out, Archives.Format.SEVEN_Z)
         assertTrue(count >= 3)
-        assertTrue(out.length() > 0)
+        // 失败时把两个运行时产物的实际状态写进断言信息，CI 日志里能直接看出坏在哪一步
+        assertTrue("7z 没有生成：$out exists=${out.exists()} len=${out.length()}", out.length() > 0)
         val names = Archives.entries(out).map { it.name }
-        assertTrue(names.contains("note.txt"))
+        assertTrue("条目列表缺少 note.txt：$names", names.contains("note.txt"))
         assertTrue(String(Archives.readEntry(out, "note.txt")).contains("7z content"))
-        assertTrue(names.contains("sub/b.txt"))
-        val target = Archives.extractEntry(out, "note.txt", File(dir, "x"))
+        assertTrue("条目列表缺少 sub/b.txt：$names", names.contains("sub/b.txt"))
+        val dest = File(dir, "x")
+        // 目标目录此时还不存在 —— 解压应当自己建出来，而不是抛 FileNotFoundException
+        val target = Archives.extractEntry(out, "note.txt", dest)
+        assertTrue("解压结果为空：dest exists=${dest.exists()} target=$target", target.isFile)
         assertEquals("7z content", target.readText())
     }
 
