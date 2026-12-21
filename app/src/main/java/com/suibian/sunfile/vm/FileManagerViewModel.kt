@@ -1096,10 +1096,9 @@ class FileManagerViewModel(app: Application) : AndroidViewModel(app) {
      * 压缩包所在的本地目录 —— 用户在包里点「新建」，期望看到的东西在包里。
      */
     fun createInPane(createDir: Boolean, name: String, onDone: (String?) -> Unit = {}) {
-        val pane = activePaneState
-        val archive = pane.archive
-        if (archive == null) {
-            // 本地目录：设置不走压缩包，定位/打开由调用方沿用原有逻辑（回调给 null）
+        // 显式取出非空值：archive 来自可变的 PaneState，直接判空后智能转换不一定成立
+        val archive: ArchiveLocation = activePaneState.archive ?: run {
+            // 本地目录：不走压缩包，定位/打开由调用方沿用原有逻辑（回调给 null）
             create(createDir, name) { _ -> onDone(null) }
             return
         }
@@ -1277,12 +1276,13 @@ class FileManagerViewModel(app: Application) : AndroidViewModel(app) {
                 if (count > 0) {
                     val names = sources.map { File(it).name }
                     val p = _panes.value[index]
-                    if (p.archive?.file?.absolutePath == zip.absolutePath) {
+                    val open = p.archive
+                    if (open != null && open.file.absolutePath == zip.absolutePath) {
                         // 目标栏正开着这个包：刷新它的当前层并高亮新条目
                         refreshPane(index)
                         appendArchiveLog("已刷新面板", ok = true)
                         // 添加到了当前层才滚动定位；加到别的层级只需刷新列表
-                        if (p.archive.prefix.trim('/') == prefix) revealInArchive(index, prefix, names)
+                        if (open.prefix.trim('/') == prefix) revealInArchive(index, prefix, names)
                     } else {
                         // 目标栏开着别的目录：也刷新一下，压缩包体积/时间变了
                         refreshAll()
