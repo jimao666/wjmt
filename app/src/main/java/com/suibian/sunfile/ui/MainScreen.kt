@@ -368,6 +368,9 @@ fun MainScreen(
     var dialog by remember { mutableStateOf<DialogKind?>(null) }
     // 解压冲突策略：跟随设置，弹窗里改一次只对本次生效
     var extractPolicy by remember { mutableStateOf(prefs.archiveConflict) }
+    // 添加弹窗：压缩级别与更新方式
+    var addLevel by remember { androidx.compose.runtime.mutableIntStateOf(6) }
+    var addMode by remember { mutableStateOf(com.suibian.sunfile.data.UpdateMode.REPLACE_ALL) }
     var editorTarget by remember { mutableStateOf<File?>(null) }
     var editorLine by remember { androidx.compose.runtime.mutableIntStateOf(0) }
     var editorOrigin by remember { mutableStateOf(Offset.Zero) }
@@ -1567,11 +1570,6 @@ Page.GodHand -> GodHandScreen(
         val targetZip = otherArchive?.file
         // 添加只接受本地文件：压缩包内条目得先解压出来（A 可能是包、B 可能是包，都不行）
         val localOnly = selectedEntries.none { ArchivePath.isArchivePath(it.path) }
-        val addHint = when {
-            isInZip -> "先解压出来再添加进目标压缩包"
-            !localOnly -> "先解压出来再添加进目标压缩包"
-            else -> targetZip?.name
-        }
         // 解压前先过一遍确认框：同名冲突怎么处理、解到哪一栏，那里一次选完。
         fun startExtract(archive: File, names: List<String>?, dir: File) {
             extractPolicy = prefs.archiveConflict
@@ -1618,65 +1616,15 @@ Page.GodHand -> GodHandScreen(
                     }
                 }
 
-                // ---- 解压：当前目录 / 对面目录 ----
-                // 本地栏只能对整个压缩包解压；包内栏可以只解选中的条目（多选也行）
-                val wholeArchive = if (isInZip) entryArchive else target.takeIf { FileKinds.isZipReadable(it) }
-                if (wholeArchive != null && (isInZip || !multi)) {
-                    if (isInZip) {
-                        add(
-                            EntryAction(
-                                icon = Icons.Outlined.Unarchive,
-                                label = "解压到当前目录",
-                                hint = currentRealDir.absolutePath
-                            ) {
-                                startExtract(wholeArchive, listOfNotNull(entryName), currentRealDir)
-                            }
-                        )
-                        add(
-                            EntryAction(
-                                icon = Icons.Outlined.MoveToInbox,
-                                label = "解压到对面目录",
-                                hint = if (otherArchive != null) "对面也在压缩包里" else otherRealDir?.absolutePath,
-                                enabled = otherArchive == null && otherRealDir != null
-                            ) {
-                                val dir = otherRealDir ?: return@EntryAction
-                                startExtract(wholeArchive, listOfNotNull(entryName), dir)
-                            }
-                        )
-                    } else {
-                        // 本地栏里选中一个压缩包：解的是整个包
-                        add(
-                            EntryAction(
-                                icon = Icons.Outlined.Unarchive,
-                                label = "解压到当前目录",
-                                hint = currentRealDir.absolutePath
-                            ) {
-                                startExtract(wholeArchive, null, currentRealDir)
-                            }
-                        )
-                        add(
-                            EntryAction(
-                                icon = Icons.Outlined.MoveToInbox,
-                                label = "解压到对面目录",
-                                hint = if (otherArchive != null) "对面也在压缩包里" else otherRealDir?.absolutePath,
-                                enabled = otherArchive == null && otherRealDir != null
-                            ) {
-                                val dir = otherRealDir ?: return@EntryAction
-                                startExtract(wholeArchive, null, dir)
-                            }
-                        )
-                    }
-                }
-
                 // ---- 两栏之间搬运 ----
                 // 对面在压缩包里 →「添加到压缩包」；否则才是普通复制/移动
                 if (targetZip != null) {
                     add(
                         EntryAction(
                             icon = Icons.Outlined.Archive,
-                            label = if (multi) "添加 ${paths.size} 项到压缩包" else "添加到另一栏的压缩包",
-                            hint = addHint,
-                            // 两栏都在压缩包里时不允许直接互加，提示先解压
+                            label = if (multi) "添加 ${paths.size} 项" else "添加",
+                            // 两栏都在压缩包里时不允许直接互加；置灰原因由菜单的小字给出
+                            hint = if (!localOnly || isInZip) "先解压出来再添加" else null,
                             enabled = localOnly && !isInZip
                         ) {
                             val sources = paths.filterNot { ArchivePath.isArchivePath(it) }
@@ -1697,7 +1645,6 @@ Page.GodHand -> GodHandScreen(
                         EntryAction(
                             icon = Icons.Outlined.ContentCopy,
                             label = if (multi) "复制 ${paths.size} 项到另一栏" else "复制到另一栏",
-                            hint = otherRealDir?.absolutePath
                         ) {
                             vm.copyToOtherPane(paths)
                         }
@@ -1777,7 +1724,6 @@ Page.GodHand -> GodHandScreen(
                         EntryAction(
                             icon = Icons.Outlined.Unarchive,
                             label = "解压…",
-                            hint = currentRealDir.absolutePath
                         ) {
                             startExtract(target, null, currentRealDir)
                         }
@@ -2144,28 +2090,34 @@ is DialogKind.Delete -> DeleteDialog(
         )
 
         is DialogKind.Extract -> ExtractDialog(
-            archive = d.archive,
-            names = d.names,
-            currentDir = d.currentDir,
-            otherDir = d.otherDir,
+            // 弹窗里给可读的「123.zip/docs」，不暴露 zip:// 内部编码
+            archivePath = panes[active].archive?.let { location ->
+                val inner = location.prefix.trim('/')
+                if (inner.isEmpty()) location.file.name else "${location.file.name}/$inner"
+            } ?: d.archive.absolutePath,
+            defaultDir = d.currentDir.absolutePath,
+            otherDir = d.otherDir.absolutePath,
             otherInArchive = panes[1 - active].archive != null,
             policy = extractPolicy,
             onPolicyChange = { extractPolicy = it },
             onDismiss = { dialog = null },
-            onPick = { dir ->
+            onExtract = { dest ->
                 dialog = null
-                vm.extractTo(active, d.archive, dir, extractPolicy, d.names)
+                vm.extractTo(active, d.archive, File(dest), extractPolicy, d.names)
             }
         )
 
         is DialogKind.AddToArchive -> AddToArchiveDialog(
-            zip = d.zip,
-            targetPrefix = d.targetPrefix,
-            sources = d.sources.map { File(it) },
+            defaultPath = d.targetPrefix,
+            level = addLevel,
+            mode = addMode,
+            onLevel = { addLevel = it },
+            onMode = { addMode = it },
+            confirmText = "确定",
             onDismiss = { dialog = null },
-            onConfirm = {
+            onConfirm = { path ->
                 dialog = null
-                vm.addToArchive(d.pane, d.zip, d.sources, d.targetPrefix)
+                vm.addToArchive(d.pane, d.zip, d.sources, path, addLevel, addMode)
             }
         )
 
