@@ -236,26 +236,46 @@ object WangJiScrollTarget {
         stamp++
     }
 }
-/** 路径栏最多显示多少个字符（超出就省略前段）。 */
-private const val PATH_TAIL_BUDGET = 46
+/**
+ * 路径栏最多保留的字符数。
+ *
+ * 取小一点：前面多折叠，只留下「最后一段 + 能放下的上级目录」，
+ * 这样当前在哪一层始终看得见，字号也不会被压成小字。
+ */
+private const val PATH_TAIL_BUDGET = 24
 
 /**
- * 只保留路径的尾部：`/storage/emulated/0/a.zip/assets/css` → `…/a.zip/assets/css`。
+ * 只保留路径尾部：`/storage/emulated/0/a.zip/assets/css` → `…/a.zip/assets/css`；
+ * 再深就继续折叠成 `…/assets/css`。
  *
- * 按目录段丢弃而不是按字符硬切，保证显示出来的仍是完整的一段路径。
+ * 规则：
+ * 1. 最后一段（当前目录名 / 文件名）一定要完整保留；
+ * 2. 压缩包内路径优先带上包名，这样知道自己在哪个包里；
+ * 3. 剩余预算从后往前按完整目录段填充。
  */
 private fun tailOf(path: String, budget: Int): String {
     if (path.length <= budget) return path
-    val parts = path.trim('/').split('/')
-    val tail = StringBuilder()
-    for (i in parts.indices.reversed()) {
-        val seg = parts[i]
-        val next = if (tail.isEmpty()) seg else "$seg/${tail}"
-        if (next.length + 2 > budget && tail.isNotEmpty()) break
-        tail.setLength(0)
-        tail.append(next)
+    val parts = path.trim('/').split('/').filter { it.isNotEmpty() }
+    if (parts.isEmpty()) return path
+
+    // 压缩包路径：优先从包名开始算
+    val zipIndex = parts.indexOfLast {
+        it.endsWith(".zip", true) || it.endsWith(".7z", true) || it.endsWith(".rar", true) ||
+            it.endsWith(".tar", true) || it.endsWith(".tgz", true) || it.endsWith(".gz", true)
     }
-    return "…/${tail}"
+    val source = if (zipIndex >= 0) parts.drop(zipIndex) else parts
+
+    // 最后一段必须保留；放不下就截断它
+    var tail = source.last()
+    if (tail.length + 2 > budget) {
+        return "…/" + tail.take((budget - 2).coerceAtLeast(1))
+    }
+    for (i in source.size - 2 downTo 0) {
+        val next = "${source[i]}/$tail"
+        if (next.length + 2 > budget) break
+        tail = next
+    }
+    return "…/$tail"
 }
 
 sealed interface Page {
@@ -758,6 +778,7 @@ fun MainScreen(
     }
     // 编辑的是从压缩包解出来的预览副本时，记下它属于哪个包的哪个条目：
     // 关闭编辑器后就能按设置自动写回，或弹一次确认。
+    // 预览页的「编辑」没有经过 openFile，所以这里手动补一次登记，否则改动不会写回原包。
     LaunchedEffect(editorTarget) {
         val file = editorTarget ?: return@LaunchedEffect
         val owner = archivePreviews[file.absolutePath] ?: return@LaunchedEffect
@@ -1170,9 +1191,10 @@ is Viewer.Web -> WebPreviewOverlay(
     file = v.file,
     onClose = { closeViewer() },
     onEdit = {
-        // 👇 修复重叠与需要点返回才出来：不要 goBack，直接清空 viewer 状态
+        // 预览转编辑：先把查看器整条栈清掉，避免预览页和编辑页同时留在返回栈里
         viewer = null
         viewerStack = emptyList()
+        if (page == Page.ViewerPage) backToFiles()
         editorOrigin = Offset.Zero
         editorTarget = v.file
     }
@@ -1181,6 +1203,10 @@ is Viewer.Web -> WebPreviewOverlay(
                 file = v.file,
                 onClose = { closeViewer() },
                 onEditText = { f ->
+                    // 同样先退出预览页，否则编辑页会叠在预览页上面
+                    viewer = null
+                    viewerStack = emptyList()
+                    if (page == Page.ViewerPage) backToFiles()
                     editorOrigin = Offset.Zero
                     editorTarget = f
                 },
@@ -1443,13 +1469,13 @@ Page.GodHand -> GodHandScreen(
                             Toast.makeText(context, "请输入密码", Toast.LENGTH_SHORT).show()
                         } else {
                             zipPasswordRequest = null
-                            val ok = runCatching {
-                                com.suibian.sunfile.data.ZipArchive.verifyPassword(zip, pass)
-                            }.getOrDefault(true)
+                            // 按格式校验：zip 用 zip4j，7z / rar 真正解第一个文件
+                            val ok = com.suibian.sunfile.data.Archives.verifyPassword(zip, pass)
                             if (!ok) {
                                 Toast.makeText(context, "密码不正确", Toast.LENGTH_SHORT).show()
                             } else {
-                                vm.setArchivePassword(zip, pass)
+                                // 密码先记下；真正的打开由 openArchiveInPane 统一做（会跳过再次询问）
+                                vm.setArchivePassword(zip, pass, refresh = false)
                                 openArchiveInPane(zip)
                             }
                         }
