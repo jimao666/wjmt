@@ -5,6 +5,7 @@ import android.os.Handler
 import android.os.Looper
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.input.OffsetMapping
@@ -195,7 +196,6 @@ object SyntaxTokenizer {
         if (carried != null) {
             val close = carried.close
             if (close == null) {
-                // The entry state pointed at a rule that cannot resume: drop it instead of re-adding comment forever.
                 state.blockCommentRule = null
                 state.blockCommentRuleId = -1
             } else {
@@ -271,7 +271,6 @@ object SyntaxTokenizer {
             }
             out.add(SyntaxToken(bestStart, end, best.scope))
             if (quoteChar != null) {
-                // 让下一行延续单行字符串状态；具体是否结束由后续扫描判断
                 state.quote = if (text.substring(bestStart, end).count { it == quoteChar } % 2 == 1) quoteChar else null
             }
             if (best.children.isNotEmpty() && bestEnd < innerEnd && depth < MAX_DEPTH)
@@ -280,15 +279,21 @@ object SyntaxTokenizer {
         }
     }
 }
+
 private val syntaxPalette = mapOf(
-    "keyword" to (0xff7c3aed to 0xffc4a7ff), "string" to (0xff126c42 to 0xff9cdb9b),
-    "comment" to (0xff657386 to 0xff95a5b8), "number" to (0xffad4800 to 0xffffb779),
-    "meta" to (0xff0059ad to 0xff80bbff), "error" to (0xffbe1534 to 0xffff8398),
-    "id" to (0xff006c7c to 0xff6dd9e8), "text" to (0xff202733 to 0xffe2e8f0)
+    "keyword" to (0xff0033b3 to 0xffcc7832),
+    "string" to (0xff067d17 to 0xff6a8759),
+    "comment" to (0xff8c8c8c to 0xff808080),
+    "number" to (0xff1750eb to 0xff6897bb),
+    "meta" to (0xff9e880d to 0xffbbb529),
+    "error" to (0xffbe1534 to 0xffff8398),
+    "id" to (0xff871094 to 0xff9876aa),
+    "text" to (0xff202733 to 0xffe2e8f0)
 )
 
 private fun styleFor(plugin: SyntaxPlugin, fallback: Map<String, Color>, scope: String): SpanStyle {
     val key = scope.lowercase()
+    // 插件自带 colorMap 优先
     val custom = runCatching { plugin.colorMap[key] ?: plugin.colorMap[scope] }.getOrNull()
     if (custom != null) return runCatching { SpanStyle(color = Color(custom)) }.getOrDefault(SpanStyle())
     val base = fallback[key] ?: key.substringBefore('.').let { fallback[it] }
@@ -462,7 +467,8 @@ class IncrementalSyntaxTransformation(
         "tag" to base.tag, "meta.tag" to base.tag, "function" to base.function, "type" to base.type,
         "property" to base.property, "literal" to base.literal, "operator" to base.operator,
         "punctuation" to base.punctuation, "variable" to base.variable, "id" to base.variable,
-        "heading" to base.heading, "link" to base.link, "text" to base.function
+        "heading" to base.heading, "link" to base.link,
+        "text" to if (base.keyword.luminance() > 0.5f) Color(0xFFE2E8F0) else Color(0xFF1F2328)
     )
     private val rendered = mutableStateOf<AnnotatedString?>(null)
     private val requested = AtomicReference<String?>(null)
@@ -615,19 +621,37 @@ fun syntaxTokenTransformation(plugin: SyntaxPlugin, base: CodeColors): VisualTra
     IncrementalSyntaxTransformation(plugin, base)
 
 private fun lightColors(): CodeColors = CodeColors(
-    keyword = Color(0xff0033b3),      // 关键字：MT 深蓝
-    string = Color(0xff067d17),       // 字符串：深绿
-    comment = Color(0xff8c8c8c),      // 注释：灰
-    number = Color(0xffad4800),       // 数字：棕橙
-    annotation = Color(0xff9e880d),   // 注解：暗金黄
-    tag = Color(0xffc41a16)           // 标签/包名/类名：MT 暗红
+    keyword = Color(0xff0033b3),
+    string = Color(0xff067d17),
+    comment = Color(0xff8c8c8c),
+    number = Color(0xff1750eb),
+    annotation = Color(0xff9e880d),
+    tag = Color(0xffc41a16),
+    function = Color(0xff00627a),
+    type = Color(0xffc41a16),
+    property = Color(0xff871094),
+    literal = Color(0xff1750eb),
+    operator = Color(0xff8c8c8c),
+    punctuation = Color(0xff8c8c8c),
+    variable = Color(0xff871094),
+    heading = Color(0xff0033b3),
+    link = Color(0xff00627a)
 )
 
 private fun darkColors(): CodeColors = CodeColors(
-    keyword = Color(0xffcc7832),      // 关键字：Darcula 橙
-    string = Color(0xff6a8759),       // 字符串：灰绿
-    comment = Color(0xff808080),      // 注释：灰
-    number = Color(0xff6897bb),       // 数字：浅蓝（仅少量）
-    annotation = Color(0xffbbb529),   // 注解：黄
-    tag = Color(0xff9876aa)           // 标签/包名/类名：紫
+    keyword = Color(0xffcc7832),
+    string = Color(0xff6a8759),
+    comment = Color(0xff808080),
+    number = Color(0xff6897bb),
+    annotation = Color(0xffbbb529),
+    tag = Color(0xff9876aa),
+    function = Color(0xffffc66d),
+    type = Color(0xffa9b7c6),
+    property = Color(0xff9876aa),
+    literal = Color(0xff6897bb),
+    operator = Color(0xffa9b7c6),
+    punctuation = Color(0xffa9b7c6),
+    variable = Color(0xff9876aa),
+    heading = Color(0xffcc7832),
+    link = Color(0xff287bde)
 )
