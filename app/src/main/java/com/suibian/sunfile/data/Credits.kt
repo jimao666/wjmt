@@ -45,10 +45,10 @@ object Credits {
     /** 名录顺序即展示顺序：核心 → 组件 → 基础 */
     val ALL: List<Credit> = listOf(
             Credit(true, "jimao666/wangji", "WJ管理器", "本应用基于原作者SunDocument开源项目的基础上二改而来，优化界面布局、增加功能提升可用性、非常感谢原项目作者的开源精神。", "思想家"),
-        Credit(true, "DeepSeek", "DeepSeek", "WJ管理器核心维护者，项目实际行动者。", "操盘手"),
+        Credit(false, "deepseek-ai", "deepseek", "deepseek 提供大语言模型能力，为本应用提供AI对话、代码分析与智能助手支持。", "操盘手"),
 
         Credit(false, "suibian-sun/SunDocument", "SunDocument", "本应用本身。文件管理双栏、文本与十六进制编辑器、对比分析器与全部底层实现都由这个项目完成。", "核心"),
-        Credit(true, "suibian-sun", "suibian-sun", "SunDocument 的原作者与维护者，负责产品设计与全部代码。", "核心"),
+        Credit(true, "suibian-sun", "suibian-sun", "SunDocument 的作者与维护者，负责产品设计与全部代码。", "核心"),
 
         Credit(false, "RikkaApps/Shizuku", "Shizuku", "为本应用提供免 Root 的 shell 通道，Android/data、obb 与根目录的读写依赖它。", "组件"),
         Credit(false, "iamr0s/Dhizuku", "Dhizuku", "提供设备所有者级别的安装与权限代理能力。", "组件"),
