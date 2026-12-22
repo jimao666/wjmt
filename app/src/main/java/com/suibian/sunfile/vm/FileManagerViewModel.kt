@@ -156,6 +156,9 @@ class FileManagerViewModel(app: Application) : AndroidViewModel(app) {
     private val archiveListCache = java.util.concurrent.ConcurrentHashMap<String, ArchiveListCache>()
     val archiveJob: StateFlow<ArchiveJobState?> = _archiveJob
     private var lastProgressTs = 0L
+    /** 读取压缩包的会话标识：只有最新一次读取才能更新/清理进度条 */
+    private var readTokenSeq = 0
+    private var activeReadToken = 0
     private var initialized = false
 
     val isInitialized: Boolean get() = initialized
@@ -310,7 +313,11 @@ class FileManagerViewModel(app: Application) : AndroidViewModel(app) {
             file.takeIf { ArchivePath.insideOf(it, path) != null }
         }
 
-    private fun archiveItems(file: File, password: String?): List<FileRepo.ZipItem> {
+    private fun archiveItems(
+        file: File,
+        password: String?,
+        onProgress: (Long, Long) -> Unit = { _, _ -> }
+    ): List<FileRepo.ZipItem> {
         val key = file.absolutePath
         val stamp = file.lastModified()
         val length = file.length()
@@ -318,7 +325,7 @@ class FileManagerViewModel(app: Application) : AndroidViewModel(app) {
         if (cached != null && cached.lastModified == stamp && cached.length == length && cached.password == password) {
             return cached.items
         }
-        val items = FileRepo.archiveEntries(file, password)
+        val items = FileRepo.archiveEntries(file, password, onProgress)
         if (archiveListCache.size > 12) archiveListCache.clear()
         archiveListCache[key] = ArchiveListCache(stamp, length, password, items)
         return items
@@ -350,10 +357,20 @@ class FileManagerViewModel(app: Application) : AndroidViewModel(app) {
                 allEntries = if (sameDir) it.allEntries else emptyList()
             )
         }
+        // 读取压缩包时在底部显示进度：大包 / .tgz / rar 这类要解流才能列出内容，
+        // 不显示进度会让人以为界面卡死。用递增的 token 标识本次读取，
+        // 只有仍是这次读取时才更新/清理，避免覆盖用户刚触发的其它操作进度。
+        val readToken = ++readTokenSeq
+        activeReadToken = readToken
+        _busy.value = OpState("正在读取压缩包…", path, 0, 0)
         viewModelScope.launch {
             val result = withContext(Dispatchers.IO) {
                 runCatching {
-                    val all = archiveItems(archiveFile, archivePasswords[archiveFile.absolutePath])
+                    val all = archiveItems(archiveFile, archivePasswords[archiveFile.absolutePath]) { done, total ->
+                        if (activeReadToken == readToken) {
+                            _busy.value = OpState("正在读取压缩包…", path, done, total)
+                        }
+                    }
                     val children = LinkedHashMap<String, FileEntry>()
                     val base = if (prefix.isEmpty()) "" else "$prefix/"
                     val normalizedBase = base.trimStart('/')
@@ -383,6 +400,7 @@ class FileManagerViewModel(app: Application) : AndroidViewModel(app) {
                     FileRepo.sort(children.values.toList(), prefsStore.prefs.value.sort)
                 }
             }
+            if (activeReadToken == readToken) _busy.value = null
             result.onSuccess { listing ->
                 mutate(index) {
                     val spec = com.suibian.sunfile.data.Query.parse(it.filter)
@@ -396,6 +414,7 @@ class FileManagerViewModel(app: Application) : AndroidViewModel(app) {
                     )
                 }
             }.onFailure { e ->
+                if (activeReadToken == readToken) _busy.value = null
                 // 读失败时把原因说出来，并把路径留在目标上 —— 停在上层目录会让用户以为点击没生效
                 val msg = e.message ?: "无法读取压缩包"
                 mutate(index) {
@@ -413,10 +432,16 @@ class FileManagerViewModel(app: Application) : AndroidViewModel(app) {
         loadArchive(index, file, file.absolutePath, pushHistory = true, selectAfter = null, direction = 0)
     }
 
-    /** 记下用户输入的压缩包密码并重新读一次当前目录。 */
-    fun setArchivePassword(file: File, password: String) {
+    /**
+     * 记下用户输入的压缩包密码。
+     *
+     * 已经在浏览这个包的栏会立刻重读；还没打开过的包只记下密码，
+     * 紧接着的 openArchive 会带着它去列条目。
+     */
+    fun setArchivePassword(file: File, password: String, refresh: Boolean = true) {
         invalidateArchiveCache(file)
         archivePasswords[file.absolutePath] = password
+        if (!refresh) return
         val paneIndex = _panes.value.indexOfFirst { it.archive?.file?.absolutePath == file.absolutePath }
         if (paneIndex >= 0) refreshPane(paneIndex)
     }
