@@ -181,8 +181,8 @@ implementation("app.cash.quickjs:quickjs-android:0.9.2")
     implementation("org.tukaani:xz:1.10")
     // ZIP 的 AES-256 / ZipCrypto 读写（密码保护）
     implementation("net.lingala.zip4j:zip4j:2.11.5")
-    // RAR 只读
-    implementation("com.github.junrar:junrar:7.5.5")
+    // RAR4 / RAR5 只读（libarchive JNI，AAR 自带 arm64/arm32/x86/x86_64）
+    implementation("me.zhanghai.android.libarchive:library:1.1.4")
     // material-icon-theme 的 SVG 图标渲染
     implementation("com.caverock:androidsvg-aar:1.4")
     // 图片详情里的 EXIF
