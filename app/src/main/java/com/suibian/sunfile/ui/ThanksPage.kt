@@ -118,7 +118,8 @@ fun ThanksPage(onBack: () -> Unit) {
                 )
             }
             val groups = Credits.ALL.groupBy { it.group }
-            listOf("思想家", "操盘手", "核心", "组件", "基础").forEach { group ->-
+listOf("思想家", "操盘手", "核心", "组件", "基础").forEach { group ->
+
                 val items = groups[group] ?: return@forEach
                 item(key = "head-$group") {
                     Text(
