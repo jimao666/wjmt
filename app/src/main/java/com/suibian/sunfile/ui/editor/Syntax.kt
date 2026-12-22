@@ -1,6 +1,7 @@
 package com.suibian.sunfile.ui.editor
 
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.input.VisualTransformation
@@ -25,22 +26,46 @@ data class CodeColors(
     val link: Color = annotation
 ) {
     companion object {
-        fun of(p: SunPalette) = CodeColors(
-            keyword = p.CodeKeyword,
-            string = p.CodeString,
-            comment = p.CodeComment,
-            number = p.CodeNumber,
-            annotation = p.CodeAnnotation,
-            tag = p.CodeTag,
-            function = p.CodeKeyword,
-            type = p.CodeTag,
-            property = p.CodeAnnotation,
-            literal = p.CodeNumber,
-            operator = p.TextSecondary,
-            punctuation = p.TextTertiary,
-            variable = p.CodeString,
-            heading = p.CodeKeyword,
-            link = p.FileName
+        fun of(p: SunPalette): CodeColors {
+            // 浅色主题正文偏暗，深色主题正文偏亮
+            val isDark = p.TextPrimary.luminance() > 0.5f
+            return if (isDark) mtDarkColors() else mtLightColors()
+        }
+
+        private fun mtLightColors() = CodeColors(
+            keyword = Color(0xFF0033B3),
+            string = Color(0xFF067D17),
+            comment = Color(0xFF8C8C8C),
+            number = Color(0xFF1750EB),
+            annotation = Color(0xFF9E880D),
+            tag = Color(0xFFC41A16),
+            function = Color(0xFF00627A),
+            type = Color(0xFFC41A16),
+            property = Color(0xFF871094),
+            literal = Color(0xFF1750EB),
+            operator = Color(0xFF8C8C8C),
+            punctuation = Color(0xFF8C8C8C),
+            variable = Color(0xFF871094),
+            heading = Color(0xFF0033B3),
+            link = Color(0xFF00627A)
+        )
+
+        private fun mtDarkColors() = CodeColors(
+            keyword = Color(0xFFCC7832),
+            string = Color(0xFF6A8759),
+            comment = Color(0xFF808080),
+            number = Color(0xFF6897BB),
+            annotation = Color(0xFFBBB529),
+            tag = Color(0xFF9876AA),
+            function = Color(0xFFFFC66D),
+            type = Color(0xFFA9B7C6),
+            property = Color(0xFF9876AA),
+            literal = Color(0xFF6897BB),
+            operator = Color(0xFFA9B7C6),
+            punctuation = Color(0xFFA9B7C6),
+            variable = Color(0xFF9876AA),
+            heading = Color(0xFFCC7832),
+            link = Color(0xFF287BDE)
         )
     }
 }
@@ -81,12 +106,21 @@ enum class Lang(val label: String) {
 object Syntax {
 
     val DarkCode = CodeColors(
-        keyword = Color(0xFF82B8FF),
-        string = Color(0xFF5FE3B0),
-        comment = Color(0xFF66788F),
-        number = Color(0xFFFFC24D),
-        annotation = Color(0xFF4FD8FF),
-        tag = Color(0xFF9FB4FF)
+        keyword = Color(0xFFCC7832),
+        string = Color(0xFF6A8759),
+        comment = Color(0xFF808080),
+        number = Color(0xFF6897BB),
+        annotation = Color(0xFFBBB529),
+        tag = Color(0xFF9876AA),
+        function = Color(0xFFFFC66D),
+        type = Color(0xFFA9B7C6),
+        property = Color(0xFF9876AA),
+        literal = Color(0xFF6897BB),
+        operator = Color(0xFFA9B7C6),
+        punctuation = Color(0xFFA9B7C6),
+        variable = Color(0xFF9876AA),
+        heading = Color(0xFFCC7832),
+        link = Color(0xFF287BDE)
     )
 
     /** 语法高亮不因文件大小关闭；编辑器会通过增量转换与分页控制重排成本。 */
