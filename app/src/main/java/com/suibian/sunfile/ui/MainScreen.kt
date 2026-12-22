@@ -600,8 +600,8 @@ fun MainScreen(
     /**
      * 在当前栏里打开压缩包。
      *
-     * 压缩包不再是单独的页面/浮层：直接把这一栏的路径切成 `zip://…!/`，
-     * 之后前进、后退、选中、右键菜单都走和普通目录同一套列表逻辑。
+     * 压缩包不再是单独的页面/浮层：把这一栏的路径指向压缩包本身，
+     * 之后前进、后退、选中、长按菜单都走和普通目录同一套列表逻辑。
      */
     fun openArchiveInPane(file: File) {
         // 加密包在双面板里也要能进：先要一次口令，其余和普通包完全一样。
@@ -1641,13 +1641,10 @@ Page.GodHand -> GodHandScreen(
                             label = if (multi) "添加 ${paths.size} 项" else "添加"
                         ) {
                             val sources = paths
-                            // 地址自动填目标栏当前位置：包根目录就是 GuiMusic_Web.zip，
-                            // 包里子目录才带层级；本地目录给完整路径。
-                            val otherAddress = vm.addTargetLabel(1 - active)
                             dialog = DialogKind.AddToArchive(
                                 zip = targetZip,
                                 pane = 1 - active,
-                                targetPrefix = otherAddress,
+                                archivePath = panes[1 - active].path,
                                 sources = sources
                             )
                         }
@@ -1740,8 +1737,25 @@ Page.GodHand -> GodHandScreen(
                         }
                     )
                 }
+                // 包内条目也要能解压：多选时解选中的全部
+                if (isInZip && entryArchive != null) {
+                    val zipForExtract = entryArchive
+                    val names = selectedEntries.mapNotNull {
+                        ArchivePath.insideOf(zipForExtract, it.path)?.ifEmpty { null }
+                    }
+                    if (names.isNotEmpty()) {
+                        add(
+                            EntryAction(
+                                icon = Icons.Outlined.Unarchive,
+                                label = if (names.size > 1) "解压这 ${names.size} 项…" else "解压…"
+                            ) {
+                                startExtract(zipForExtract, names, currentRealDir)
+                            }
+                        )
+                    }
+                }
 
-                if (!multi && isApk) {
+                if (!multi && isApk && !isInZip) {
                     add(EntryAction(Icons.Outlined.Android, "安装") {
                         sheet = null
                         if (prefs.confirmInstall) {
@@ -1761,16 +1775,18 @@ Page.GodHand -> GodHandScreen(
                         showViewer(Viewer.Reverse(target, 2))
                     })
                 }
-                if (!multi && !entry.isDir) {
+                if (!multi && !entry.isDir && !isInZip) {
                     add(EntryAction(Icons.Outlined.Description, "用文本打开") {
                         openWith(target, OpenMode.TEXT)
                     })
                 }
-                add(EntryAction(Icons.Outlined.Share, if (multi) "分享这 ${paths.size} 项" else "分享") {
-                    val ok = if (selectedFiles.size > 1) shareFiles(context, selectedFiles)
-                    else shareFile(context, selectedFiles.first())
-                    if (!ok) Toast.makeText(context, "分享失败", Toast.LENGTH_SHORT).show()
-                })
+                if (!isInZip) {
+                    add(EntryAction(Icons.Outlined.Share, if (multi) "分享这 ${paths.size} 项" else "分享") {
+                        val ok = if (selectedFiles.size > 1) shareFiles(context, selectedFiles)
+                        else shareFile(context, selectedFiles.first())
+                        if (!ok) Toast.makeText(context, "分享失败", Toast.LENGTH_SHORT).show()
+                    })
+                }
                 if (!multi) {
                     add(EntryAction(Icons.Outlined.Info, "属性") {
                         dialog = DialogKind.Properties(target)
@@ -1788,16 +1804,16 @@ Page.GodHand -> GodHandScreen(
                 add(EntryAction(Icons.Outlined.ContentCopy, if (multi) "复制 ${paths.size} 条路径" else "复制路径") {
                     copyPath(paths.joinToString("\n"))
                 })
-                add(
-                    EntryAction(
-                        icon = Icons.Outlined.DriveFileRenameOutline,
-                        label = "批量重命名",
-                        enabled = multi && !isInZip,
-                        hint = if (isInZip) "压缩包内不支持批量改名" else null
-                    ) {
-                        dialog = DialogKind.BatchRename(paths)
-                    }
-                )
+                if (!isInZip) {
+                    add(
+                        EntryAction(
+                            icon = Icons.Outlined.DriveFileRenameOutline,
+                            label = "批量重命名"
+                        ) {
+                            dialog = DialogKind.BatchRename(paths)
+                        }
+                    )
+                }
                 pluginActions.forEach { act ->
                     add(
                         EntryAction(
@@ -2111,7 +2127,7 @@ is DialogKind.Delete -> DeleteDialog(
         )
 
         is DialogKind.AddToArchive -> AddToArchiveDialog(
-            defaultPath = d.targetPrefix,
+            archivePath = d.archivePath,
             level = addLevel,
             mode = addMode,
             onLevel = { addLevel = it },
