@@ -615,10 +615,19 @@ fun syntaxTokenTransformation(plugin: SyntaxPlugin, base: CodeColors): VisualTra
     IncrementalSyntaxTransformation(plugin, base)
 
 private fun lightColors(): CodeColors = CodeColors(
-    keyword = Color(0xff7c3aed), string = Color(0xff126c42), comment = Color(0xff657386), number = Color(0xffad4800),
-    annotation = Color(0xff0059ad), tag = Color(0xff006c7c)
+    keyword = Color(0xff0033b3),      // 关键字：MT 深蓝
+    string = Color(0xff067d17),       // 字符串：深绿
+    comment = Color(0xff8c8c8c),      // 注释：灰
+    number = Color(0xffad4800),       // 数字：棕橙
+    annotation = Color(0xff9e880d),   // 注解：暗金黄
+    tag = Color(0xffc41a16)           // 标签/包名/类名：MT 暗红
 )
+
 private fun darkColors(): CodeColors = CodeColors(
-    keyword = Color(0xffc4a7ff), string = Color(0xff9cdb9b), comment = Color(0xff95a5b8), number = Color(0xffffb779),
-    annotation = Color(0xff80bbff), tag = Color(0xff6dd9e8)
+    keyword = Color(0xffcc7832),      // 关键字：Darcula 橙
+    string = Color(0xff6a8759),       // 字符串：灰绿
+    comment = Color(0xff808080),      // 注释：灰
+    number = Color(0xff6897bb),       // 数字：浅蓝（仅少量）
+    annotation = Color(0xffbbb529),   // 注解：黄
+    tag = Color(0xff9876aa)           // 标签/包名/类名：紫
 )
