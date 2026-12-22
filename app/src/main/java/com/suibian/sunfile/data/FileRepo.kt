@@ -792,8 +792,11 @@ object FileRepo {
         Archives.Kind.UNSUPPORTED -> ArchiveKind.UNSUPPORTED
     }
 
-    fun archiveEntries(file: File, password: String? = null): List<ZipItem> =
-        Archives.entries(file, password)
+    fun archiveEntries(
+        file: File,
+        password: String? = null,
+        onProgress: (Long, Long) -> Unit = { _, _ -> }
+    ): List<ZipItem> = Archives.entries(file, password, onProgress)
 
     fun readArchiveEntry(
         file: File,
