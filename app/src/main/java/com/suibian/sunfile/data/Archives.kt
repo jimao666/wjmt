@@ -54,9 +54,10 @@ object Archives {
         val ext = FileKinds.extensionOf(file)
         return when {
             SPLIT_NAME.matches(name) -> Kind.TAR_SPLIT
-            name.endsWith(".tar.gz") || ext == "tgz" -> Kind.TAR_GZ
-            name.endsWith(".tar.bz2") || ext == "tbz" || ext == "tbz2" -> Kind.TAR_BZ2
-            name.endsWith(".tar.xz") || ext == "txz" -> Kind.TAR_XZ
+            // .tgz / .tbz2 / .txz 是 .tar.gz / .tar.bz2 / .tar.xz 的别名，一律按 tar 族处理
+            name.endsWith(".tar.gz") || ext == "tgz" || ext == "tar.gz" -> Kind.TAR_GZ
+            name.endsWith(".tar.bz2") || ext == "tbz" || ext == "tbz2" || ext == "tar.bz2" -> Kind.TAR_BZ2
+            name.endsWith(".tar.xz") || ext == "txz" || ext == "tar.xz" -> Kind.TAR_XZ
             ext in setOf("zip", "jar", "aar", "war", "ear", "whl", "epub", "apk", "xapk", "apks",
                 "docx", "xlsx", "pptx", "odt", "ods", "odp", "wps", "et", "dps", "kmz", "ipa") -> Kind.ZIP
             ext == "rar" -> Kind.RAR
@@ -71,27 +72,115 @@ object Archives {
 
     fun supported(file: File): Boolean = kindOf(file) != Kind.UNSUPPORTED
 
-    /** 该包是否需要密码才能列出内容（7z 加密头 / rar 加密） */
+    /**
+     * 该包是否需要密码才能列出内容。
+     *
+     * 7z 有两种加密方式：只加密数据（文件名仍可列出）和加密头（连文件名都要密码）。
+     * 只看「能不能列出条目」会漏掉第一种，所以再加一步：试着读出第一个条目的一个字节，
+     * 抛密码异常就说明确实需要口令。
+     */
     fun needsPassword(file: File): Boolean = runCatching {
         when (kindOf(file)) {
-            Kind.SEVEN_Z -> {
-                runCatching { SevenZFile(file).use { z -> z.entries.count() } }.isFailure
-            }
-            Kind.RAR -> {
-                runCatching { RarArchive(file).use { it.isEncrypted } }.getOrDefault(false)
-            }
+            Kind.SEVEN_Z -> sevenZNeedsPassword(file)
+            Kind.RAR -> rarNeedsPassword(file)
+            Kind.ZIP -> zipNeedsPassword(file)
             else -> false
         }
     }.getOrDefault(false)
 
+    private fun sevenZNeedsPassword(file: File): Boolean {
+        // 列出条目就失败 → 加密头
+        val listed = runCatching { SevenZFile(file).use { z -> z.entries.count() } }
+        if (listed.isFailure) return true
+        // 能列出，但读第一个文件时报密码错误 → 只加密了数据
+        return runCatching {
+            SevenZFile(file).use { z ->
+                val first = z.entries.firstOrNull { !it.isDirectory }
+                    ?: return@use false
+                z.getInputStream(first).use { it.read() }
+                false
+            }
+        }.getOrElse { err -> isPasswordError(err) }
+    }
+
+    private fun zipNeedsPassword(file: File): Boolean = runCatching {
+        Z4File(file).fileHeaders.any { it.isEncrypted }
+    }.getOrDefault(false)
+
+    /**
+     * RAR 是否需要密码。
+     *
+     * 两种情形都要算：文件头标记了加密（isEncrypted），
+     * 以及打开时直接抛密码类异常（RAR5 的加密头会这样）。
+     */
+    private fun rarNeedsPassword(file: File): Boolean {
+        val opened = runCatching { RarArchive(file).use { it.isEncrypted } }
+        opened.getOrNull()?.let { return it }
+        return isPasswordError(opened.exceptionOrNull() ?: return false)
+    }
+
+    /** 校验口令是否正确：真正解开第一个文件，失败即认为密码不对。 */
+    fun verifyPassword(file: File, password: String): Boolean = runCatching {
+        when (kindOf(file)) {
+            Kind.ZIP -> ZipArchive.verifyPassword(file, password)
+            Kind.SEVEN_Z -> {
+                SevenZFile(file, password.toCharArray()).use { z ->
+                    val first = z.entries.firstOrNull { !it.isDirectory } ?: return@use true
+                    z.getInputStream(first).use { it.read() }
+                    true
+                }
+            }
+            Kind.RAR -> {
+                RarArchive(file, password).use { a ->
+                    val first = a.fileHeaders.firstOrNull { !it.isDirectory } ?: return@use true
+                    val sink = java.io.ByteArrayOutputStream()
+                    a.extractFile(first, sink)
+                    true
+                }
+            }
+            else -> true
+        }
+    }.getOrElse { false }
+
+    /** 各种库的「需要密码」异常文案不一样，统一按关键字判断 */
+    private fun isPasswordError(err: Throwable): Boolean {
+        var e: Throwable? = err
+        while (e != null) {
+            val text = (e.message ?: "") + " " + e.javaClass.simpleName
+            if (text.contains("password", true) || text.contains("密码") ||
+                text.contains("encrypt", true) || text.contains("crypt", true) ||
+                text.contains("PasswordRequired", true)
+            ) {
+                return true
+            }
+            e = e.cause
+        }
+        return false
+    }
+
     // ---------------- 列表 ----------------
 
-    fun entries(file: File, password: String? = null): List<FileRepo.ZipItem> {
-        return when (kindOf(file)) {
+    /**
+     * 列出压缩包条目。
+     *
+     * [onProgress] 是「已读字节 / 压缩包总字节」，用于读取时的进度条。
+     * tar 族与 rar 没有中央目录（或代价很高），是一边解流一边列，
+     * 所以这是唯一能反映真实读取位置的进度；zip / 7z 很快，读完直接报满。
+     */
+    fun entries(
+        file: File,
+        password: String? = null,
+        onProgress: (Long, Long) -> Unit = { _, _ -> }
+    ): List<FileRepo.ZipItem> {
+        val kind = kindOf(file)
+        val total = file.length().coerceAtLeast(1L)
+        onProgress(0, total)
+        val items = when (kind) {
             Kind.ZIP -> zipEntries(file, password)
-            Kind.RAR -> rarEntries(file, password)
+            Kind.RAR -> rarEntries(file, password, onProgress)
             Kind.SEVEN_Z -> sevenZEntries(file, password)
-            Kind.TAR, Kind.TAR_GZ, Kind.TAR_BZ2, Kind.TAR_XZ, Kind.TAR_SPLIT -> tarEntries(file)
+            Kind.TAR, Kind.TAR_GZ, Kind.TAR_BZ2, Kind.TAR_XZ, Kind.TAR_SPLIT ->
+                tarEntries(file, onProgress)
             Kind.GZIP, Kind.BZIP2, Kind.XZ -> listOf(
                 FileRepo.ZipItem(
                     name = singleName(file),
@@ -103,6 +192,9 @@ object Archives {
             )
             Kind.UNSUPPORTED -> throw IOException("暂不支持这种压缩格式")
         }
+        // 读完不一定正好读满（zip 只读中央目录），统一收尾到 100%
+        onProgress(total, total)
+        return items
     }
 
     private fun zipEntries(file: File, password: String?): List<FileRepo.ZipItem> {
@@ -122,11 +214,21 @@ object Archives {
         }
     }
 
-    private fun rarEntries(file: File, password: String?): List<FileRepo.ZipItem> {
+    private fun rarEntries(
+        file: File,
+        password: String?,
+        onProgress: (Long, Long) -> Unit = { _, _ -> }
+    ): List<FileRepo.ZipItem> {
         val archive = if (password.isNullOrEmpty()) RarArchive(file) else RarArchive(file, password)
         return archive.use { a ->
             val list = ArrayList<FileRepo.ZipItem>()
-            for (h in a.fileHeaders) {
+            val headers = a.fileHeaders
+            // 条目头里的「压缩后字节」累加可以当作读取位置：RAR 的索引在文件里是分散的，
+            // 逐个累加 packSize 是最接近真实读取量的估计，比按条目数更贴合进度条。
+            val packedTotal = headers.sumOf { it.fullPackSize.coerceAtLeast(0) }
+                .coerceAtLeast(1L)
+            var packed = 0L
+            for (h in headers) {
                 if (list.size >= MAX_ENTRIES) break
                 val name = h.fileNameString ?: continue
                 list.add(
@@ -138,6 +240,8 @@ object Archives {
                         time = runCatching { h.mTime?.time ?: 0L }.getOrDefault(0L)
                     )
                 )
+                packed += h.fullPackSize.coerceAtLeast(0)
+                onProgress(packed.coerceAtMost(packedTotal), packedTotal)
             }
             list
         }
@@ -163,7 +267,10 @@ object Archives {
         }
     }
 
-    private fun tarEntries(file: File): List<FileRepo.ZipItem> = openTar(file).use { input ->
+    private fun tarEntries(
+        file: File,
+        onProgress: (Long, Long) -> Unit = { _, _ -> }
+    ): List<FileRepo.ZipItem> = openTar(file, onProgress).use { input ->
         val list = ArrayList<FileRepo.ZipItem>()
         val tin = TarArchiveInputStream(input)
         while (list.size < MAX_ENTRIES) {
@@ -655,15 +762,49 @@ object Archives {
         return if (parts.isEmpty()) listOf(file) else parts
     }
 
-    private fun openTar(file: File): InputStream {
-        val raw = BufferedInputStream(FileInputStream(file), 128 * 1024)
+    private fun openTar(
+        file: File,
+        onProgress: (Long, Long) -> Unit = { _, _ -> }
+    ): InputStream {
+        // 用压缩文件本身的字节数当进度参考：tgz / tbz2 / txz 读的是解压后的流，
+        // 但底层原始输入流的读取位置能反映压缩包读到哪儿了。
+        val total = file.length().coerceAtLeast(1L)
+        val rawBase = BufferedInputStream(FileInputStream(file), 128 * 1024)
+        val raw = ProgressInputStream(rawBase, total, onProgress)
         return when (kindOf(file)) {
             Kind.TAR -> raw
-            Kind.TAR_SPLIT -> BufferedInputStream(SequenceInputStream(java.util.Collections.enumeration(splitParts(file).map { FileInputStream(it) })), 256 * 1024)
+            Kind.TAR_SPLIT -> BufferedInputStream(
+                SequenceInputStream(java.util.Collections.enumeration(splitParts(file).map { FileInputStream(it) })),
+                256 * 1024
+            )
             Kind.TAR_GZ -> GzipCompressorInputStream(raw, true)
             Kind.TAR_BZ2 -> BZip2CompressorInputStream(raw, true)
             Kind.TAR_XZ -> XZCompressorInputStream(raw, true)
             else -> raw
+        }
+    }
+
+    /** 读多少字节就回报一次，供读取大包的进度条使用。 */
+    private class ProgressInputStream(
+        input: InputStream,
+        private val total: Long,
+        private val onProgress: (Long, Long) -> Unit
+    ) : java.io.FilterInputStream(input) {
+        private var readBytes = 0L
+        private fun advance(n: Int) {
+            if (n <= 0) return
+            readBytes += n
+            onProgress(readBytes.coerceAtMost(total), total)
+        }
+        override fun read(): Int {
+            val b = super.read()
+            if (b >= 0) advance(1)
+            return b
+        }
+        override fun read(b: ByteArray, off: Int, len: Int): Int {
+            val n = super.read(b, off, len)
+            if (n > 0) advance(n)
+            return n
         }
     }
 
