@@ -92,12 +92,21 @@ object Archives {
         // 列出条目就失败 → 加密头
         val listed = runCatching { SevenZFile(file).use { z -> z.entries.count() } }
         if (listed.isFailure) return true
-        // 能列出，但读第一个文件时报密码错误 → 只加密了数据
+        // 能列出，但读文件时报密码错误 → 只加密了数据。
+        // 有的包首个文件是空的或未加密，所以多试几个；一旦读到内容就说明不用口令。
         return runCatching {
             SevenZFile(file).use { z ->
-                val first = z.entries.firstOrNull { !it.isDirectory }
-                    ?: return@use false
-                z.getInputStream(first).use { it.read() }
+                var checked = 0
+                for (e in z.entries) {
+                    if (e.isDirectory || e.size <= 0) continue
+                    if (checked++ >= 8) break
+                    try {
+                        z.getInputStream(e).use { it.read() }
+                        return@use false
+                    } catch (err: Exception) {
+                        if (isPasswordError(err)) return@use true
+                    }
+                }
                 false
             }
         }.getOrElse { err -> isPasswordError(err) }
@@ -114,9 +123,21 @@ object Archives {
      * 以及打开时直接抛密码类异常（RAR5 的加密头会这样）。
      */
     private fun rarNeedsPassword(file: File): Boolean {
-        val opened = runCatching { RarArchive(file).use { it.isEncrypted } }
-        opened.getOrNull()?.let { return it }
-        return isPasswordError(opened.exceptionOrNull() ?: return false)
+        return try {
+            RarArchive(file).use { archive ->
+                if (archive.isEncrypted) return@use true
+                // RAR 可能只给数据加密，头部仍然能列出来；真正读首个文件才能确认。
+                val first = archive.fileHeaders.firstOrNull { !it.isDirectory } ?: return@use false
+                try {
+                    archive.extractFile(first, java.io.ByteArrayOutputStream())
+                    false
+                } catch (err: Exception) {
+                    isPasswordError(err)
+                }
+            }
+        } catch (err: Exception) {
+            isPasswordError(err)
+        }
     }
 
     /** 校验口令是否正确：真正解开第一个文件，失败即认为密码不对。 */
@@ -142,8 +163,8 @@ object Archives {
         }
     }.getOrElse { false }
 
-    /** 各种库的「需要密码」异常文案不一样，统一按关键字判断 */
-    private fun isPasswordError(err: Throwable): Boolean {
+    /** 各种库的「需要密码」异常文案不一样，统一按关键字判断；界面也用来决定是否弹密码框。 */
+    fun isPasswordError(err: Throwable): Boolean {
         var e: Throwable? = err
         while (e != null) {
             val text = (e.message ?: "") + " " + e.javaClass.simpleName
