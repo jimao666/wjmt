@@ -453,7 +453,6 @@ class FileManagerViewModel(app: Application) : AndroidViewModel(app) {
         val password = archivePasswords[file.absolutePath]
         try {
             Archives.extractEntry(file, entry, destDir, password)
-                ?: throw IOException("条目已跳过")
         } catch (e: Exception) {
             if (Archives.needsPassword(file) || Archives.isPasswordError(e)) {
                 throw ArchivePasswordRequired(file, e)
