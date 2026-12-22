@@ -1,6 +1,5 @@
 package com.suibian.sunfile.data
 
-import com.github.junrar.Archive as RarArchive
 import net.lingala.zip4j.ZipFile as Z4File
 import net.lingala.zip4j.model.FileHeader as Z4Header
 import net.lingala.zip4j.model.ZipParameters
@@ -28,6 +27,9 @@ import java.io.IOException
 import java.io.SequenceInputStream
 import java.io.InputStream
 import java.io.OutputStream
+import java.nio.ByteBuffer
+import me.zhanghai.android.libarchive.Archive as LibArchive
+import me.zhanghai.android.libarchive.ArchiveEntry as LibEntry
 import java.util.zip.CRC32
 import java.util.zip.GZIPOutputStream
 
@@ -36,7 +38,7 @@ import java.util.zip.GZIPOutputStream
  *
  * zip 走 zip4j：它同时支持传统 ZipCrypto 与 WinZip AES-256，
  * 因此「带密码压缩」「打开别人的加密包」这两条路径用的是同一套代码。
- * 7z / tar / bz2 / xz 走 commons-compress，rar 走 junrar。
+ * 7z / tar / bz2 / xz 走 commons-compress，rar（RAR4/RAR5）走 libarchive。
  */
 object Archives {
 
@@ -131,35 +133,65 @@ object Archives {
         Z4File(file).fileHeaders.any { it.isEncrypted }
     }.getOrDefault(false)
 
-    /** Junrar 7.5.5 只支持 RAR4；RAR5 必须明确报不支持，不能误说密码错误。 */
-    fun isRar5(file: File): Boolean = runCatching {
-        file.inputStream().buffered().use { input ->
-            val signature = ByteArray(8)
-            var read = 0
-            while (read < signature.size) {
-                val n = input.read(signature, read, signature.size - read)
-                if (n < 0) return@use false
-                read += n
+    /** 用 libarchive 打开 RAR/RAR5；[password] 为 null 时不提供口令。 */
+    private inline fun <T> withRarArchive(file: File, password: String?, block: (Long) -> T): T {
+        val handle = LibArchive.readNew()
+        try {
+            LibArchive.setCharset(handle, Charsets.UTF_8.name().toByteArray())
+            // RAR4 与 RAR5 是两个独立的 reader；显式都打开，RAR5 签名（Rar!\x1a\x07\x01\x00）
+            // 才会被识别并交给 rar5 解码，而不是报「不支持的格式」。
+            LibArchive.readSupportFormatRar(handle)
+            LibArchive.readSupportFormatRar5(handle)
+            if (!password.isNullOrEmpty()) {
+                LibArchive.readAddPassphrase(handle, password.toByteArray(Charsets.UTF_8))
             }
-            signature.contentEquals(byteArrayOf(0x52, 0x61, 0x72, 0x21, 0x1a, 0x07, 0x01, 0x00))
+            LibArchive.readOpenFileName(handle, file.absolutePath.toByteArray(Charsets.UTF_8), 64 * 1024)
+            return block(handle)
+        } finally {
+            runCatching { LibArchive.free(handle) }
         }
-    }.getOrDefault(false)
+    }
+
+    /** libarchive 的错误消息（也用于判断是否缺/错口令）。 */
+    private fun libarchiveMessage(e: Throwable): String = buildString {
+        append(e.message.orEmpty())
+        var c = e.cause
+        while (c != null) {
+            append(' ').append(c.message.orEmpty())
+            c = c.cause
+        }
+    }.lowercase()
+
+    private fun isLibarchivePasswordError(e: Throwable): Boolean {
+        val t = libarchiveMessage(e)
+        return t.contains("passphrase") || t.contains("password") || t.contains("encrypted") ||
+            t.contains("encrypted file") || t.contains("decrypt") || t.contains("bad password") ||
+            t.contains("checksum") || t.contains("corrupted") && t.contains("passphrase")
+    }
 
     private fun rarNeedsPassword(file: File): Boolean {
-        if (isRar5(file)) return false
         return try {
-            RarArchive(file).use { a ->
-                try {
-                    if (a.isPasswordProtected) return@use true
-                } catch (_: Exception) {
-                    // 加密头的 RAR4：不带密码连主头都解不开
-                    return@use file.length() > 0
+            withRarArchive(file, null) { archive ->
+                // 加密头：读第一个头就会报需要口令
+                var entry = LibArchive.readNextHeader(archive)
+                if (entry == 0L) {
+                    // 有些包只有在读完/autodetect 后才能知道是否有加密条目
+                    return@withRarArchive LibArchive.readHasEncryptedEntries(archive) > 0
                 }
-                // 头部能列但一个文件都没有，可能也是加密头把文件名藏了
-                val headers = runCatching { a.fileHeaders }.getOrNull()
-                headers.isNullOrEmpty() && file.length() > 0
+                while (entry != 0L) {
+                    if (LibEntry.isEncrypted(entry) || LibEntry.isDataEncrypted(entry) ||
+                        LibEntry.isMetadataEncrypted(entry)
+                    ) {
+                        return@withRarArchive true
+                    }
+                    entry = LibArchive.readNextHeader(archive)
+                }
+                LibArchive.readHasEncryptedEntries(archive) > 0
             }
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            isLibarchivePasswordError(e)
+        } catch (e: LinkageError) {
+            // JVM 单元测试环境没有 Android 原生库，按「不是加密包」处理
             false
         }
     }
@@ -170,7 +202,7 @@ object Archives {
         override fun write(buffer: ByteArray, offset: Int, length: Int) = Unit
     }
 
-    /** 校验口令。7z 完整读最小非空文件并校验 CRC；RAR4 完整解出最小非空文件并验 CRC。 */
+    /** 校验口令。7z 完整读最小非空文件并校验 CRC；RAR（RAR4/RAR5）完整解出首个非空文件并验 CRC。 */
     fun verifyPassword(file: File, password: String): Boolean = runCatching {
         when (kindOf(file)) {
             Kind.ZIP -> ZipArchive.verifyPassword(file, password)
@@ -181,22 +213,20 @@ object Archives {
                 sevenZEntryCrcValid(z.getInputStream(probe), probe, maxBytes = Long.MAX_VALUE)
             }
             Kind.RAR -> {
-                if (isRar5(file)) return@runCatching false
-                RarArchive(file, password).use { a ->
-                    val headers = try {
-                        a.fileHeaders
-                    } catch (_: Exception) {
-                        return@use false
+                withRarArchive(file, password) { archive ->
+                    // 逐个读到首个非空文件，完整解出由 libarchive 校验 CRC/口令；
+                    // 读不出来说明密码不对或文件损坏。
+                    while (true) {
+                        val entry = LibArchive.readNextHeader(archive)
+                        if (entry == 0L) return@withRarArchive true
+                        val isDir = LibEntry.filetype(entry) == LibEntry.AE_IFDIR
+                        val size = LibEntry.size(entry)
+                        if (!isDir && size > 0) {
+                            readLibarchiveEntry(archive, discardStream())
+                            return@withRarArchive true
+                        }
                     }
-                    // 加密头 + 错误密码时 junrar 会吞掉解密异常、只留下空文件表；
-                    // 不能把“没有文件”当成功，否则错误密码也会被放行。
-                    if (headers.isEmpty()) return@use file.length() <= 0
-                    // 保持压缩包里的原始顺序：RAR solid 包随机挑后面的条目会因缺少前置解压状态
-                    // 失败，把正确密码误判成错误密码。
-                    val probe = headers.firstOrNull { !it.isDirectory && it.fullUnpackSize > 0 }
-                        ?: return@use false
-                    // 真正解出这个文件（junrar 在结束时校验 CRC），失败即密码不对
-                    a.extractFile(probe, discardStream())
+                    @Suppress("UNREACHABLE_CODE")
                     true
                 }
             }
@@ -209,7 +239,8 @@ object Archives {
         var e: Throwable? = err
         while (e != null) {
             val text = (e.message ?: "") + " " + e.javaClass.simpleName
-            if (text.contains("password", true) || text.contains("密码") ||
+            if (text.contains("password", true) || text.contains("passphrase", true) ||
+                text.contains("密码") ||
                 text.contains("encrypt", true) || text.contains("crypt", true) ||
                 text.contains("PasswordRequired", true)
             ) {
@@ -276,38 +307,52 @@ object Archives {
         }
     }
 
+    private fun readLibarchiveEntry(archive: Long, out: OutputStream) {
+        val buffer = ByteBuffer.allocateDirect(128 * 1024)
+        val bytes = ByteArray(buffer.capacity())
+        while (true) {
+            buffer.clear()
+            LibArchive.readData(archive, buffer)
+            val count = buffer.position()
+            if (count == 0) break
+            buffer.flip()
+            buffer.get(bytes, 0, count)
+            out.write(bytes, 0, count)
+        }
+        out.flush()
+    }
+
     private fun rarEntries(
         file: File,
         password: String?,
         onProgress: (Long, Long) -> Unit = { _, _ -> }
-    ): List<FileRepo.ZipItem> {
-        if (isRar5(file)) throw IOException("暂不支持 RAR5 压缩包，目前仅支持 RAR4")
-        val archive = if (password.isNullOrEmpty()) RarArchive(file) else RarArchive(file, password)
-        return archive.use { a ->
-            val list = ArrayList<FileRepo.ZipItem>()
-            val headers = a.fileHeaders
-            // 条目头里的「压缩后字节」累加可以当作读取位置：RAR 的索引在文件里是分散的，
-            // 逐个累加 packSize 是最接近真实读取量的估计，比按条目数更贴合进度条。
-            val packedTotal = headers.sumOf { it.fullPackSize.coerceAtLeast(0) }
-                .coerceAtLeast(1L)
-            var packed = 0L
-            for (h in headers) {
-                if (list.size >= MAX_ENTRIES) break
-                val name = h.fileNameString ?: continue
-                list.add(
-                    FileRepo.ZipItem(
-                        name = if (h.isDirectory && !name.endsWith("/")) "$name/" else name,
-                        isDir = h.isDirectory,
-                        size = h.fullUnpackSize.coerceAtLeast(0),
-                        compressed = h.fullPackSize.coerceAtLeast(0),
-                        time = runCatching { h.mTime?.time ?: 0L }.getOrDefault(0L)
-                    )
+    ): List<FileRepo.ZipItem> = withRarArchive(file, password) { archive ->
+        val list = ArrayList<FileRepo.ZipItem>()
+        val total = file.length().coerceAtLeast(1L)
+        while (list.size < MAX_ENTRIES) {
+            val entry = LibArchive.readNextHeader(archive)
+            if (entry == 0L) break
+            val rawName = LibEntry.pathnameUtf8(entry)
+                ?: LibEntry.pathname(entry)?.toString(Charsets.UTF_8)
+                ?: continue
+            val name = rawName.replace('\\', '/')
+            val isDir = LibEntry.filetype(entry) == LibEntry.AE_IFDIR || name.endsWith('/')
+            list.add(
+                FileRepo.ZipItem(
+                    name = if (isDir && !name.endsWith('/')) "$name/" else name,
+                    isDir = isDir,
+                    size = if (LibEntry.sizeIsSet(entry)) LibEntry.size(entry).coerceAtLeast(0) else 0,
+                    compressed = 0,
+                    time = if (LibEntry.mtimeIsSet(entry)) LibEntry.mtime(entry) * 1000L else 0L,
+                    encrypted = LibEntry.isEncrypted(entry) || LibEntry.isDataEncrypted(entry) ||
+                        LibEntry.isMetadataEncrypted(entry)
                 )
-                packed += h.fullPackSize.coerceAtLeast(0)
-                onProgress(packed.coerceAtMost(packedTotal), packedTotal)
-            }
-            list
+            )
+            val position = runCatching { LibArchive.readHeaderPosition(archive) }.getOrDefault(0L)
+            onProgress(position.coerceIn(0, total), total)
+            LibArchive.readDataSkip(archive)
         }
+        list
     }
 
     private fun sevenZEntries(file: File, password: String?): List<FileRepo.ZipItem> {
@@ -538,20 +583,27 @@ object Archives {
         destDir: File,
         password: String?,
         policy: ConflictPolicy
-    ): File? {
-        if (isRar5(file)) throw IOException("暂不支持 RAR5 压缩包，目前仅支持 RAR4")
-        val archive = if (password.isNullOrEmpty()) RarArchive(file) else RarArchive(file, password)
-        return archive.use { a ->
-            for (h in a.fileHeaders) {
-                if (h.fileNameString != entryName || h.isDirectory) continue
-                val target = targetFor(destDir, entryName.substringAfterLast('/').ifEmpty { "entry" }, policy)
-                    ?: return null
-                target.parentFile?.mkdirs()
-                BufferedOutputStream(FileOutputStream(target), 128 * 1024).use { o -> a.extractFile(h, o) }
-                return target
+    ): File? = withRarArchive(file, password) { archive ->
+        val wanted = entryName.replace('\\', '/').trimStart('/')
+        while (true) {
+            val entry = LibArchive.readNextHeader(archive)
+            if (entry == 0L) break
+            val rawName = LibEntry.pathnameUtf8(entry) ?: LibEntry.pathname(entry)?.toString(Charsets.UTF_8) ?: continue
+            val name = rawName.replace('\\', '/').trimStart('/')
+            val isDir = LibEntry.filetype(entry) == LibEntry.AE_IFDIR
+            if (isDir || name != wanted) {
+                LibArchive.readDataSkip(archive)
+                continue
             }
-            throw IOException("压缩包内不存在该文件")
+            val target = targetFor(destDir, name.substringAfterLast('/').ifEmpty { "entry" }, policy)
+                ?: return@withRarArchive null
+            target.parentFile?.mkdirs()
+            BufferedOutputStream(FileOutputStream(target), 128 * 1024).use { out ->
+                readLibarchiveEntry(archive, out)
+            }
+            return@withRarArchive target
         }
+        throw IOException("压缩包内不存在该文件")
     }
 
     private fun extractRarAll(
@@ -559,24 +611,29 @@ object Archives {
         destDir: File,
         password: String?,
         onProgress: (String, Int, Int) -> Unit
-    ): Int {
-        if (isRar5(file)) throw IOException("暂不支持 RAR5 压缩包，目前仅支持 RAR4")
-        val archive = if (password.isNullOrEmpty()) RarArchive(file) else RarArchive(file, password)
-        return archive.use { a ->
-            var count = 0
-            for (h in a.fileHeaders) {
-                val name = h.fileNameString ?: continue
-                val target = safeTarget(destDir, name) ?: continue
-                if (h.isDirectory) {
-                    target.mkdirs()
-                    continue
-                }
-                target.parentFile?.mkdirs()
-                BufferedOutputStream(FileOutputStream(target), 128 * 1024).use { o -> a.extractFile(h, o) }
-                onProgress(name, ++count, 0)
+    ): Int = withRarArchive(file, password) { archive ->
+        var count = 0
+        while (true) {
+            val entry = LibArchive.readNextHeader(archive)
+            if (entry == 0L) break
+            val rawName = LibEntry.pathnameUtf8(entry) ?: LibEntry.pathname(entry)?.toString(Charsets.UTF_8) ?: continue
+            val name = rawName.replace('\\', '/')
+            val target = safeTarget(destDir, name)
+            if (target == null) {
+                LibArchive.readDataSkip(archive)
+                continue
             }
-            count
+            if (LibEntry.filetype(entry) == LibEntry.AE_IFDIR) {
+                target.mkdirs()
+                continue
+            }
+            target.parentFile?.mkdirs()
+            BufferedOutputStream(FileOutputStream(target), 128 * 1024).use { out ->
+                readLibarchiveEntry(archive, out)
+            }
+            onProgress(name, ++count, 0)
         }
+        count
     }
 
     private fun extractSevenZ(
