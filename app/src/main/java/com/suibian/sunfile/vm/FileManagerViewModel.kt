@@ -146,6 +146,14 @@ class FileManagerViewModel(app: Application) : AndroidViewModel(app) {
     private val _archiveJob = MutableStateFlow<ArchiveJobState?>(null)
     /** 会话内的压缩包密码：加密包只需输一次，同一次运行里打开别的目录也不再问 */
     private val archivePasswords = HashMap<String, String>()
+    private data class ArchiveListCache(
+        val lastModified: Long,
+        val length: Long,
+        val password: String?,
+        val items: List<FileRepo.ZipItem>
+    )
+    // 同一个大压缩包连续进入多层目录时复用中央目录，避免每一层都重新解析整个包。
+    private val archiveListCache = java.util.concurrent.ConcurrentHashMap<String, ArchiveListCache>()
     val archiveJob: StateFlow<ArchiveJobState?> = _archiveJob
     private var lastProgressTs = 0L
     private var initialized = false
@@ -291,20 +299,6 @@ class FileManagerViewModel(app: Application) : AndroidViewModel(app) {
     fun archiveOfPane(index: Int = _active.value): File? = _panes.value[index].archive?.file
 
     /**
-     * 「添加」弹窗里默认填的地址。
-     *
-     * 压缩包根目录只给包名（`GuiMusic_Web.zip`），往里子目录才带上层级
-     * （`GuiMusic_Web.zip/assets`），本地目录则给完整路径。
-     * 这样在包根添加时，条目直接落在包的根目录下。
-     */
-    fun addTargetLabel(index: Int): String {
-        val pane = _panes.value[index]
-        val archive = pane.archive ?: return pane.path
-        val inner = archive.prefix.trim('/')
-        return if (inner.isEmpty()) archive.file.name else "${archive.file.name}/$inner"
-    }
-
-    /**
      * 从一条真实路径反推它属于哪个已打开的压缩包。
      *
      * 只在当前栏已经在包里、且路径就在这个包下面时才算是包内路径 ——
@@ -315,6 +309,24 @@ class FileManagerViewModel(app: Application) : AndroidViewModel(app) {
             val file = pane.archive?.file ?: return@firstNotNullOfOrNull null
             file.takeIf { ArchivePath.insideOf(it, path) != null }
         }
+
+    private fun archiveItems(file: File, password: String?): List<FileRepo.ZipItem> {
+        val key = file.absolutePath
+        val stamp = file.lastModified()
+        val length = file.length()
+        val cached = archiveListCache[key]
+        if (cached != null && cached.lastModified == stamp && cached.length == length && cached.password == password) {
+            return cached.items
+        }
+        val items = FileRepo.archiveEntries(file, password)
+        if (archiveListCache.size > 12) archiveListCache.clear()
+        archiveListCache[key] = ArchiveListCache(stamp, length, password, items)
+        return items
+    }
+
+    private fun invalidateArchiveCache(file: File) {
+        archiveListCache.remove(file.absolutePath)
+    }
 
     private fun loadArchive(
         index: Int,
@@ -341,11 +353,14 @@ class FileManagerViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             val result = withContext(Dispatchers.IO) {
                 runCatching {
-                    val all = FileRepo.archiveEntries(archiveFile, archivePasswords[archiveFile.absolutePath])
+                    val all = archiveItems(archiveFile, archivePasswords[archiveFile.absolutePath])
                     val children = LinkedHashMap<String, FileEntry>()
                     val base = if (prefix.isEmpty()) "" else "$prefix/"
                     val normalizedBase = base.trimStart('/')
-                    val writable = ArchivePath.isWritable(archiveFile)
+                    // all 已经是刚解析出的条目，直接从它判断加密状态，避免再调用 meta() 重读整个包
+                    val writable = Archives.kindOf(archiveFile) == Archives.Kind.ZIP &&
+                        all.none { it.encrypted } && archiveFile.canWrite() &&
+                        archiveFile.parentFile?.canWrite() != false
                     for (item in all) {
                         val name = item.name.replace('\\', '/').trimStart('/')
                         // normalizedBase always ends with '/', so startsWith already enforces a component boundary.
@@ -400,6 +415,7 @@ class FileManagerViewModel(app: Application) : AndroidViewModel(app) {
 
     /** 记下用户输入的压缩包密码并重新读一次当前目录。 */
     fun setArchivePassword(file: File, password: String) {
+        invalidateArchiveCache(file)
         archivePasswords[file.absolutePath] = password
         val paneIndex = _panes.value.indexOfFirst { it.archive?.file?.absolutePath == file.absolutePath }
         if (paneIndex >= 0) refreshPane(paneIndex)
@@ -656,7 +672,7 @@ class FileManagerViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun archiveEntriesFor(uri: ArchiveUri): List<String> {
-        val all = FileRepo.archiveEntries(uri.file)
+        val all = archiveItems(uri.file, archivePasswords[uri.file.absolutePath])
         val prefix = uri.entry.trimEnd('/').let { if (it.isEmpty()) "" else "$it/" }
         return all.asSequence().filter { item ->
             val n = item.name.replace('\\', '/').trimStart('/')
@@ -664,19 +680,45 @@ class FileManagerViewModel(app: Application) : AndroidViewModel(app) {
         }.map { it.name }.toList()
     }
 
+    /**
+     * 把包内一个条目（文件或目录）提取到 [destDir]。
+     *
+     * 选中深层目录（例如 `iapp/mm/wj`）时只保留它自己这一层：去掉上层
+     * `iapp/mm`，目标里得到 `wj/...`，而不是把整条父目录一起搬过去。
+     */
     private fun extractVirtual(path: String, destDir: File): Int {
         val uri = archiveUri(path) ?: return 0
         val names = archiveEntriesFor(uri)
         if (names.isEmpty()) return 0
+        val parent = uri.entry.substringBeforeLast('/', "")
         if (Archives.kindOf(uri.file) == Archives.Kind.ZIP) {
-            return ZipArchive.extract(uri.file, listOf(uri.entry), destDir).size
+            return ZipArchive.extract(
+                uri.file, listOf(uri.entry), destDir,
+                onProgress = { p -> report(p.currentFile, p.done.toLong(), p.total.toLong()) },
+                stripPrefix = parent
+            ).size
         }
         var count = 0
-        names.filterNot { it.endsWith('/') }.forEach { name ->
+        val files = names.filterNot { it.endsWith('/') }
+        files.forEachIndexed { index, name ->
             Archives.extractEntry(uri.file, name, destDir)
             count++
+            report(name, (index + 1).toLong(), files.size.toLong())
         }
         return count
+    }
+
+    /** 刷新压缩包栏当前目录，并把刚写出的条目选中、滚动高亮（选中项带进重读结果，避免被清空）。 */
+    private fun refreshArchiveReveal(index: Int, names: List<String>) {
+        val p = _panes.value[index]
+        val location = p.archive ?: return
+        val archive = location.file
+        val prefix = location.prefix.trim('/')
+        val keys = names
+            .map { ArchivePath.entryPath(archive, ArchivePath.childOf(prefix, it)) }
+            .toSet()
+        load(index, p.path, record = false, pushHistory = false, selectAfter = keys)
+        WangJiScrollTarget.to(keys.firstOrNull())
     }
 
     fun paste() {
@@ -691,40 +733,52 @@ class FileManagerViewModel(app: Application) : AndroidViewModel(app) {
             return
         }
         viewModelScope.launch {
-            _busy.value = OpState(if (clip.cut) "正在移动…" else "正在复制…")
+            _busy.value = OpState(if (clip.cut) "正在移动…" else "正在复制…", "", 0, clip.paths.size.toLong())
             val (fail, changed) = withContext(Dispatchers.IO) {
                 var err: String? = null
                 var changed = false
-                for (path in clip.paths) {
-                    val srcUri = archiveUri(path)
+                if (destArchive != null) {
                     try {
-                        if (destArchive != null) {
-                            if (Archives.kindOf(destArchive.file) != Archives.Kind.ZIP) throw IOException("仅支持写入 ZIP 压缩包")
-                            if (!ZipArchive.meta(destArchive.file).writable) throw IOException("目标 ZIP 压缩包不可写或已加密")
-                            if (srcUri != null && runCatching { srcUri.file.canonicalFile == destArchive.file.canonicalFile }.getOrDefault(false)) {
-                                throw IOException("不能把压缩包内条目复制回同一个压缩包")
-                            }
-                            if (srcUri == null && runCatching { File(path).canonicalFile == destArchive.file.canonicalFile }.getOrDefault(false)) {
-                                throw IOException("不能把压缩包复制到自身")
-                            }
-                            val temp = File(getApplication<Application>().cacheDir, "sun-paste-${System.nanoTime()}")
-                            if (!temp.mkdirs()) throw IOException("无法创建临时目录")
-                            try {
-                                if (srcUri != null) {
-                                    if (extractVirtual(path, temp) == 0) throw IOException("压缩包条目为空或无法读取")
-                                } else {
+                        if (clip.cut) throw IOException("写入压缩包不支持移动，请使用复制")
+                        if (Archives.kindOf(destArchive.file) != Archives.Kind.ZIP) throw IOException("仅支持写入 ZIP 压缩包")
+                        if (!ZipArchive.meta(destArchive.file).writable) throw IOException("目标 ZIP 压缩包不可写或已加密")
+                        val temp = File(getApplication<Application>().cacheDir, "sun-paste-${System.nanoTime()}")
+                        if (!temp.mkdirs()) throw IOException("无法创建临时目录")
+                        try {
+                            for (path in clip.paths) {
+                                val srcUri = archiveUri(path)
+                                if (srcUri != null && srcUri.file.canonicalFile == destArchive.file.canonicalFile) {
+                                    throw IOException("不能把压缩包内条目复制回同一个压缩包")
+                                }
+                                if (srcUri == null) {
                                     val src = File(path)
+                                    if (src.canonicalFile == destArchive.file.canonicalFile) throw IOException("不能把压缩包复制到自身")
                                     if (!src.exists()) continue
                                     FileRepo.copy(src, temp, prefsStore.prefs.value.keepFileTime) { n, d, t -> report(n, d, t) }
+                                } else if (extractVirtual(path, temp) == 0) {
+                                    throw IOException("压缩包条目为空或无法读取")
                                 }
-                                val sources = temp.listFiles()?.toList().orEmpty()
-                                if (sources.isEmpty()) continue
-                                val added = ArchiveEdit.zipAdd(destArchive.file, sources, destArchive.prefix, prefsStore.prefs.value.archiveBackup)
-                                if (added == 0) throw IOException("无法添加到压缩包")
-                                changed = true
-                            } finally { FileRepo.delete(temp) }
-                        } else {
-                            val targetDir = destDir ?: throw IOException("目标不是有效目录")
+                            }
+                            val sources = temp.listFiles()?.toList().orEmpty()
+                            if (sources.isEmpty()) throw IOException("没有可添加的文件")
+                            val added = ArchiveEdit.zipAdd(
+                                destArchive.file, sources, destArchive.prefix, prefsStore.prefs.value.archiveBackup,
+                                onProgress = { name, done, total -> report(name, done, total) }
+                            )
+                            if (added == 0) throw IOException("无法添加到压缩包")
+                            invalidateArchiveCache(destArchive.file)
+                            changed = true
+                        } finally {
+                            FileRepo.delete(temp)
+                        }
+                    } catch (e: Exception) {
+                        err = e.message ?: "操作失败"
+                    }
+                } else {
+                    val targetDir = destDir ?: throw IOException("目标不是有效目录")
+                    for (path in clip.paths) {
+                        val srcUri = archiveUri(path)
+                        try {
                             if (srcUri != null) {
                                 if (extractVirtual(path, targetDir) == 0) throw IOException("压缩包条目为空或无法读取")
                                 changed = true
@@ -736,27 +790,27 @@ class FileManagerViewModel(app: Application) : AndroidViewModel(app) {
                                 else FileRepo.copy(src, targetDir, prefsStore.prefs.value.keepFileTime) { n, d, t -> report(n, d, t) }
                                 changed = true
                             }
+                        } catch (e: Exception) {
+                            err = e.message ?: "操作失败"
+                            break
                         }
-                    } catch (e: Exception) {
-                        err = e.message ?: "操作失败"
-                        break
                     }
                 }
                 err to changed
             }
             _busy.value = null
             if (clip.cut && changed) _clipboard.value = ClipItem(emptyList(), false)
-            refreshAll()
-            // 粘贴到本地目录时把新条目选中并滚到可见位置
-            if (fail == null && changed && destArchive == null && destDir != null) {
-                val names = clip.paths.map { path ->
-                    val inner = archiveUri(path)?.entry
-                    inner?.substringAfterLast('/')?.ifEmpty { File(path).name } ?: File(path).name
-                }
-                val hits = names.map { File(destDir, it) }.filter { it.exists() }.map { it.absolutePath }
-                if (hits.isNotEmpty()) {
-                    mutate(destIndex) { it.copy(selected = hits.toSet()) }
-                    WangJiScrollTarget.to(hits.first())
+            if (fail == null && changed && destArchive != null) {
+                refreshArchiveReveal(destIndex, clip.paths.map { File(it).name })
+            } else {
+                refreshAll()
+                if (fail == null && changed && destDir != null) {
+                    val names = clip.paths.map { archiveUri(it)?.entry?.substringAfterLast('/') ?: File(it).name }
+                    val hits = names.map { File(destDir, it) }.filter { it.exists() }.map { it.absolutePath }
+                    if (hits.isNotEmpty()) {
+                        mutate(destIndex) { it.copy(selected = hits.toSet()) }
+                        WangJiScrollTarget.to(hits.first())
+                    }
                 }
             }
             _messages.tryEmit(fail ?: if (clip.cut) "移动完成" else "复制完成")
@@ -782,70 +836,76 @@ class FileManagerViewModel(app: Application) : AndroidViewModel(app) {
             return
         }
         viewModelScope.launch {
-            _busy.value = OpState(if (cut) "正在移动到另一栏…" else "正在复制到另一栏…")
+            _busy.value = OpState(if (cut) "正在移动到另一栏…" else "正在复制到另一栏…", "", 0, paths.size.toLong())
             val fail = withContext(Dispatchers.IO) {
                 var err: String? = null
-                for (path in paths) {
-                    val srcUri = archiveUri(path)
+                if (destArchive != null) {
                     try {
-                        if (destArchive != null) {
-                            if (cut) throw IOException("写入压缩包不支持移动，请使用复制")
-                            if (Archives.kindOf(destArchive.file) != Archives.Kind.ZIP) throw IOException("仅支持写入 ZIP 压缩包")
-                            if (!ZipArchive.meta(destArchive.file).writable) throw IOException("目标 ZIP 压缩包不可写或已加密")
-                            if (srcUri != null && runCatching { srcUri.file.canonicalFile == destArchive.file.canonicalFile }.getOrDefault(false)) {
-                                throw IOException("不能把压缩包内条目复制回同一个压缩包")
-                            }
-                            if (srcUri == null && runCatching { File(path).canonicalFile == destArchive.file.canonicalFile }.getOrDefault(false)) {
-                                throw IOException("不能把压缩包复制到自身")
-                            }
-                            val temp = File(getApplication<Application>().cacheDir, "sun-transfer-${System.nanoTime()}")
-                            if (!temp.mkdirs()) throw IOException("无法创建临时目录")
-                            try {
+                        if (cut) throw IOException("写入压缩包不支持移动，请使用复制")
+                        if (Archives.kindOf(destArchive.file) != Archives.Kind.ZIP) throw IOException("仅支持写入 ZIP 压缩包")
+                        if (!ZipArchive.meta(destArchive.file).writable) throw IOException("目标 ZIP 压缩包不可写或已加密")
+                        val temp = File(getApplication<Application>().cacheDir, "sun-transfer-${System.nanoTime()}")
+                        if (!temp.mkdirs()) throw IOException("无法创建临时目录")
+                        try {
+                            for (path in paths) {
+                                val srcUri = archiveUri(path)
                                 if (srcUri != null) {
+                                    if (srcUri.file.canonicalFile == destArchive.file.canonicalFile) throw IOException("不能把压缩包内条目复制回同一个压缩包")
                                     if (extractVirtual(path, temp) == 0) throw IOException("压缩包条目为空或无法读取")
                                 } else {
                                     val src = File(path)
+                                    if (src.canonicalFile == destArchive.file.canonicalFile) throw IOException("不能把压缩包复制到自身")
                                     if (!src.exists()) continue
                                     FileRepo.copy(src, temp, prefsStore.prefs.value.keepFileTime) { n, d, t -> report(n, d, t) }
                                 }
-                                val added = ArchiveEdit.zipAdd(destArchive.file, temp.listFiles()?.toList().orEmpty(), destArchive.prefix, prefsStore.prefs.value.archiveBackup)
-                                if (added == 0) throw IOException("无法添加到压缩包")
-                            } finally { FileRepo.delete(temp) }
-                        } else if (srcUri != null) {
-                            if (cut) throw IOException("压缩包内条目不支持移动，请使用复制")
-                            if (extractVirtual(path, destDir) == 0) throw IOException("压缩包条目为空或无法读取")
-                        } else {
-                            val src = File(path)
-                            if (!src.exists()) continue
-                            if (src.isDirectory && FileRepo.isInside(src, destDir)) {
-                                err = "不能把文件夹放到自身内部"
-                                break
                             }
-                            if (src.parentFile?.absolutePath == destDir.absolutePath) {
-                                err = "源目录与目标目录相同"
-                                break
-                            }
-                            if (cut) FileRepo.move(src, destDir) { n, d, t -> report(n, d, t) }
-                            else FileRepo.copy(src, destDir, prefsStore.prefs.value.keepFileTime) { n, d, t -> report(n, d, t) }
+                            val sources = temp.listFiles()?.toList().orEmpty()
+                            if (sources.isEmpty()) throw IOException("没有可添加的文件")
+                            val added = ArchiveEdit.zipAdd(
+                                destArchive.file, sources, destArchive.prefix, prefsStore.prefs.value.archiveBackup,
+                                onProgress = { name, done, total -> report(name, done, total) }
+                            )
+                            if (added == 0) throw IOException("无法添加到压缩包")
+                            invalidateArchiveCache(destArchive.file)
+                        } finally {
+                            FileRepo.delete(temp)
                         }
                     } catch (e: Exception) {
                         err = e.message ?: "操作失败"
-                        break
+                    }
+                } else {
+                    for (path in paths) {
+                        val srcUri = archiveUri(path)
+                        try {
+                            if (srcUri != null) {
+                                if (cut) throw IOException("压缩包内条目不支持移动，请使用复制")
+                                if (extractVirtual(path, destDir) == 0) throw IOException("压缩包条目为空或无法读取")
+                            } else {
+                                val src = File(path)
+                                if (!src.exists()) continue
+                                if (src.isDirectory && FileRepo.isInside(src, destDir)) throw IOException("不能把文件夹放到自身内部")
+                                if (src.parentFile?.absolutePath == destDir.absolutePath) throw IOException("源目录与目标目录相同")
+                                if (cut) FileRepo.move(src, destDir) { n, d, t -> report(n, d, t) }
+                                else FileRepo.copy(src, destDir, prefsStore.prefs.value.keepFileTime) { n, d, t -> report(n, d, t) }
+                            }
+                        } catch (e: Exception) {
+                            err = e.message ?: "操作失败"
+                            break
+                        }
                     }
                 }
                 err
             }
             _busy.value = null
             mutate(_active.value) { it.copy(selected = emptySet()) }
-            refreshAll()
             val destName = (destArchive?.file?.name ?: destDir.name).ifEmpty { "/" }
-            // 复制/移动完成后把新条目滚到可见位置并高亮，而不是等半秒去猜「最后一个」
-            if (fail == null) {
-                val sourceNames = paths.map { File(it).name }
-                if (destArchive != null) {
-                    revealInArchive(destIndex, destArchive.prefix, sourceNames)
-                } else {
-                    val hits = sourceNames.map { File(destDir, it) }.filter { it.exists() }.map { it.absolutePath }
+            if (fail == null && destArchive != null) {
+                refreshArchiveReveal(destIndex, paths.map { File(it).name })
+            } else {
+                refreshAll()
+                if (fail == null && destArchive == null) {
+                    val names = paths.map { archiveUri(it)?.entry?.substringAfterLast('/') ?: File(it).name }
+                    val hits = names.map { File(destDir, it) }.filter { it.exists() }.map { it.absolutePath }
                     if (hits.isNotEmpty()) {
                         setActive(destIndex)
                         mutate(destIndex) { it.copy(selected = hits.toSet()) }
@@ -1129,10 +1189,10 @@ class FileManagerViewModel(app: Application) : AndroidViewModel(app) {
                 }.exceptionOrNull()?.message
             }
             _busy.value = null
+            invalidateArchiveCache(archive.file)
             if (err == null) {
-                // 刷新当前栏并高亮刚建出来的条目；另一栏若开着同一个包也要跟着更新
-                refreshPane(_active.value)
-                revealInArchive(_active.value, prefix, listOf(trimmed))
+                // 刷新当前栏并把刚建出来的条目选中、滚动高亮；另一栏若开着同一个包也更新
+                refreshArchiveReveal(_active.value, listOf(trimmed))
                 onDone(ArchivePath.entryPath(archive.file, "$prefix/$trimmed".trim('/')))
             } else {
                 onDone(null)
@@ -1145,7 +1205,7 @@ class FileManagerViewModel(app: Application) : AndroidViewModel(app) {
      * 当前栏的本地落到目录。
      *
      * 双面板里压缩包也是一栏：这一栏在包里时，真实本地目录是「压缩包所在目录」。
-     * 所以「解压到当前」「在此新建」「压缩到此处」都走这里，不会往 zip:// 虚拟路径写。
+     * 所以「解压到当前」「在此新建」「压缩到此处」都走这里，不会往压缩包的虚拟路径写。
      */
     fun localDirOfPane(index: Int = _active.value): File {
         val p = _panes.value[index]
@@ -1206,7 +1266,23 @@ class FileManagerViewModel(app: Application) : AndroidViewModel(app) {
                     if (names == null) {
                         ArchiveJobs.extractAll(archive, destDir, policy, password, progress, logger) { !isActive }
                     } else {
-                        ArchiveJobs.extractEntries(archive, names, destDir, policy, password, progress, logger) { !isActive }
+                        // 选中深层目录（iapp/mm/wj）时只保留它自己这一层，
+                        // 和跨栏复制同一套规则，不要凭空多出 iapp/mm 嵌套
+                        val parents = names
+                            .map { it.replace('\\', '/').trim('/').substringBeforeLast('/', "") }
+                            .distinct()
+                        val strip = parents.singleOrNull() ?: ""
+                        ArchiveJobs.extractEntries(
+                            archive = archive,
+                            names = names,
+                            destDir = destDir,
+                            policy = policy,
+                            password = password,
+                            onProgress = progress,
+                            log = logger,
+                            isCancelled = { !isActive },
+                            stripPrefix = strip
+                        )
                     }
                 }
             }
@@ -1252,8 +1328,15 @@ class FileManagerViewModel(app: Application) : AndroidViewModel(app) {
         mode: com.suibian.sunfile.data.UpdateMode = com.suibian.sunfile.data.UpdateMode.REPLACE_ALL
     ) {
         if (_busy.value != null) return
-        // 弹窗里的「地址」是包内目录（可能被用户改成别的层级），空串表示包根目录
-        val prefix = resolveArchivePrefix(targetPath, zip)
+        // 弹窗地址留空 = 目标压缩包那一栏当前所在的目录；
+        // 手输的路径则按包内相对路径 / 完整真实路径解析
+        val openNow = _panes.value[index].archive
+        val currentPrefix = if (openNow != null && openNow.file.absolutePath == zip.absolutePath) {
+            openNow.prefix.trim('/')
+        } else {
+            ""
+        }
+        val prefix = if (targetPath.isBlank()) currentPrefix else resolveArchivePrefix(targetPath, zip)
         beginArchiveJob("添加到压缩包", null)
         busyJob = viewModelScope.launch {
             _busy.value = OpState("正在添加到压缩包…", "", 0, sources.size.toLong(), canCancel = true)
@@ -1263,28 +1346,39 @@ class FileManagerViewModel(app: Application) : AndroidViewModel(app) {
                     if (files.isEmpty()) throw IOException("压缩包内条目不能直接添加，请先解压出来")
                     appendArchiveLog("更新方式：${mode.label} · 压缩级别 $level")
                     ArchiveJobs.addToZip(
-                        zip, files, prefix, prefsStore.prefs.value.archiveBackup, mode.policy
-                    ) { line ->
-                        appendArchiveLog(line.text, line.ok)
-                    }
+                        zip = zip,
+                        sources = files,
+                        targetPrefix = prefix,
+                        backup = prefsStore.prefs.value.archiveBackup,
+                        policy = mode.policy,
+                        level = level,
+                        onProgress = { name, done, total ->
+                            if (!isActive) throw kotlinx.coroutines.CancellationException("已取消")
+                            _busy.value = OpState("正在添加到压缩包…", name, done, total, canCancel = true)
+                        },
+                        log = { line -> appendArchiveLog(line.text, line.ok) }
+                    )
                 }
             }
             _busy.value = null
             busyJob = null
             finishArchiveJob()
+            invalidateArchiveCache(zip)
             result.onSuccess { count ->
                 if (count > 0) {
                     val names = sources.map { File(it).name }
                     val p = _panes.value[index]
                     val open = p.archive
                     if (open != null && open.file.absolutePath == zip.absolutePath) {
-                        // 目标栏正开着这个包：刷新它的当前层并高亮新条目
-                        refreshPane(index)
                         appendArchiveLog("已刷新面板", ok = true)
-                        // 添加到了当前层才滚动定位；加到别的层级只需刷新列表
-                        if (open.prefix.trim('/') == prefix) revealInArchive(index, prefix, names)
+                        // 添加到当前这一层才高亮新条目；加到别的层级只需刷新列表
+                        if (open.prefix.trim('/') == prefix) {
+                            refreshArchiveReveal(index, names)
+                        } else {
+                            refreshPane(index)
+                            refreshPane(1 - index)
+                        }
                     } else {
-                        // 目标栏开着别的目录：也刷新一下，压缩包体积/时间变了
                         refreshAll()
                     }
                 }
@@ -1324,7 +1418,12 @@ class FileManagerViewModel(app: Application) : AndroidViewModel(app) {
     /** 在压缩包栏里滚动并高亮刚写入的条目（按当前前缀拼出虚拟路径）。 */
     fun revealInArchive(index: Int, prefix: String, names: List<String>) {
         val p = _panes.value[index]
-        val archive = p.archive?.file ?: return
+        val location = p.archive ?: return
+        val archive = location.file
+        if (location.prefix.trim('/') == prefix.trim('/')) {
+            refreshArchiveReveal(index, names)
+            return
+        }
         val keys = names.mapNotNull { name ->
             p.entries.firstOrNull { it.name == name }?.path
                 ?: ArchivePath.entryPath(archive, ArchivePath.childOf(prefix, name))
@@ -1495,12 +1594,14 @@ class FileManagerViewModel(app: Application) : AndroidViewModel(app) {
     /** zip 内删除若干条目（含目录前缀） */
     fun deleteArchiveEntries(zip: File, names: List<String>, index: Int = _active.value) {
         if (names.isEmpty() || _busy.value != null) return
+        invalidateArchiveCache(zip)
         viewModelScope.launch {
-            _busy.value = OpState("正在更新压缩包…", "", 0, 1)
+            _busy.value = OpState("正在更新压缩包…", "", 0, 0)
             val ok = withContext(Dispatchers.IO) {
                 runCatching {
                     com.suibian.sunfile.data.ArchiveEdit.zipDelete(
-                        zip, names.toSet(), prefsStore.prefs.value.archiveBackup
+                        zip, names.toSet(), prefsStore.prefs.value.archiveBackup,
+                        onProgress = { name, done, total -> report(name, done, total) }
                     )
                 }.getOrDefault(false)
             }
@@ -1516,6 +1617,7 @@ class FileManagerViewModel(app: Application) : AndroidViewModel(app) {
 
     fun renameArchiveEntry(zip: File, oldName: String, newName: String, index: Int = _active.value) {
         if (_busy.value != null) return
+        invalidateArchiveCache(zip)
         viewModelScope.launch {
             _busy.value = OpState("正在更新压缩包…", oldName, 0, 1)
             val ok = withContext(Dispatchers.IO) {
@@ -1529,11 +1631,17 @@ class FileManagerViewModel(app: Application) : AndroidViewModel(app) {
 
     fun zipDeleteEntries(zip: File, names: List<String>, onDone: () -> Unit = {}) {
         if (names.isEmpty() || _busy.value != null) return
+        invalidateArchiveCache(zip)
         viewModelScope.launch {
-            _busy.value = OpState("正在更新压缩包…", "", 0, 1)
+            _busy.value = OpState("正在更新压缩包…", "", 0, 0)
             val backup = prefsStore.prefs.value.archiveBackup
             val ok = withContext(Dispatchers.IO) {
-                runCatching { com.suibian.sunfile.data.ArchiveEdit.zipDelete(zip, names.toSet(), backup) }.getOrDefault(false)
+                runCatching {
+                    com.suibian.sunfile.data.ArchiveEdit.zipDelete(
+                        zip, names.toSet(), backup,
+                        onProgress = { name, done, total -> report(name, done, total) }
+                    )
+                }.getOrDefault(false)
             }
             _busy.value = null
             onDone()
@@ -1544,6 +1652,7 @@ class FileManagerViewModel(app: Application) : AndroidViewModel(app) {
     /** 压缩包内重命名；改完整路径即可实现移动 */
     fun zipRenameEntry(zip: File, oldName: String, newName: String, onDone: (Boolean) -> Unit = {}) {
         if (_busy.value != null) return
+        invalidateArchiveCache(zip)
         viewModelScope.launch {
             _busy.value = OpState("正在更新压缩包…", "", 0, 1)
             val backup = prefsStore.prefs.value.archiveBackup
@@ -1559,10 +1668,16 @@ class FileManagerViewModel(app: Application) : AndroidViewModel(app) {
     /** 编辑器保存后把内容写回压缩包条目 */
     fun zipPutEntry(zip: File, entry: String, bytes: ByteArray, onDone: (Boolean) -> Unit = {}) {
         viewModelScope.launch {
-            _busy.value = OpState("正在写回压缩包…", entry, 0, 1)
+        invalidateArchiveCache(zip)
+            _busy.value = OpState("正在写回压缩包…", entry, 0, 0)
             val backup = prefsStore.prefs.value.archiveBackup
             val ok = withContext(Dispatchers.IO) {
-                runCatching { com.suibian.sunfile.data.ArchiveEdit.zipPut(zip, entry, bytes, backup) }.getOrDefault(false)
+                runCatching {
+                    com.suibian.sunfile.data.ArchiveEdit.zipPut(
+                        zip, entry, bytes, backup,
+                        onProgress = { name, done, total -> report(name, done, total) }
+                    )
+                }.getOrDefault(false)
             }
             _busy.value = null
             onDone(ok)
