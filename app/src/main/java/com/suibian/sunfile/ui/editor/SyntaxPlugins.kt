@@ -50,7 +50,6 @@ private val pluginPool = Executors.newFixedThreadPool(2)
 private fun onMain() = Looper.myLooper() == Looper.getMainLooper()
 private fun safePattern(src: String, flags: Int = 0): Pattern? {
     if (src.length > 4000) return null
-    // 常见灾难性回溯：量词内再含量词或长交替
     val bad = Regex("""(?:\((?:[^()]|\([^()]*\))*\)|\.|\[[^]]*\])[+*?](?:[+*?]|\{\d*,?\d*\})""")
     if (bad.containsMatchIn(src)) return null
     return runCatching { Pattern.compile(src, flags) }.getOrNull()
@@ -82,8 +81,6 @@ object SyntaxTokenizer {
         val shield: Boolean = scope.substringBefore('.').lowercase() in setOf("comment", "string")
     )
 
-    // Cache compiled rules per plugin/flags. The cache is keyed by the immutable plugin
-    // instance, so every chunk of one highlighter reuses one compiled rule set.
     private val cacheLock = Any()
     private val ruleCache = java.util.WeakHashMap<SyntaxPlugin, MutableMap<Int, List<Rule>>>()
 
@@ -158,7 +155,6 @@ object SyntaxTokenizer {
 
     private data class ScanState(var quote: Char? = null, var quoteRule: Rule? = null, var blockCommentRule: Rule? = null, var blockCommentRuleId: Int = -1)
 
-    /** 只应在后台调用；插件正则在输入内容上运行。 */
     fun tokenize(text: String, plugin: SyntaxPlugin, initial: PieceState = PieceState()): List<SyntaxToken> {
         if (onMain()) return emptyList()
         return runCatching {
@@ -288,6 +284,8 @@ private val syntaxPalette = mapOf(
     "meta" to (0xff9e880d to 0xffbbb529),
     "error" to (0xffbe1534 to 0xffff8398),
     "id" to (0xff871094 to 0xff9876aa),
+    "namespace" to (0xffc41a16 to 0xff9876aa),
+    "package" to (0xffc41a16 to 0xff9876aa),
     "text" to (0xff202733 to 0xffe2e8f0)
 )
 
@@ -297,7 +295,9 @@ private fun styleFor(plugin: SyntaxPlugin, fallback: Map<String, Color>, scope: 
     val custom = runCatching { plugin.colorMap[key] ?: plugin.colorMap[scope] }.getOrNull()
     if (custom != null) return runCatching { SpanStyle(color = Color(custom)) }.getOrDefault(SpanStyle())
     val base = fallback[key] ?: key.substringBefore('.').let { fallback[it] }
-        ?: syntaxPalette[key.substringBefore('.')]?.let { Color(it.first) } ?: Color.Black
+        ?: syntaxPalette[key.substringBefore('.')]?.let { Color(it.first) }
+        ?: fallback["text"]
+        ?: Color.Black
     return SpanStyle(color = base)
 }
 
@@ -381,7 +381,6 @@ object SyntaxPlugins {
         return p.copy(defines = defs)
     }
 
-    // builtins -> colors -> define；先整份解析并去重，再一次性发布索引，加载期间不会看到半成品。
     private fun load(context: Context): Index {
         val result = linkedMapOf<String, SyntaxPlugin>()
         val constants = linkedMapOf<String, Int>()
@@ -402,10 +401,8 @@ object SyntaxPlugins {
             }
         }
         val parsed = sources.mapNotNull { it.second() }
-        // 启动一次性排序：builtins → colors → 其它语法。若仅按资源顺序，先解析依赖方会失败。
         val ordered = parsed.sortedWith(compareBy({ categoryOf(it) }, { it.id }))
         ordered.forEach { register(it) }
-        // 二次解析：include/defines 可能来自后加载的 colors/其它插件
         ordered.forEach { p ->
             if (p.defines.isEmpty() && p.patterns.isEmpty()) return@forEach
             val expanded = expandIncludes(p, parsed)
@@ -439,7 +436,6 @@ object SyntaxPlugins {
                             val format = obj.str("format")?.lowercase()
                             if (format != "mtsx") null else parseFromMtsx(obj.getString("source"))
                         }
-                        // Inline legacy JSON syntax definitions are intentionally unsupported.
                         else -> null
                     }
                 }.getOrNull()
@@ -449,7 +445,6 @@ object SyntaxPlugins {
 
 }
 
-/** 分片转换器：后台线程分词，过时结果取消，不堆积任务。 */
 class CancellationToken {
     @Volatile private var cancelled = false
     fun isCancelled(): Boolean = cancelled
@@ -462,12 +457,32 @@ class IncrementalSyntaxTransformation(
 ) : VisualTransformation {
     private val engine = IncrementalHighlighter(plugin)
     private val fallback = mapOf(
-        "keyword" to base.keyword, "string" to base.string, "comment" to base.comment,
-        "number" to base.number, "annotation" to base.annotation, "meta" to base.annotation,
-        "tag" to base.tag, "meta.tag" to base.tag, "function" to base.function, "type" to base.type,
-        "property" to base.property, "literal" to base.literal, "operator" to base.operator,
-        "punctuation" to base.punctuation, "variable" to base.variable, "id" to base.variable,
-        "heading" to base.heading, "link" to base.link,
+        "keyword" to base.keyword,
+        "string" to base.string,
+        "comment" to base.comment,
+        "number" to base.number,
+        "annotation" to base.annotation,
+        "meta" to base.annotation,
+        "tag" to base.tag,
+        "meta.tag" to base.tag,
+        "function" to base.function,
+        "type" to base.type,
+        "property" to base.property,
+        "literal" to base.literal,
+        "operator" to base.operator,
+        "punctuation" to base.punctuation,
+        "variable" to base.variable,
+        "id" to base.variable,
+        "heading" to base.heading,
+        "link" to base.link,
+        "namespace" to base.tag,
+        "package" to base.tag,
+        "module" to base.tag,
+        "entity" to base.tag,
+        "entity.name" to base.tag,
+        "meta.package" to base.tag,
+        "meta.import" to base.tag,
+        "import" to base.keyword,
         "text" to if (base.keyword.luminance() > 0.5f) Color(0xFFE2E8F0) else Color(0xFF1F2328)
     )
     private val rendered = mutableStateOf<AnnotatedString?>(null)
@@ -491,7 +506,6 @@ class IncrementalSyntaxTransformation(
         return TransformedText(if (out != null && out.text == raw) out else text, OffsetMapping.Identity)
     }
 
-    /** Single worker drains the latest request; replacing input cancels work but never loses the replacement. */
     private fun schedule() {
         synchronized(workerLock) {
             if (workerRunning) return
@@ -528,11 +542,11 @@ class IncrementalSyntaxTransformation(
                     }
                     return@execute
                 }
-                // Input changed or this attempt was cancelled. Loop and pick up the newest request.
             }
         }
     }
 }
+
 private object readyTick {
     val value = mutableStateOf(0L)
     fun onReady() { value.compilerStateUpdate() }
@@ -542,7 +556,6 @@ private fun androidx.compose.runtime.MutableState<Long>.compilerStateUpdate() {
     value = value + 1L
 }
 
-/** 分块缓存。只有块文本和进入块时的状态都一致才复用，输出使用全文偏移。 */
 class IncrementalHighlighter(private val plugin: SyntaxPlugin) {
     val lastPlugin: SyntaxPlugin get() = plugin
     private var lastText: String = ""
@@ -551,6 +564,32 @@ class IncrementalHighlighter(private val plugin: SyntaxPlugin) {
     private var pieceTokens: List<List<SyntaxToken>> = emptyList()
     private var pieceInState: List<String> = emptyList()
     private var pieceOutState: List<SyntaxTokenizer.PieceState> = emptyList()
+
+    private val pkgImportRegex = Regex("""(?m)^\s*(package|import)\s+([A-Za-z0-9_.*]+)""")
+
+    private fun augmentPackageImport(text: String, tokens: List<SyntaxToken>): List<SyntaxToken> {
+        val matches = pkgImportRegex.findAll(text).toList()
+        if (matches.isEmpty()) return tokens
+        val extra = ArrayList<SyntaxToken>()
+        val ranges = ArrayList<IntRange>()
+        for (m in matches) {
+            val kwRange = m.groups[1]?.range ?: continue
+            val pathRange = m.groups[2]?.range ?: continue
+            val inCommentOrString = tokens.any {
+                (it.scope.startsWith("comment") || it.scope.startsWith("string")) &&
+                    it.start < pathRange.last + 1 && it.end > kwRange.first
+            }
+            if (inCommentOrString) continue
+            extra.add(SyntaxToken(kwRange.first, kwRange.last + 1, "keyword"))
+            extra.add(SyntaxToken(pathRange.first, pathRange.last + 1, "namespace"))
+            ranges.add(kwRange.first until pathRange.last + 1)
+        }
+        if (extra.isEmpty()) return tokens
+        val filtered = tokens.filter { t ->
+            ranges.none { r -> t.start < r.last + 1 && t.end > r.first }
+        }
+        return (filtered + extra).sortedBy { it.start }
+    }
 
     fun tokenize(text: String, token: CancellationToken = CancellationToken()): List<SyntaxToken> {
         if (onMain() || text === lastText) return lastTokens
@@ -561,7 +600,6 @@ class IncrementalHighlighter(private val plugin: SyntaxPlugin) {
         val outIn = ArrayList<String>()
         val outOut = ArrayList<SyntaxTokenizer.PieceState>()
         var state = SyntaxTokenizer.PieceState()
-        // Reusable only at the same absolute offset, byte-identical slice and identical entry state.
         val oldIndex = HashMap<String, Int>()
         for (j in pieces.indices) {
             val p = pieces[j]
@@ -589,7 +627,8 @@ class IncrementalHighlighter(private val plugin: SyntaxPlugin) {
         }
         if (token.isCancelled()) return lastTokens
         lastText = text
-        lastTokens = outTokens.filter { it.start >= 0 && it.start < it.end && it.end <= text.length }.sortedBy { it.start }
+        val sorted = outTokens.filter { it.start >= 0 && it.start < it.end && it.end <= text.length }.sortedBy { it.start }
+        lastTokens = augmentPackageImport(text, sorted)
         pieces = nextPieces
         pieceTokens = outPieceTokens
         pieceInState = outIn
