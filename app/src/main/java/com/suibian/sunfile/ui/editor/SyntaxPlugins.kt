@@ -48,12 +48,15 @@ private const val MAX_CHUNK = 4096
 private val tokenPool = Executors.newFixedThreadPool(2)
 private val pluginPool = Executors.newFixedThreadPool(2)
 private fun onMain() = Looper.myLooper() == Looper.getMainLooper()
+
+/** 拒绝真正危险的嵌套量词，但允许 *? / +? 这类正常非贪婪写法 */
 private fun safePattern(src: String, flags: Int = 0): Pattern? {
     if (src.length > 4000) return null
-    val bad = Regex("""(?:\((?:[^()]|\([^()]*\))*\)|\.|\[[^]]*\])[+*?](?:[+*?]|\{\d*,?\d*\})""")
+    val bad = Regex("""(?:\((?:[^()]|\([^()]*\))*\)|\.|\[[^]]*\])[+*](?:[+*]|\{\d*,?\d*\})""")
     if (bad.containsMatchIn(src)) return null
     return runCatching { Pattern.compile(src, flags) }.getOrNull()
 }
+
 private fun JSONObject.str(key: String) = (opt(key) as? String)?.takeIf { it.isNotBlank() }
 private fun items(v: Any?): List<Any> = when (v) {
     is JSONArray -> (0 until v.length()).mapNotNull { v.opt(it) }
@@ -115,7 +118,6 @@ object SyntaxTokenizer {
                     }
                 }
                 if (x.builtin != null || x.include != null) continue
-                val p = x
                 val single = x.match != null
                 val open = x.match ?: x.start
                 if (open.isNullOrEmpty()) {
@@ -233,7 +235,6 @@ object SyntaxTokenizer {
                 if (!m.find()) continue
                 val a = m.start(); val b = m.end()
                 if (b <= a) continue
-                if (depth == 0 && r.scope == "keyword" && r.children.isEmpty()) continue
                 if (r.shield && a < shieldStart) shieldStart = a
                 if (!r.shield && shieldStart <= a) continue
                 if (a < bestStart || (a == bestStart && best == null)) { best = r; bestStart = a; bestEnd = b }
@@ -281,8 +282,10 @@ private val syntaxPalette = mapOf(
     "string" to (0xff067d17 to 0xff6a8759),
     "comment" to (0xff8c8c8c to 0xff808080),
     "number" to (0xff1750eb to 0xff6897bb),
+    "constant" to (0xff1750eb to 0xff6897bb),
     "meta" to (0xff9e880d to 0xffbbb529),
     "error" to (0xffbe1534 to 0xffff8398),
+    "invalid" to (0xffbe1534 to 0xffff8398),
     "id" to (0xff871094 to 0xff9876aa),
     "namespace" to (0xffc41a16 to 0xff9876aa),
     "package" to (0xffc41a16 to 0xff9876aa),
@@ -291,10 +294,10 @@ private val syntaxPalette = mapOf(
 
 private fun styleFor(plugin: SyntaxPlugin, fallback: Map<String, Color>, scope: String): SpanStyle {
     val key = scope.lowercase()
-    // 插件自带 colorMap 优先
     val custom = runCatching { plugin.colorMap[key] ?: plugin.colorMap[scope] }.getOrNull()
     if (custom != null) return runCatching { SpanStyle(color = Color(custom)) }.getOrDefault(SpanStyle())
-    val base = fallback[key] ?: key.substringBefore('.').let { fallback[it] }
+    val base = fallback[key]
+        ?: key.substringBefore('.').let { fallback[it] }
         ?: syntaxPalette[key.substringBefore('.')]?.let { Color(it.first) }
         ?: fallback["text"]
         ?: Color.Black
@@ -375,7 +378,6 @@ object SyntaxPlugins {
     }
 
     private fun expandIncludes(p: SyntaxPlugin, all: List<SyntaxPlugin>): SyntaxPlugin {
-        val byId = all.associateBy { it.id }
         val defs = p.defines.toMutableMap()
         for (other in all) for ((k, v) in other.defines) if (k !in defs) defs[k] = v
         return p.copy(defines = defs)
@@ -442,7 +444,6 @@ object SyntaxPlugins {
             })
         }
     }
-
 }
 
 class CancellationToken {
@@ -461,12 +462,15 @@ class IncrementalSyntaxTransformation(
         "string" to base.string,
         "comment" to base.comment,
         "number" to base.number,
+        "constant" to base.number,
         "annotation" to base.annotation,
         "meta" to base.annotation,
         "tag" to base.tag,
         "meta.tag" to base.tag,
         "function" to base.function,
+        "support" to base.function,
         "type" to base.type,
+        "storage" to base.keyword,
         "property" to base.property,
         "literal" to base.literal,
         "operator" to base.operator,
@@ -483,6 +487,7 @@ class IncrementalSyntaxTransformation(
         "meta.package" to base.tag,
         "meta.import" to base.tag,
         "import" to base.keyword,
+        "invalid" to Color(0xFFBE1534),
         "text" to if (base.keyword.luminance() > 0.5f) Color(0xFFE2E8F0) else Color(0xFF1F2328)
     )
     private val rendered = mutableStateOf<AnnotatedString?>(null)
