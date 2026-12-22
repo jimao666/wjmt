@@ -448,6 +448,24 @@ class FileManagerViewModel(app: Application) : AndroidViewModel(app) {
 
     fun archivePasswordOf(file: File): String? = archivePasswords[file.absolutePath]
 
+    /** 按当前会话密码预览包内文件；将密码缺失明确报给 UI，让它弹出密码框。 */
+    suspend fun readArchiveEntryForPreview(file: File, entry: String, destDir: File): File = withContext(Dispatchers.IO) {
+        val password = archivePasswords[file.absolutePath]
+        try {
+            Archives.extractEntry(file, entry, destDir, password)
+                ?: throw IOException("条目已跳过")
+        } catch (e: Exception) {
+            if (Archives.needsPassword(file) || Archives.isPasswordError(e)) {
+                throw ArchivePasswordRequired(file, e)
+            }
+            throw e
+        }
+    }
+
+    /** VM 到 UI 的轻量提示类型（不是一个新的压缩包路径格式）。 */
+    class ArchivePasswordRequired(val archive: File, cause: Throwable? = null) :
+        IOException("压缩包需要密码：${archive.name}", cause)
+
     fun goBack(index: Int = _active.value) {
         val p = _panes.value[index]
         val prev = p.back.lastOrNull() ?: return
