@@ -634,6 +634,19 @@ fun MainScreen(
     }
 
     /**
+     * 这个包是否需要口令才能打开。
+     *
+     * 按格式分开判断，每种都只捕获自己的异常：
+     * - ZIP：zip4j 的条目加密标记
+     * - 7z：列不出条目，或读首条报密码错
+     * - RAR：isEncrypted，或打开时抛密码异常
+     * 检测本身失败（比如文件损坏）时返回 false，让它按普通包去打开并显示具体错误。
+     */
+    fun archiveNeedsPassword(file: File): Boolean = runCatching {
+        com.suibian.sunfile.data.Archives.needsPassword(file)
+    }.getOrDefault(false)
+
+    /**
      * 在当前栏里打开压缩包。
      *
      * 压缩包不再是单独的页面/浮层：把这一栏的路径指向压缩包本身，
@@ -652,19 +665,6 @@ fun MainScreen(
         if (page == Page.ViewerPage || page == Page.EditorPage) backToFiles()
         vm.openArchive(file, active)
     }
-
-    /**
-     * 这个包是否需要口令才能打开。
-     *
-     * 按格式分开判断，每种都只捕获自己的异常：
-     * - ZIP：zip4j 的条目加密标记
-     * - 7z：列不出条目，或读首条报密码错
-     * - RAR：isEncrypted，或打开时抛密码异常
-     * 检测本身失败（比如文件损坏）时返回 false，让它按普通包去打开并显示具体错误。
-     */
-    private fun archiveNeedsPassword(file: File): Boolean = runCatching {
-        com.suibian.sunfile.data.Archives.needsPassword(file)
-    }.getOrDefault(false)
 
     fun openWith(file: File, mode: OpenMode, origin: Offset = Offset.Zero) {
         val ext = FileKinds.extensionOf(file)
