@@ -28,6 +28,7 @@ import java.io.IOException
 import java.io.SequenceInputStream
 import java.io.InputStream
 import java.io.OutputStream
+import java.util.zip.CRC32
 import java.util.zip.GZIPOutputStream
 
 /**
@@ -89,77 +90,77 @@ object Archives {
     }.getOrDefault(false)
 
     private fun sevenZNeedsPassword(file: File): Boolean {
-        // 列出条目就失败 → 加密头
-        val listed = runCatching { SevenZFile(file).use { z -> z.entries.count() } }
-        if (listed.isFailure) return true
-        // 能列出，但读文件时报密码错误 → 只加密了数据。
-        // 有的包首个文件是空的或未加密，所以多试几个；一旦读到内容就说明不用口令。
+        // 加密头：无密码构造就会失败；只有确实是密码类错误才算「需要密码」，
+        // 损坏的包不应该被误报成加密。
+        val listed = runCatching { SevenZFile(file).use { it.entries.count() } }
+        listed.exceptionOrNull()?.let { err ->
+            return isPasswordError(err)
+        }
+        // 只加密数据：文件名能列出，但开流读取时加密解码器会在读数据前报「缺密码」。
+        // 只读一个字节即可触发，不必为了探测把大文件整份解开。
         return runCatching {
             SevenZFile(file).use { z ->
-                var checked = 0
-                var needs = false
-                for (e in z.entries) {
-                    if (e.isDirectory) continue
-                    if (checked++ >= 8) break
-                    try {
-                        z.getInputStream(e).use { it.read() }
-                        break
-                    } catch (err: Exception) {
-                        if (isPasswordError(err)) {
-                            needs = true
-                            break
-                        }
-                    }
-                }
-                needs
+                val probe = z.entries
+                    .filter { !it.isDirectory && it.size > 0 }
+                    .minByOrNull { it.size } ?: return@use false
+                z.getInputStream(probe).use { it.read() }
+                false
             }
         }.getOrElse { err -> isPasswordError(err) }
+    }
+
+    /** 完整读完 7z 条目并自行校验 CRC；错误密码可能只产出乱码而不抛异常。 */
+    private fun sevenZEntryCrcValid(input: InputStream, entry: SevenZArchiveEntry, maxBytes: Long): Boolean {
+        val crc = CRC32()
+        var total = 0L
+        val buf = ByteArray(64 * 1024)
+        input.use { stream ->
+            while (true) {
+                val n = stream.read(buf)
+                if (n < 0) break
+                if (n == 0) continue
+                total += n
+                if (total > maxBytes) return false
+                crc.update(buf, 0, n)
+            }
+        }
+        return total == entry.size && (!entry.hasCrc || crc.value == entry.crcValue)
     }
 
     private fun zipNeedsPassword(file: File): Boolean = runCatching {
         Z4File(file).fileHeaders.any { it.isEncrypted }
     }.getOrDefault(false)
 
-    /**
-     * RAR 是否需要密码。
-     *
-     * 两种情形都要算：文件头标记了加密（isEncrypted），
-     * 以及打开时直接抛密码类异常（RAR5 的加密头会这样）。
-     */
-    private fun rarNeedsPassword(file: File): Boolean {
-        // 无密码打开失败（RAR5 加密头会让构造直接抛异常）→ 需要密码。
-        // 不按异常文案过滤：junrar 的密码/加密头异常类型和文案随版本变化；
-        // 对 RAR 来说「无密码读不出来」最常见的原因就是需要口令。
-        val archive = try {
-            RarArchive(file)
-        } catch (_: Exception) {
-            return true
+    /** Junrar 7.5.5 只支持 RAR4；RAR5 必须明确报不支持，不能误说密码错误。 */
+    fun isRar5(file: File): Boolean = runCatching {
+        file.inputStream().buffered().use { input ->
+            val signature = ByteArray(8)
+            var read = 0
+            while (read < signature.size) {
+                val n = input.read(signature, read, signature.size - read)
+                if (n < 0) return@use false
+                read += n
+            }
+            signature.contentEquals(byteArrayOf(0x52, 0x61, 0x72, 0x21, 0x1a, 0x07, 0x01, 0x00))
         }
+    }.getOrDefault(false)
+
+    private fun rarNeedsPassword(file: File): Boolean {
+        if (isRar5(file)) return false
         return try {
-            archive.use { a ->
-                if (a.isEncrypted) return@use true
-                val headers = try {
-                    a.fileHeaders
-                } catch (_: Exception) {
-                    return@use true
-                }
-                // 头部能列但内容为空，通常也是加密头（文件名被隐藏）
-                if (headers.isEmpty()) return@use file.length() > 0
-                // 只试最小的那个文件：既验证数据是否加密，又不至于为了检测去解压最大的文件
-                val probe = headers
-                    .filter { !it.isDirectory && it.fullUnpackSize > 0 }
-                    .minByOrNull { it.fullUnpackSize }
-                    ?: return@use false
+            RarArchive(file).use { a ->
                 try {
-                    // 真正解一个文件：数据加密的 RAR 在这一步才报错；输出丢掉不占内存
-                    a.extractFile(probe, discardStream())
-                    false
+                    if (a.isPasswordProtected) return@use true
                 } catch (_: Exception) {
-                    true
+                    // 加密头的 RAR4：不带密码连主头都解不开
+                    return@use file.length() > 0
                 }
+                // 头部能列但一个文件都没有，可能也是加密头把文件名藏了
+                val headers = runCatching { a.fileHeaders }.getOrNull()
+                headers.isNullOrEmpty() && file.length() > 0
             }
         } catch (_: Exception) {
-            true
+            false
         }
     }
 
@@ -169,21 +170,33 @@ object Archives {
         override fun write(buffer: ByteArray, offset: Int, length: Int) = Unit
     }
 
-    /** 校验口令是否正确：真正解开第一个文件，失败即认为密码不对。 */
+    /** 校验口令。7z 完整读最小非空文件并校验 CRC；RAR4 完整解出最小非空文件并验 CRC。 */
     fun verifyPassword(file: File, password: String): Boolean = runCatching {
         when (kindOf(file)) {
             Kind.ZIP -> ZipArchive.verifyPassword(file, password)
-            Kind.SEVEN_Z -> {
-                SevenZFile(file, password.toCharArray()).use { z ->
-                    val first = z.entries.firstOrNull { !it.isDirectory } ?: return@use true
-                    z.getInputStream(first).use { it.read() }
-                    true
-                }
+            Kind.SEVEN_Z -> SevenZFile(file, password.toCharArray()).use { z ->
+                val probe = z.entries
+                    .filter { !it.isDirectory && it.size > 0 }
+                    .minByOrNull { it.size } ?: return@use true
+                sevenZEntryCrcValid(z.getInputStream(probe), probe, maxBytes = Long.MAX_VALUE)
             }
             Kind.RAR -> {
+                if (isRar5(file)) return@runCatching false
                 RarArchive(file, password).use { a ->
-                    val first = a.fileHeaders.firstOrNull { !it.isDirectory } ?: return@use true
-                    a.extractFile(first, discardStream())
+                    val headers = try {
+                        a.fileHeaders
+                    } catch (_: Exception) {
+                        return@use false
+                    }
+                    // 加密头 + 错误密码时 junrar 会吞掉解密异常、只留下空文件表；
+                    // 不能把“没有文件”当成功，否则错误密码也会被放行。
+                    if (headers.isEmpty()) return@use file.length() <= 0
+                    // 保持压缩包里的原始顺序：RAR solid 包随机挑后面的条目会因缺少前置解压状态
+                    // 失败，把正确密码误判成错误密码。
+                    val probe = headers.firstOrNull { !it.isDirectory && it.fullUnpackSize > 0 }
+                        ?: return@use false
+                    // 真正解出这个文件（junrar 在结束时校验 CRC），失败即密码不对
+                    a.extractFile(probe, discardStream())
                     true
                 }
             }
@@ -268,6 +281,7 @@ object Archives {
         password: String?,
         onProgress: (Long, Long) -> Unit = { _, _ -> }
     ): List<FileRepo.ZipItem> {
+        if (isRar5(file)) throw IOException("暂不支持 RAR5 压缩包，目前仅支持 RAR4")
         val archive = if (password.isNullOrEmpty()) RarArchive(file) else RarArchive(file, password)
         return archive.use { a ->
             val list = ArrayList<FileRepo.ZipItem>()
@@ -525,6 +539,7 @@ object Archives {
         password: String?,
         policy: ConflictPolicy
     ): File? {
+        if (isRar5(file)) throw IOException("暂不支持 RAR5 压缩包，目前仅支持 RAR4")
         val archive = if (password.isNullOrEmpty()) RarArchive(file) else RarArchive(file, password)
         return archive.use { a ->
             for (h in a.fileHeaders) {
@@ -545,6 +560,7 @@ object Archives {
         password: String?,
         onProgress: (String, Int, Int) -> Unit
     ): Int {
+        if (isRar5(file)) throw IOException("暂不支持 RAR5 压缩包，目前仅支持 RAR4")
         val archive = if (password.isNullOrEmpty()) RarArchive(file) else RarArchive(file, password)
         return archive.use { a ->
             var count = 0
