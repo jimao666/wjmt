@@ -58,7 +58,12 @@ object ArchiveEdit {
      * [names] 里的目录会连同其下所有条目一起删掉（`assets` 连同它下面的全部条目），
      * 否则删完目录还会剩下半截内容。调用方传进来的名字不带结尾斜杠。
      */
-    fun zipDelete(zip: File, names: Set<String>, backup: Boolean = false): Boolean {
+    fun zipDelete(
+        zip: File,
+        names: Set<String>,
+        backup: Boolean = false,
+        onProgress: (name: String, done: Long, total: Long) -> Unit = { _, _, _ -> }
+    ): Boolean {
         if (names.isEmpty()) return false
         // 目录名同时按「目录条目」和「前缀」两种形式投递，rewriteZip 两边都能命中
         val drop = LinkedHashSet<String>()
@@ -68,7 +73,10 @@ object ArchiveEdit {
             drop.add(name)
             drop.add("$name/")
         }
-        return rewriteZip(zip, drop = drop, rename = emptyMap(), replaced = emptyMap(), additions = emptyList(), backup = backup)
+        return rewriteZip(
+            zip, drop = drop, rename = emptyMap(), replaced = emptyMap(),
+            additions = emptyList(), backup = backup, onProgress = onProgress
+        )
     }
 
     fun zipRename(zip: File, oldName: String, newName: String, backup: Boolean = false): Boolean {
@@ -104,14 +112,20 @@ object ArchiveEdit {
      * 写入单个条目。优先增量更新；增量失败回退到全量重写。
      * 增量更新在临时副本上进行，失败不会破坏原包。
      */
-    fun zipPut(zip: File, entryName: String, bytes: ByteArray, backup: Boolean = false): Boolean {
+    fun zipPut(
+        zip: File,
+        entryName: String,
+        bytes: ByteArray,
+        backup: Boolean = false,
+        onProgress: (name: String, done: Long, total: Long) -> Unit = { _, _, _ -> }
+    ): Boolean {
         if (isEncrypted(zip)) return false
         if (backup) backup(zip)
         if (tryIncrementalPut(zip, entryName, bytes)) return true
         return rewriteZip(
             zip, drop = emptySet(), rename = emptyMap(),
             replaced = mapOf(entryName to bytes), additions = emptyList(),
-            backup = false
+            backup = false, onProgress = onProgress
         )
     }
 
@@ -187,18 +201,44 @@ object ArchiveEdit {
         }
     }
 
-    fun zipAdd(zip: File, sources: List<File>, targetPrefix: String = "", backup: Boolean = false): Int {
+    fun zipAdd(
+        zip: File,
+        sources: List<File>,
+        targetPrefix: String = "",
+        backup: Boolean = false,
+        onProgress: (name: String, done: Long, total: Long) -> Unit = { _, _, _ -> },
+        level: Int = 6
+    ): Int {
         if (sources.isEmpty() || isEncrypted(zip)) return 0
         val destPath = runCatching { zip.canonicalPath }.getOrDefault(zip.absolutePath)
         val entries = ArrayList<Pair<String, File>>()
         val prefix = if (targetPrefix.isBlank()) "" else targetPrefix.trimEnd('/') + "/"
         for (src in sources) collect(src, prefix + src.name, entries, destPath, 0)
         if (entries.isEmpty()) return 0
-        val ok = rewriteZipStream(
-            zip, drop = emptySet(), rename = emptyMap(),
-            replaced = emptyMap(), additions = entries, backup = backup
-        )
+        val ok = zipAddEntries(zip, entries, backup = backup, onProgress = onProgress, level = level)
         return if (ok) entries.size else 0
+    }
+
+    /**
+     * 按已确定的条目表写入压缩包。
+     *
+     * [drop] 是要先移除的同名旧条目（包括 `dir/` 这种目录前缀），
+     * [entries] 里的新条目会覆盖压缩包内同名的旧条目 —— 「全部替换」就是靠这个生效的。
+     */
+    fun zipAddEntries(
+        zip: File,
+        entries: List<Pair<String, File>>,
+        drop: Set<String> = emptySet(),
+        backup: Boolean = false,
+        onProgress: (name: String, done: Long, total: Long) -> Unit = { _, _, _ -> },
+        level: Int = 6
+    ): Boolean {
+        if (entries.isEmpty() || isEncrypted(zip)) return false
+        return rewriteZipStream(
+            zip, drop = drop, rename = emptyMap(),
+            replaced = emptyMap(), additions = entries, backup = backup,
+            onProgress = onProgress, level = level
+        )
     }
 
     /** 直接按压缩包内路径添加字节条目。 */
@@ -235,7 +275,8 @@ object ArchiveEdit {
         rename: Map<String, String>,
         replaced: Map<String, ByteArray>,
         additions: List<Pair<String, ByteArray>>,
-        backup: Boolean
+        backup: Boolean,
+        onProgress: (name: String, done: Long, total: Long) -> Unit = { _, _, _ -> }
     ): Boolean {
         if (isEncrypted(zip)) return false
         val parent = zip.parentFile ?: return false
@@ -247,12 +288,18 @@ object ArchiveEdit {
                 ZipOutputStream(BufferedOutputStream(FileOutputStream(temp), 64 * 1024)).use { out ->
                     val used = HashSet<String>()
                     val droppedPrefixes = drop.filter { it.endsWith("/") }
+                    val total = zf.size().toLong() + replaced.size + additions.size
+                    var done = 0L
+                    fun progress(name: String) {
+                        done++
+                        onProgress(name, done, total.coerceAtLeast(1L))
+                    }
                     for (entry in zf.entries()) {
                         val name = entry.name
-                        if (name in drop) continue
-                        if (droppedPrefixes.any { name.startsWith(it) && name != it }) continue
+                        if (name in drop) { progress(name); continue }
+                        if (droppedPrefixes.any { name.startsWith(it) && name != it }) { progress(name); continue }
                         val target = rename[name] ?: name
-                        if (!used.add(target)) continue
+                        if (!used.add(target)) { progress(name); continue }
                         val newEntry = ZipEntry(target).apply { time = entry.time }
                         out.putNextEntry(newEntry)
                         if (!entry.isDirectory) {
@@ -264,19 +311,22 @@ object ArchiveEdit {
                             }
                         }
                         out.closeEntry()
+                        progress(target)
                     }
                     for ((name, bytes) in replaced) {
-                        if (used.contains(name)) continue
+                        if (used.contains(name)) { progress(name); continue }
                         out.putNextEntry(ZipEntry(name))
                         out.write(bytes)
                         out.closeEntry()
                         used.add(name)
+                        progress(name)
                     }
                     for ((name, bytes) in additions) {
-                        if (!used.add(name)) continue
+                        if (!used.add(name)) { progress(name); continue }
                         out.putNextEntry(ZipEntry(name))
                         out.write(bytes)
                         out.closeEntry()
+                        progress(name)
                     }
                 }
             }
@@ -293,7 +343,9 @@ object ArchiveEdit {
         rename: Map<String, String>,
         replaced: Map<String, ByteArray>,
         additions: List<Pair<String, File>>,
-        backup: Boolean
+        backup: Boolean,
+        onProgress: (name: String, done: Long, total: Long) -> Unit = { _, _, _ -> },
+        level: Int = 6
     ): Boolean {
         if (isEncrypted(zip)) return false
         val parent = zip.parentFile ?: return false
@@ -303,14 +355,26 @@ object ArchiveEdit {
         runCatching {
             ZipFile(zip).use { zf ->
                 ZipOutputStream(BufferedOutputStream(FileOutputStream(temp), 64 * 1024)).use { out ->
+                    // 压缩级别：0 存储 / 1 快速 / 6 标准 / 9 极限（与弹窗里的四档对应）
+                    runCatching { out.setLevel(level.coerceIn(0, 9)) }
                     val used = HashSet<String>()
                     val droppedPrefixes = drop.filter { it.endsWith("/") }
+                    // 新条目里已经包含的同名旧条目直接跳过，后面统一写入新内容
+                    val replacing = HashSet<String>()
+                    for ((name, _) in additions) replacing.add(name)
+                    val total = zf.size().toLong() + additions.size
+                    var done = 0L
+                    fun progress(name: String) {
+                        done++
+                        onProgress(name, done, total.coerceAtLeast(1L))
+                    }
                     for (entry in zf.entries()) {
                         val name = entry.name
-                        if (name in drop) continue
-                        if (droppedPrefixes.any { name.startsWith(it) && name != it }) continue
+                        if (name in drop) { progress(name); continue }
+                        if (droppedPrefixes.any { name.startsWith(it) && name != it }) { progress(name); continue }
+                        if (name in replacing) { progress(name); continue }
                         val target = rename[name] ?: name
-                        if (!used.add(target)) continue
+                        if (!used.add(target)) { progress(name); continue }
                         val newEntry = ZipEntry(target).apply { time = entry.time }
                         out.putNextEntry(newEntry)
                         if (!entry.isDirectory) {
@@ -319,12 +383,14 @@ object ArchiveEdit {
                             else zf.getInputStream(entry).use { copy(it, out) }
                         }
                         out.closeEntry()
+                        progress(target)
                     }
                     for ((name, file) in additions) {
-                        if (!used.add(name) || !file.isFile) continue
+                        if (!used.add(name) || !file.isFile) { progress(name); continue }
                         out.putNextEntry(ZipEntry(name).apply { time = file.lastModified() })
                         BufferedInputStream(FileInputStream(file), 128 * 1024).use { input -> copy(input, out) }
                         out.closeEntry()
+                        progress(name)
                     }
                 }
             }
