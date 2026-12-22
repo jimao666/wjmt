@@ -137,7 +137,7 @@ object ArchiveEdit {
             val parent = zip.parentFile ?: return@runCatching false
             val temp = File(parent, ".${zip.name}.inc${System.nanoTime() % 1000}")
             try {
-                zip.copyTo(temp, overwrite = true)
+                linkOrCopy(zip, temp)
                 val zf = Z4File(temp)
                 val headers = zf.fileHeaders
                 if (headers.any { it.isEncrypted }) return@runCatching false
@@ -171,7 +171,7 @@ object ArchiveEdit {
         val parent = zip.parentFile ?: return false
         val temp = File(parent, ".${zip.name}.inc${System.nanoTime() % 1000}")
         return try {
-            zip.copyTo(temp, overwrite = true)
+            linkOrCopy(zip, temp)
             val zf = Z4File(temp)
             val headers = zf.fileHeaders
             if (headers.any { it.isEncrypted }) {
@@ -287,17 +287,22 @@ object ArchiveEdit {
             ZipFile(zip).use { zf ->
                 ZipOutputStream(BufferedOutputStream(FileOutputStream(temp), 64 * 1024)).use { out ->
                     val used = HashSet<String>()
-                    val droppedPrefixes = drop.filter { it.endsWith("/") }
+                    val droppedPrefixes = drop.filter { it.endsWith("/") }.toHashSet()
                     val total = zf.size().toLong() + replaced.size + additions.size
                     var done = 0L
+                    var lastProgressTs = 0L
                     fun progress(name: String) {
                         done++
-                        onProgress(name, done, total.coerceAtLeast(1L))
+                        val now = System.currentTimeMillis()
+                        if (done == total || now - lastProgressTs >= 60) {
+                            lastProgressTs = now
+                            onProgress(name, done, total.coerceAtLeast(1L))
+                        }
                     }
                     for (entry in zf.entries()) {
                         val name = entry.name
                         if (name in drop) { progress(name); continue }
-                        if (droppedPrefixes.any { name.startsWith(it) && name != it }) { progress(name); continue }
+                        if (underDroppedPrefix(name, droppedPrefixes)) { progress(name); continue }
                         val target = rename[name] ?: name
                         if (!used.add(target)) { progress(name); continue }
                         val newEntry = ZipEntry(target).apply { time = entry.time }
@@ -358,20 +363,25 @@ object ArchiveEdit {
                     // 压缩级别：0 存储 / 1 快速 / 6 标准 / 9 极限（与弹窗里的四档对应）
                     runCatching { out.setLevel(level.coerceIn(0, 9)) }
                     val used = HashSet<String>()
-                    val droppedPrefixes = drop.filter { it.endsWith("/") }
+                    val droppedPrefixes = drop.filter { it.endsWith("/") }.toHashSet()
                     // 新条目里已经包含的同名旧条目直接跳过，后面统一写入新内容
                     val replacing = HashSet<String>()
                     for ((name, _) in additions) replacing.add(name)
                     val total = zf.size().toLong() + additions.size
                     var done = 0L
+                    var lastProgressTs = 0L
                     fun progress(name: String) {
                         done++
-                        onProgress(name, done, total.coerceAtLeast(1L))
+                        val now = System.currentTimeMillis()
+                        if (done == total || now - lastProgressTs >= 60) {
+                            lastProgressTs = now
+                            onProgress(name, done, total.coerceAtLeast(1L))
+                        }
                     }
                     for (entry in zf.entries()) {
                         val name = entry.name
                         if (name in drop) { progress(name); continue }
-                        if (droppedPrefixes.any { name.startsWith(it) && name != it }) { progress(name); continue }
+                        if (underDroppedPrefix(name, droppedPrefixes)) { progress(name); continue }
                         if (name in replacing) { progress(name); continue }
                         val target = rename[name] ?: name
                         if (!used.add(target)) { progress(name); continue }
@@ -398,6 +408,35 @@ object ArchiveEdit {
         }.onFailure { ok = false }
         if (!ok) temp.delete()
         return ok
+    }
+
+    /**
+     * 条目是否落在要删除的目录下。
+     *
+     * 逐级取父路径查哈希表（`a/b/c.txt` 依次查 `a/b/`、`a/`），
+     * 而不是每个条目都和所有前缀线性比较 —— 大压缩包里删除/更新的主要耗时就在这里。
+     */
+    private fun underDroppedPrefix(name: String, prefixes: Set<String>): Boolean {
+        if (prefixes.isEmpty()) return false
+        var idx = name.lastIndexOf('/')
+        while (idx > 0) {
+            if (name.substring(0, idx + 1) in prefixes) return true
+            idx = name.lastIndexOf('/', idx - 1)
+        }
+        return false
+    }
+
+    /**
+     * 在临时副本上做增量写入时先「复制」原包。
+     *
+     * zip4j 是原地修改的，所以副本不能和原包共享 inode（不能硬链接），
+     * 否则写坏副本就等于写坏原包。这里是必要的安全成本。
+     */
+    private fun linkOrCopy(source: File, target: File) {
+        target.delete()
+        // 注意：zip4j 会「原地修改」副本，硬链接会连原包一起改，因此这里不能用硬链接；
+        // 直接复制是必要的。性能优化放在别处：减少重复列目录和进度回调。
+        source.copyTo(target, overwrite = true)
     }
 
     private fun copy(input: InputStream, out: OutputStream) {
