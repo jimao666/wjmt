@@ -154,7 +154,8 @@ sealed interface DialogKind {
     data class AddToArchive(
         val zip: File,
         val pane: Int,
-        val targetPrefix: String,
+        /** 目标压缩包所在栏的当前真实路径，仅用于在弹窗里显示 */
+        val archivePath: String,
         val sources: List<String>
     ) : DialogKind
     /** 解压目标选择：names=null 表示整个压缩包，非空表示压缩包内条目。 */
@@ -1009,7 +1010,7 @@ fun ArchiveLogPanel(
  */
 @Composable
 fun AddToArchiveDialog(
-    defaultPath: String,
+    archivePath: String,
     level: Int,
     mode: UpdateMode,
     onLevel: (Int) -> Unit,
@@ -1018,8 +1019,8 @@ fun AddToArchiveDialog(
     onConfirm: (path: String) -> Unit,
     onDismiss: () -> Unit
 ) {
-    // 打开时自动填入当前路径；用户改过之后再切换目录也不覆盖他的输入
-    var path by remember(defaultPath) { mutableStateOf(defaultPath) }
+    // 路径输入框默认留空（= 添加到当前压缩包目录）；下面单独显示压缩包路径
+    var path by remember(archivePath) { mutableStateOf("") }
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = SunColors.Surface4,
@@ -1030,9 +1031,17 @@ fun AddToArchiveDialog(
                 SunTextField(
                     value = path,
                     onValueChange = { path = it },
-                    label = "路径",
+                    label = "路径（留空=当前压缩包目录）",
                     modifier = Modifier.fillMaxWidth(),
                     mono = true
+                )
+                Text(
+                    "压缩包：$archivePath",
+                    color = SunColors.TextTertiary,
+                    fontSize = 10.sp,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(top = 4.dp)
                 )
                 SectionLabel("压缩级别")
                 OptionCircles(
