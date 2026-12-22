@@ -127,21 +127,46 @@ object Archives {
      * 以及打开时直接抛密码类异常（RAR5 的加密头会这样）。
      */
     private fun rarNeedsPassword(file: File): Boolean {
+        // 无密码打开失败（RAR5 加密头会让构造直接抛异常）→ 需要密码。
+        // 不按异常文案过滤：junrar 的密码/加密头异常类型和文案随版本变化；
+        // 对 RAR 来说「无密码读不出来」最常见的原因就是需要口令。
+        val archive = try {
+            RarArchive(file)
+        } catch (_: Exception) {
+            return true
+        }
         return try {
-            RarArchive(file).use { archive ->
-                if (archive.isEncrypted) return@use true
-                // RAR 可能只给数据加密，头部仍然能列出来；真正读首个文件才能确认。
-                val first = archive.fileHeaders.firstOrNull { !it.isDirectory } ?: return@use false
+            archive.use { a ->
+                if (a.isEncrypted) return@use true
+                val headers = try {
+                    a.fileHeaders
+                } catch (_: Exception) {
+                    return@use true
+                }
+                // 头部能列但内容为空，通常也是加密头（文件名被隐藏）
+                if (headers.isEmpty()) return@use file.length() > 0
+                // 只试最小的那个文件：既验证数据是否加密，又不至于为了检测去解压最大的文件
+                val probe = headers
+                    .filter { !it.isDirectory && it.fullUnpackSize > 0 }
+                    .minByOrNull { it.fullUnpackSize }
+                    ?: return@use false
                 try {
-                    archive.extractFile(first, java.io.ByteArrayOutputStream())
+                    // 真正解一个文件：数据加密的 RAR 在这一步才报错；输出丢掉不占内存
+                    a.extractFile(probe, discardStream())
                     false
-                } catch (err: Exception) {
-                    isPasswordError(err)
+                } catch (_: Exception) {
+                    true
                 }
             }
-        } catch (err: Exception) {
-            isPasswordError(err)
+        } catch (_: Exception) {
+            true
         }
+    }
+
+    /** 只接收不保存的输出流，用于探测能否解密而不占内存。 */
+    private fun discardStream(): OutputStream = object : OutputStream() {
+        override fun write(value: Int) = Unit
+        override fun write(buffer: ByteArray, offset: Int, length: Int) = Unit
     }
 
     /** 校验口令是否正确：真正解开第一个文件，失败即认为密码不对。 */
@@ -158,11 +183,7 @@ object Archives {
             Kind.RAR -> {
                 RarArchive(file, password).use { a ->
                     val first = a.fileHeaders.firstOrNull { !it.isDirectory } ?: return@use true
-                    val sink = object : java.io.OutputStream() {
-                        override fun write(value: Int) = Unit
-                        override fun write(buffer: ByteArray, offset: Int, length: Int) = Unit
-                    }
-                    a.extractFile(first, sink)
+                    a.extractFile(first, discardStream())
                     true
                 }
             }
