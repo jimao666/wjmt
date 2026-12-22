@@ -65,6 +65,17 @@ object ZipArchive {
 
     private fun normalizeEntryName(name: String): String = name.replace('\\', '/').trimStart('/')
 
+    /** 去掉上层目录：`iapp/mm/wj/a.txt` + `iapp/mm` -> `wj/a.txt`。 */
+    private fun stripEntryPrefix(name: String, prefix: String): String {
+        val clean = normalizeEntryName(prefix).trim('/')
+        if (clean.isEmpty()) return name
+        return when {
+            name.trimEnd('/') == clean -> name.substringAfterLast('/')
+            name.startsWith("$clean/") -> name.removePrefix("$clean/")
+            else -> name
+        }
+    }
+
     fun items(file: File, password: String? = null): List<Item> = headers(file, password).map { h ->
         Item(
             name = normalizeEntryName(h.fileName),
@@ -139,7 +150,12 @@ object ZipArchive {
         password: String? = null,
         onProgress: (Progress) -> Unit = {},
         onFile: (File) -> Unit = {},
-        isCancelled: () -> Boolean = { false }
+        isCancelled: () -> Boolean = { false },
+        /**
+         * 去掉的上层目录：从包里复制 `iapp/mm/wj` 时传 `iapp/mm`，
+         * 目标里得到的是 `wj/...`，而不是把整条父目录一起搬过去。
+         */
+        stripPrefix: String = ""
     ): List<File> {
         val zf = if (password.isNullOrEmpty()) Z4File(file) else Z4File(file, password.toCharArray())
         val all = zf.fileHeaders
@@ -175,7 +191,8 @@ object ZipArchive {
             if (isCancelled()) throw ArchiveCancelled()
             // ZIP 条目有时使用反斜杠分隔符；统一后再落盘，确保目录浏览与解压路径一致。
             val normalizedName = normalizeEntryName(header.fileName)
-            val target = safeTarget(destDir, normalizedName)
+            val rel = stripEntryPrefix(normalizedName, stripPrefix)
+            val target = safeTarget(destDir, rel)
                 ?: throw IOException("非法条目路径：${header.fileName}")
             target.parentFile?.mkdirs()
             onProgress(Progress(header.fileName, index, targets.size, doneBytes, totalBytes))
