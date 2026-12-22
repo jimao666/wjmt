@@ -1508,7 +1508,8 @@ Page.GodHand -> GodHandScreen(
                     confirmText = "打开",
                     onDismiss = { zipPasswordRequest = null; zipPasswordPromptOrigin = null },
                     onConfirm = { pw ->
-                        val pass = pw.trim()
+                        // 不要 trim：密码首尾空格也是密码的一部分
+                        val pass = pw
                         if (pass.isEmpty()) {
                             Toast.makeText(context, "请输入密码", Toast.LENGTH_SHORT).show()
                         } else {
