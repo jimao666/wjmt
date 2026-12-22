@@ -53,7 +53,7 @@ object Credits {
         Credit(false, "RikkaApps/Shizuku", "Shizuku", "为本应用提供免 Root 的 shell 通道，Android/data、obb 与根目录的读写依赖它。", "组件"),
         Credit(false, "iamr0s/Dhizuku", "Dhizuku", "提供设备所有者级别的安装与权限代理能力。", "组件"),
         Credit(false, "caverock/androidsvg", "AndroidSVG", "图片查看器里的 SVG 渲染由这个项目完成。", "组件"),
-        Credit(false, "zhanghai/libarchive-android", "libarchive-android", "压缩包查看器的 RAR4 / RAR5 解包能力来自它（libarchive）。", "组件"),
+        Credit(false, "junrar/junrar", "junrar", "压缩包查看器的 RAR4 / RAR5 解包与密码解密能力来自它。", "组件"),
         Credit(false, "lingala/zip4j", "zip4j", "压缩包密码（AES-256 / ZipCrypto）的读写实现。", "组件"),
         Credit(false, "apache/commons-compress", "commons-compress", "7z / xz / bzip2 压缩格式的读写实现。", "组件"),
         Credit(false, "tukaani-project/xz", "XZ for Java", "xz 压缩格式的底层编解码。", "组件"),
@@ -201,4 +201,4 @@ object Credits {
             conn.disconnect()
         }
     }.getOrNull()
-}
+} 
