@@ -393,7 +393,15 @@ fun MainScreen(
     val page = pageStack.last()
     fun go(next: Page) {
         if (next == page) return
-        pageStack = if (next == Page.Files) listOf(Page.Files) else pageStack + next
+        // 查看器与编辑器是同一层的两种形态：从预览直接进编辑时替换栈顶，
+        // 不要压栈，否则返回一次只退到预览，看起来像两个页面重叠。
+        val replaceTop = next == Page.EditorPage && page == Page.ViewerPage ||
+            next == Page.ViewerPage && page == Page.EditorPage
+        pageStack = when {
+            next == Page.Files -> listOf(Page.Files)
+            replaceTop -> pageStack.dropLast(1) + next
+            else -> pageStack + next
+        }
     }
     fun goBack() {
         pageStack = if (pageStack.size > 1) pageStack.dropLast(1) else pageStack
@@ -431,6 +439,8 @@ fun MainScreen(
     val archivePreviews = remember { mutableMapOf<String, Pair<File, String>>() }
     // 打开加密压缩包时先要口令；输对了进包，输错了留在原地重试
     var zipPasswordRequest by remember { mutableStateOf<File?>(null) }
+    // 密码框是从「预览条目」触发的：输对后要先重试这次预览，而不是只把包打开
+    var zipPasswordPromptOrigin by remember { mutableStateOf<String?>(null) }
     var archivePendingWrite by remember { mutableStateOf<Pair<String, () -> Unit>?>(null) }
     var searchOpen by remember { mutableStateOf(false) }
     var storeDialog by remember { mutableStateOf<StorageDialog?>(null) }
@@ -602,7 +612,11 @@ fun MainScreen(
             return
         }
         viewer = null
-        if (page == Page.ViewerPage) goBack()
+        // 只弹掉查看器页本身；不要无条件 goBack，否则会把底下的编辑页/文件页一起退掉
+        if (page == Page.ViewerPage) {
+            pageStack = pageStack.dropLastWhile { it == Page.ViewerPage }
+                .ifEmpty { listOf(Page.Files) }
+        }
     }
 
     // 查看器兜底：个别查看器内部没有返回处理，这里保证一定能退出来
@@ -611,7 +625,9 @@ fun MainScreen(
     /** 显示一个查看器；底下已经有查看器时先压栈，返回可逐层退回 */
     fun showViewer(next: Viewer) {
         val current = viewer
-        if (current != null && (page == Page.ViewerPage || page == Page.EditorPage)) {
+        // 只在「查看器里再开查看器」时压栈；在编辑页打开预览属于换页面，
+        // 不应把旧 viewer 留在栈上，否则返回时会叠层。
+        if (current != null && page == Page.ViewerPage) {
             viewerStack = viewerStack + current
         }
         viewer = next
@@ -625,12 +641,9 @@ fun MainScreen(
      */
     fun openArchiveInPane(file: File) {
         // 加密包在双面板里也要能进：先要一次口令，其余和普通包完全一样。
-        val needsPassword = vm.archivePasswordOf(file) == null && runCatching {
-            com.suibian.sunfile.data.Archives.needsPassword(file) ||
-                (com.suibian.sunfile.data.Archives.kindOf(file) == com.suibian.sunfile.data.Archives.Kind.ZIP &&
-                    com.suibian.sunfile.data.ZipArchive.meta(file).encrypted)
-        }.getOrDefault(false)
-        if (needsPassword) {
+        // 注意这里不能把整个判断塞进一个 getOrDefault(false)：7z / rar 的检测会抛
+        // 密码相关异常，一旦被吞掉就变成「不需要密码」，进去自然是空的。
+        if (vm.archivePasswordOf(file) == null && archiveNeedsPassword(file)) {
             zipPasswordRequest = file
             return
         }
@@ -639,6 +652,19 @@ fun MainScreen(
         if (page == Page.ViewerPage || page == Page.EditorPage) backToFiles()
         vm.openArchive(file, active)
     }
+
+    /**
+     * 这个包是否需要口令才能打开。
+     *
+     * 按格式分开判断，每种都只捕获自己的异常：
+     * - ZIP：zip4j 的条目加密标记
+     * - 7z：列不出条目，或读首条报密码错
+     * - RAR：isEncrypted，或打开时抛密码异常
+     * 检测本身失败（比如文件损坏）时返回 false，让它按普通包去打开并显示具体错误。
+     */
+    private fun archiveNeedsPassword(file: File): Boolean = runCatching {
+        com.suibian.sunfile.data.Archives.needsPassword(file)
+    }.getOrDefault(false)
 
     fun openWith(file: File, mode: OpenMode, origin: Offset = Offset.Zero) {
         val ext = FileKinds.extensionOf(file)
@@ -753,13 +779,21 @@ fun MainScreen(
                     // 直接流式解压到私有缓存，避免 readEntry 的内存上限导致大文件被静默截断。
                     val dir = File(context.cacheDir, "archive-preview/${System.nanoTime()}")
                     dir.mkdirs()
-                    com.suibian.sunfile.data.Archives.extractEntry(zip, inner, dir)
+                    vm.readArchiveEntryForPreview(zip, inner, dir)
                 }
             }.onSuccess { preview ->
                 archivePreviews[preview.absolutePath] = zip to inner
                 openFromList(preview, origin)
             }
-                .onFailure { Toast.makeText(context, "无法预览压缩包条目：${it.message}", Toast.LENGTH_LONG).show() }
+                .onFailure { error ->
+                    val required = error as? FileManagerViewModel.ArchivePasswordRequired
+                    if (required != null) {
+                        zipPasswordPromptOrigin = entry.path
+                        zipPasswordRequest = required.archive
+                    } else {
+                        Toast.makeText(context, "无法预览压缩包条目：${error.message}", Toast.LENGTH_LONG).show()
+                    }
+                }
         }
     }
 
@@ -770,11 +804,19 @@ fun MainScreen(
      * 更要紧的是它们铺的是实底色 —— 底下那层壁纸完全看不见。
      * 现在改成两个真正的 Page，赋完值由这两个 effect 推进返回栈。
      */
-    LaunchedEffect(viewer, page) {
-        if (viewer != null && page != Page.ViewerPage) go(Page.ViewerPage)
-    }
-    LaunchedEffect(editorTarget, page) {
-        if (editorTarget != null && page != Page.EditorPage) go(Page.EditorPage)
+    // 查看器与编辑器是互斥的两个页面：同一时刻只推进其中一个。
+    // 以前两个 effect 各自 go()，预览转编辑时会同时往栈里压 ViewerPage 和 EditorPage，
+    // 返回后两层叠在一起；这里让编辑器优先，并在切页时清掉另一边。
+    LaunchedEffect(viewer, editorTarget, page) {
+        if (editorTarget != null) {
+            if (viewer != null) {
+                viewer = null
+                viewerStack = emptyList()
+            }
+            if (page != Page.EditorPage) go(Page.EditorPage)
+        } else if (viewer != null && page != Page.ViewerPage) {
+            go(Page.ViewerPage)
+        }
     }
     // 编辑的是从压缩包解出来的预览副本时，记下它属于哪个包的哪个条目：
     // 关闭编辑器后就能按设置自动写回，或弹一次确认。
@@ -1074,8 +1116,11 @@ fun MainScreen(
                     Page.EditorPage -> {
                         val f = editorTarget
                         if (f == null) {
-                            // 页面栈里还留着编辑器，但目标文件被清掉了：直接回文件列表，避免白屏。
-                            LaunchedEffect(Unit) { backToFiles() }
+                            // 编辑器已关闭但页面还留着：只弹掉编辑页，保留底下的页面
+                            LaunchedEffect(Unit) {
+                                pageStack = pageStack.filterNot { it == Page.EditorPage }
+                                    .ifEmpty { listOf(Page.Files) }
+                            }
                         } else {
         // 编辑器
         editorTarget?.let { file ->
@@ -1099,8 +1144,8 @@ fun MainScreen(
                 onCompareRevision = { revision, current ->
                     editorVm.reset()
                     editorTarget = null
-                    if (page == Page.EditorPage) goBack()
-                    showViewer(Viewer.Compare(revision, current))
+                    // 从编辑页切到对比查看器：替换栈顶，不先 goBack（否则会把上一页一起退掉）
+                    viewer = Viewer.Compare(revision, current)
                 },
                 onClose = {
                     val pending = zipEdit
@@ -1141,11 +1186,9 @@ fun MainScreen(
                     vm.refreshAll()
                     // 只弹出编辑器页面：底下的压缩包/预览还在查看器栈里，
                     // 返回后原地恢复，不会出现「先空白再重建」的闪动。
-                    if (page == Page.EditorPage) {
-                        goBack()
-                        // 兜底：栈里若还有残留的编辑器页，直接回文件列表，避免白屏。
-                        if (pageStack.lastOrNull() == Page.EditorPage) backToFiles()
-                    }
+                    // 关掉编辑器只弹掉编辑页本身；下面若是文件列表就停在那里。
+                    pageStack = pageStack.filterNot { it == Page.EditorPage }
+                        .ifEmpty { listOf(Page.Files) }
                 }
             )
         }
@@ -1157,14 +1200,17 @@ fun MainScreen(
                         // 查看器整体包一层：所有查看器都能透出底下的壁纸
                         Box(Modifier.fillMaxSize().pageBackground()) {
                             if (viewer == null) {
-                                // 栈里还有一层就退回去，否则退出查看器页面
-                                LaunchedEffect(Unit) {
+                                // 正在进编辑器 / 已经不在查看器页时什么都不做；
+                                // 否则才处理「栈里还有一层就恢复，否则退出」。
+                                LaunchedEffect(editorTarget, page, pageStack.size) {
+                                    if (editorTarget != null) return@LaunchedEffect
+                                    if (pageStack.lastOrNull() != Page.ViewerPage) return@LaunchedEffect
                                     val back = viewerStack.lastOrNull()
                                     if (back != null) {
                                         viewerStack = viewerStack.dropLast(1)
                                         viewer = back
                                     } else {
-                                        goBack()
+                                        pageStack = pageStack.dropLast(1).ifEmpty { listOf(Page.Files) }
                                     }
                                 }
                             } else {
@@ -1191,10 +1237,10 @@ is Viewer.Web -> WebPreviewOverlay(
     file = v.file,
     onClose = { closeViewer() },
     onEdit = {
-        // 预览转编辑：先把查看器整条栈清掉，避免预览页和编辑页同时留在返回栈里
+        // 预览转编辑：清掉查看器，只留编辑器；页面切换交给 LaunchedEffect 统一处理，
+        // 这里不自己 backToFiles，避免把即将进入的编辑页也一起从栈里弹掉。
         viewer = null
         viewerStack = emptyList()
-        if (page == Page.ViewerPage) backToFiles()
         editorOrigin = Offset.Zero
         editorTarget = v.file
     }
@@ -1203,10 +1249,8 @@ is Viewer.Web -> WebPreviewOverlay(
                 file = v.file,
                 onClose = { closeViewer() },
                 onEditText = { f ->
-                    // 同样先退出预览页，否则编辑页会叠在预览页上面
                     viewer = null
                     viewerStack = emptyList()
-                    if (page == Page.ViewerPage) backToFiles()
                     editorOrigin = Offset.Zero
                     editorTarget = f
                 },
@@ -1462,7 +1506,7 @@ Page.GodHand -> GodHandScreen(
                     label = "${zip.name} 的口令",
                     initial = "",
                     confirmText = "打开",
-                    onDismiss = { zipPasswordRequest = null },
+                    onDismiss = { zipPasswordRequest = null; zipPasswordPromptOrigin = null },
                     onConfirm = { pw ->
                         val pass = pw.trim()
                         if (pass.isEmpty()) {
@@ -1474,9 +1518,20 @@ Page.GodHand -> GodHandScreen(
                             if (!ok) {
                                 Toast.makeText(context, "密码不正确", Toast.LENGTH_SHORT).show()
                             } else {
-                                // 密码先记下；真正的打开由 openArchiveInPane 统一做（会跳过再次询问）
                                 vm.setArchivePassword(zip, pass, refresh = false)
-                                openArchiveInPane(zip)
+                                val pending = zipPasswordPromptOrigin
+                                zipPasswordPromptOrigin = null
+                                if (pending != null) {
+                                    // 先完成用户本来要做的事：重新预览那个条目
+                                    val target = pane.entries.firstOrNull { it.path == pending }
+                                    if (target != null) {
+                                        openArchiveEntry(target, Offset.Zero)
+                                    } else {
+                                        openArchiveInPane(zip)
+                                    }
+                                } else {
+                                    openArchiveInPane(zip)
+                                }
                             }
                         }
                     }
