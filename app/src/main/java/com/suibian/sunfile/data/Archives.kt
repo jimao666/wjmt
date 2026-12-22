@@ -97,17 +97,21 @@ object Archives {
         return runCatching {
             SevenZFile(file).use { z ->
                 var checked = 0
+                var needs = false
                 for (e in z.entries) {
-                    if (e.isDirectory || e.size <= 0) continue
+                    if (e.isDirectory) continue
                     if (checked++ >= 8) break
                     try {
                         z.getInputStream(e).use { it.read() }
-                        return@use false
+                        break
                     } catch (err: Exception) {
-                        if (isPasswordError(err)) return@use true
+                        if (isPasswordError(err)) {
+                            needs = true
+                            break
+                        }
                     }
                 }
-                false
+                needs
             }
         }.getOrElse { err -> isPasswordError(err) }
     }
@@ -154,7 +158,10 @@ object Archives {
             Kind.RAR -> {
                 RarArchive(file, password).use { a ->
                     val first = a.fileHeaders.firstOrNull { !it.isDirectory } ?: return@use true
-                    val sink = java.io.ByteArrayOutputStream()
+                    val sink = object : java.io.OutputStream() {
+                        override fun write(value: Int) = Unit
+                        override fun write(buffer: ByteArray, offset: Int, length: Int) = Unit
+                    }
                     a.extractFile(first, sink)
                     true
                 }
