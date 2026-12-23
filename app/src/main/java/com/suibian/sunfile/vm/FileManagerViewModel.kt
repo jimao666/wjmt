@@ -1779,7 +1779,7 @@ class FileManagerViewModel(app: Application) : AndroidViewModel(app) {
 
     /** 流畅模式：只影响超大文件的编辑输入表现，不会删除或覆盖已有文字。 */
     fun setEditorSmoothMode(enabled: Boolean) {
-        if (prefs.editorSmoothMode == enabled) return
+        if (prefsStore.prefs.value.editorSmoothMode == enabled) return
         prefsStore.update { it.copy(editorSmoothMode = enabled) }
     }
 
