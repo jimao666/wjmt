@@ -92,7 +92,7 @@ fun parseFromMtsxAsync(raw: String, done: (SyntaxPlugin?) -> Unit) {
 }
 
 /** 首字符分桶的关键词查表；O(1) 命中，忽略大小写时统一小写。 */
-private class KeywordLookup(words: Collection<String>, private val ignoreCase: Boolean) {
+class KeywordLookup(words: Collection<String>, private val ignoreCase: Boolean) {
     private val buckets: Map<Char, Set<String>>
     init {
         val map = HashMap<Char, MutableSet<String>>()
@@ -371,20 +371,18 @@ object SyntaxTokenizer {
             var bestEnd = hi
             var shieldStart = hi
 
-            fun consider(r: Rule, a: Int, b: Int) {
-                if (b <= a) return
-                if (r.shield && a < shieldStart) shieldStart = a
-                if (!r.shield && shieldStart <= a) return
-                if (a < bestStart || (a == bestStart && best != null && r.priority > best.priority)) {
-                    best = r; bestStart = a; bestEnd = b
-                }
-            }
-
             // 1) 块规则（start-end 或带 children），逐条匹配
             for (r in ruleSet.blocks) {
                 val m = r.open.matcher(text).region(pos, hi).useAnchoringBounds(false)
                 if (!m.find()) continue
-                consider(r, m.start(), m.end())
+                val a = m.start(); val b = m.end()
+                if (b <= a) continue
+                if (r.shield) { if (a < shieldStart) shieldStart = a }
+                if (!r.shield && shieldStart <= a) continue
+                val cur = best
+                if (a < bestStart || (a == bestStart && cur != null && r.priority > cur.priority)) {
+                    best = r; bestStart = a; bestEnd = b
+                }
                 if (bestStart == pos) break
             }
             // 2) shield 单行（注释、字符串），逐条匹配
@@ -392,7 +390,13 @@ object SyntaxTokenizer {
                 for (r in ruleSet.shieldSingles) {
                     val m = r.open.matcher(text).region(pos, hi).useAnchoringBounds(false)
                     if (!m.find()) continue
-                    consider(r, m.start(), m.end())
+                    val a = m.start(); val b = m.end()
+                    if (b <= a) continue
+                    if (a < shieldStart) shieldStart = a
+                    val cur = best
+                    if (a < bestStart || (a == bestStart && cur != null && r.priority > cur.priority)) {
+                        best = r; bestStart = a; bestEnd = b
+                    }
                     if (bestStart == pos) break
                 }
             }
@@ -401,19 +405,28 @@ object SyntaxTokenizer {
                 for (batch in ruleSet.mergedPlain) {
                     val m = batch.pattern.matcher(text).region(pos, hi).useAnchoringBounds(false)
                     if (!m.find()) continue
-                    val a = m.start(); val b = m.end()
-                    if (b <= a || a >= shieldStart) continue
                     var br: Rule? = null
-                    var bStart = hi; var bEnd = hi
+                    var bStart = hi
+                    var bEnd = hi
                     for ((g, r) in batch.groupToRule) {
                         val gs = m.start(g)
                         if (gs < 0) continue
                         val ge = m.end(g)
+                        if (gs >= shieldStart) continue
                         if (gs < bStart || (gs == bStart && br != null && r.priority > br.priority)) {
                             br = r; bStart = gs; bEnd = ge
                         }
                     }
-                    if (br != null) consider(br, bStart, bEnd)
+                    val rr = br
+                    if (rr != null) {
+                        val a = bStart; val b = bEnd
+                        if (b > a) {
+                            val cur = best
+                            if (a < bestStart || (a == bestStart && cur != null && rr.priority > cur.priority)) {
+                                best = rr; bestStart = a; bestEnd = b
+                            }
+                        }
+                    }
                     if (bestStart == pos) break
                 }
             }
@@ -422,7 +435,13 @@ object SyntaxTokenizer {
                 for (r in ruleSet.plainSingles) {
                     val m = r.open.matcher(text).region(pos, hi).useAnchoringBounds(false)
                     if (!m.find()) continue
-                    consider(r, m.start(), m.end())
+                    val a = m.start(); val b = m.end()
+                    if (b <= a) continue
+                    if (shieldStart <= a) continue
+                    val cur = best
+                    if (a < bestStart || (a == bestStart && cur != null && r.priority > cur.priority)) {
+                        best = r; bestStart = a; bestEnd = b
+                    }
                     if (bestStart == pos) break
                 }
             }
@@ -434,7 +453,12 @@ object SyntaxTokenizer {
                     while (m.find()) {
                         if (lookup.contains(m.group())) {
                             val a = m.start(); val b = m.end()
-                            if (a < shieldStart) consider(r, a, b)
+                            if (a < shieldStart) {
+                                val cur = best
+                                if (a < bestStart || (a == bestStart && cur != null && r.priority > cur.priority)) {
+                                    best = r; bestStart = a; bestEnd = b
+                                }
+                            }
                             break
                         }
                     }
@@ -453,32 +477,32 @@ object SyntaxTokenizer {
                     }
                 }
             }
-            if (best == null) break
-            if (!best.shield && bestEnd > shieldStart) bestEnd = shieldStart
+            val chosen = best ?: break
+            if (!chosen.shield && bestEnd > shieldStart) bestEnd = shieldStart
             if (bestStart < pos || bestStart >= bestEnd || bestEnd > hi) break
             var end = bestEnd
             var innerEnd = end
             var quoteChar: Char? = null
-            val bestClose = best.close
+            val bestClose = chosen.close
             if (bestClose != null) {
                 val m = bestClose.matcher(text).region(bestEnd, hi).useAnchoringBounds(false)
                 if (m.find()) { innerEnd = m.start(); end = m.end() }
                 else {
                     innerEnd = hi; end = hi
-                    state.blockCommentRule = best
+                    state.blockCommentRule = chosen
                 }
-            } else if (best.single) {
+            } else if (chosen.single) {
                 quoteChar = when {
-                    best.open.pattern().contains("\"") -> '"'
-                    best.open.pattern().contains("'") -> '\''
+                    chosen.open.pattern().contains("\"") -> '"'
+                    chosen.open.pattern().contains("'") -> '\''
                     else -> null
                 }
             }
-            out.add(SyntaxToken(bestStart, end, best.scope))
+            out.add(SyntaxToken(bestStart, end, chosen.scope))
             if (quoteChar != null) {
                 state.quote = if (text.substring(bestStart, end).count { it == quoteChar } % 2 == 1) quoteChar else null
             }
-            if (best.children.isNotEmpty() && bestEnd < innerEnd && depth < MAX_DEPTH) {
+            if (chosen.children.isNotEmpty() && bestEnd < innerEnd && depth < MAX_DEPTH) {
                 scanRange(text, bestEnd, innerEnd, ruleSet, globalKeywords, word, out, state, depth + 1)
             }
             pos = end
