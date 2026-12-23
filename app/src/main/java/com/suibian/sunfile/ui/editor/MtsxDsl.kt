@@ -134,7 +134,9 @@ object MtsxDsl {
         require(raw.length <= 2_000_000)
         val roots = Reader(raw).all()
         val documents = roots.filter { it.kind == "obj" }
-        val main = documents.firstOrNull { it["name"]?.kind != "builtin" }
+        val main = documents.firstOrNull { doc ->
+            doc["name"]?.let { it.kind == "list" || it.kind == "str" || it.kind == "concat" } == true
+        }
         val defs = linkedMapOf<String, V>()
         for (doc in documents) {
             if (doc["name"]?.kind == "builtin") defs[doc["name"]!!.text] = doc["contains"] ?: V("list")
@@ -201,8 +203,14 @@ object MtsxDsl {
                 if (name.kind == "alias") { aliases[name.text] = name.children.first().text; continue }
                 if (name.kind != "str") continue
                 if (i < values.size && values[i].kind == "color") {
-                    val hex = values[i++].text.drop(1).let { h -> if (h.length in 3..4) h.map { "$it$it" }.joinToString("") else h }
-                    colors[name.text] = (if (hex.length == 6) "ff$hex" else hex).toLong(16).toInt()
+                    val raw = values[i++].text.drop(1)
+                    val hex = when (raw.length) {
+                        3, 4 -> raw.map { "$it$it" }.joinToString("")
+                        6, 8 -> raw
+                        1, 2 -> "$raw$raw$raw".let { rgb -> if (raw.length == 1) rgb + "ff" else rgb }
+                        else -> "$raw$raw$raw".take(6)
+                    }.let { h -> if (h.length == 6) "ff$h" else h }
+                    runCatching { colors[name.text] = hex.toLong(16).toInt() }
                     if (i < values.size && values[i].kind == "color") i++ // Existing model exposes only the light variant.
                 }
             }
