@@ -254,6 +254,9 @@ fun SettingsPage(
             SwitchRow("编辑器自动换行", prefs.editorWrap) {
                 apply { it.copy(editorWrap = !it.editorWrap) }
             }
+            SwitchRow("编辑器流畅模式", prefs.editorSmoothMode) {
+                apply { it.copy(editorSmoothMode = !it.editorSmoothMode) }
+            }
             SwitchRow("编辑器行号", prefs.editorLineNumbers) {
                 apply { it.copy(editorLineNumbers = !it.editorLineNumbers) }
             }
