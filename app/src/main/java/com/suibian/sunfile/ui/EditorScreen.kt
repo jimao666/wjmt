@@ -230,8 +230,6 @@ fun EditorOverlay(
     var wrap by remember(file) { mutableStateOf(prefs.editorWrap) }
     var lineNumbers by remember(file) { mutableStateOf(prefs.editorLineNumbers) }
     var smoothMode by remember(file) { mutableStateOf(prefs.editorSmoothMode) }
-    LaunchedEffect(prefs.editorWrap) { wrap = prefs.editorWrap }
-    LaunchedEffect(prefs.editorLineNumbers) { lineNumbers = prefs.editorLineNumbers }
     var giantToastShown by remember(file) { mutableStateOf(false) }
     var limitToastShown by remember(file) { mutableStateOf(false) }
     var manualLimitToastShown by remember(file) { mutableStateOf(false) }
@@ -749,6 +747,7 @@ fun EditorOverlay(
     }
 
     fun refreshSuggestions(tv: TextFieldValue, manual: Boolean = false) {
+        if (smoothMode || !prefs.editorCompletion || !tv.selection.collapsed) {
             completion = null
             return
         }
@@ -874,7 +873,7 @@ fun EditorOverlay(
         }
     }
 
-    BackHandler {
+    BackHandler(enabled = true) {
         when {
             showFloatMenu -> showFloatMenu = false
             showFind -> { showFind = false; replaceOpen = false }
@@ -1604,9 +1603,7 @@ val displayTotal = totalLines
                 requestKey = text.hashCode()
             )
         }
-        }
     }
-
     xiaojiBubble?.let { snippet ->
         Dialog(
             onDismissRequest = { xiaojiBubble = null },
@@ -1888,6 +1885,7 @@ val displayTotal = totalLines
             confirmButton = { TextButton(onClick = { pluginInfo = false }) { Text("关闭", color = SunColors.Accent, fontSize = 13.sp) } }
         )
     }
+}
 
 @Composable
 private fun BatchOperationDialog(
