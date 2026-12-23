@@ -1886,6 +1886,7 @@ val displayTotal = totalLines
         )
     }
 }
+}
 
 @Composable
 private fun BatchOperationDialog(
