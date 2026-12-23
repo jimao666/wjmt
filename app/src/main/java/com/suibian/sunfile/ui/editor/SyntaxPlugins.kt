@@ -30,7 +30,13 @@ data class SyntaxPlugin(
 data class SyntaxPattern(
     val match: String? = null, val start: String? = null, val end: String? = null,
     val scope: String = "", val builtin: String? = null, val include: String? = null,
-    val contains: List<SyntaxPattern> = emptyList()
+    val contains: List<SyntaxPattern> = emptyList(),
+    val group: String? = null,
+    val number: Boolean = false,
+    val keywords: List<String>? = null,
+    val childrenStyle: String? = null,
+    val mustMatchEnd: Boolean = false,
+    val priority: Int = 0
 )
 
 /** UTF-16 偏移，左闭右开，与 Compose 一致。 */
@@ -44,15 +50,23 @@ object SyntaxBuiltin {
 }
 
 private const val MAX_DEPTH = 32
-private const val MAX_CHUNK = 4096
+private const val MAX_CHUNK = 8192
+private const val PKG_SCAN_LIMIT = 40_000
+private const val MAX_HIGHLIGHT_LENGTH = 2_000_000
+private const val MAX_LINE_LENGTH = 20_000
+private const val MERGE_BATCH = 120
+
+private val NUMBER_REGEX =
+    """(?i)(?<![\w.])(?:0x[\da-f][\da-f_]*|0b[01][01_]*|(?:\d[\d_]*(?:\.[\d_]*)?|\.\d+)(?:e[+-]?[\d_]+)?)[lfd]?(?!\w)"""
+
 private val tokenPool = Executors.newFixedThreadPool(2)
 private val pluginPool = Executors.newFixedThreadPool(2)
 private fun onMain() = Looper.myLooper() == Looper.getMainLooper()
 
-/** 拒绝真正危险的嵌套量词，但允许 *? / +? 这类正常非贪婪写法 */
+/** 只拦真正危险的嵌套量词，不再误杀 *? / +? 非贪婪写法 */
 private fun safePattern(src: String, flags: Int = 0): Pattern? {
     if (src.length > 4000) return null
-    val bad = Regex("""(?:\((?:[^()]|\([^()]*\))*\)|\.|\[[^]]*\])[+*](?:[+*]|\{\d*,?\d*\})""")
+    val bad = Regex("""\((?:[^()]|\([^()]*\))*[+*]\)[+*]""")
     if (bad.containsMatchIn(src)) return null
     return runCatching { Pattern.compile(src, flags) }.getOrNull()
 }
@@ -66,8 +80,8 @@ private fun items(v: Any?): List<Any> = when (v) {
 
 // MT is a data DSL, not JavaScript. Parse without executing plugin code.
 fun parseFromMtsx(raw: String): SyntaxPlugin? {
-    val source = raw.removePrefix("\uFEFF").replace("\r\n", "\n").replace('\r', '\n')
-    return MtsxDsl.parse(source)
+    if (onMain()) return null
+    return MtsxDsl.parse(raw)
 }
 
 fun parseFromMtsxAsync(raw: String, done: (SyntaxPlugin?) -> Unit) {
@@ -77,17 +91,50 @@ fun parseFromMtsxAsync(raw: String, done: (SyntaxPlugin?) -> Unit) {
     }
 }
 
+/** 首字符分桶的关键词查表；O(1) 命中，忽略大小写时统一小写。 */
+private class KeywordLookup(words: Collection<String>, private val ignoreCase: Boolean) {
+    private val buckets: Map<Char, Set<String>>
+    init {
+        val map = HashMap<Char, MutableSet<String>>()
+        for (w in words) {
+            val key = if (ignoreCase) w.lowercase() else w
+            if (key.isNotEmpty()) map.getOrPut(key[0]) { HashSet() }.add(key)
+        }
+        buckets = map
+    }
+    fun contains(word: String): Boolean {
+        if (word.isEmpty()) return false
+        val key = if (ignoreCase) word.lowercase() else word
+        return buckets[key[0]]?.contains(key) == true
+    }
+}
+
+private val DUMMY_PATTERN = Pattern.compile("(?!)")
+
 object SyntaxTokenizer {
     data class Rule(
         val open: Pattern, val close: Pattern?, val scope: String,
         val children: List<SyntaxPattern>, val single: Boolean,
-        val shield: Boolean = scope.substringBefore('.').lowercase() in setOf("comment", "string")
+        val shield: Boolean = scope.substringBefore('.').lowercase() in setOf("comment", "string"),
+        val priority: Int = 0,
+        val keywords: KeywordLookup? = null
+    )
+
+    /** 单行 plain 规则的分批合并结果；每个 batch 用外层捕获组编号映射回 Rule。 */
+    private data class MergedBatch(val pattern: Pattern, val groupToRule: Map<Int, Rule>)
+
+    private data class RuleSet(
+        val blocks: List<Rule>,           // !single 或带 children 的块规则，逐条匹配
+        val shieldSingles: List<Rule>,    // single && shield，逐条匹配
+        val keywordRules: List<Rule>,     // keywordsToRegex 查表规则
+        val mergedPlain: List<MergedBatch>, // single && children.isEmpty() && !shield 的合并批
+        val plainSingles: List<Rule>      // 带 children 或未能合并的单行规则，逐条兜底
     )
 
     private val cacheLock = Any()
-    private val ruleCache = java.util.WeakHashMap<SyntaxPlugin, MutableMap<Int, List<Rule>>>()
+    private val ruleCache = java.util.WeakHashMap<SyntaxPlugin, MutableMap<Int, RuleSet>>()
 
-    private fun rulesOf(plugin: SyntaxPlugin, flags: Int): List<Rule> {
+    private fun rulesOf(plugin: SyntaxPlugin, flags: Int): RuleSet {
         synchronized(cacheLock) {
             ruleCache[plugin]?.get(flags)?.let { return it }
         }
@@ -99,12 +146,42 @@ object SyntaxTokenizer {
         return built
     }
 
-    private fun buildRules(plugin: SyntaxPlugin, flags: Int): List<Rule> {
+    private fun buildRules(plugin: SyntaxPlugin, flags: Int): RuleSet {
         fun expand(patterns: List<SyntaxPattern>, path: MutableSet<String>, depth: Int, budget: IntArray): List<Rule> {
             if (depth > MAX_DEPTH || budget[0] <= 0) return emptyList()
             val result = ArrayList<Rule>()
             for (x in patterns) {
                 if (--budget[0] < 0) break
+
+                // keywordsToRegex：DSL 已提取词表，走 O(1) 查表，不再用正则
+                if (x.keywords != null && x.keywords.isNotEmpty()) {
+                    val lookup = KeywordLookup(x.keywords, plugin.caseInsensitive)
+                    result.add(Rule(DUMMY_PATTERN, null, x.scope.ifBlank { "keyword" }, emptyList(), true, false, x.priority, lookup))
+                    continue
+                }
+
+                // number 匹配器：优先用 DSL 已生成的精确正则，缺失时回退内置数字正则
+                if (x.number || x.builtin == "JAVA_NUMBER" || x.builtin == "number") {
+                    val src = x.match ?: NUMBER_REGEX
+                    val re = safePattern(src, flags) ?: continue
+                    result.add(Rule(re, null, x.scope.ifBlank { "number" }, emptyList(), true, false, x.priority))
+                    continue
+                }
+
+                // group 匹配器：展开组内规则或引用 defines
+                if (x.group != null) {
+                    val key = x.group
+                    val nested = plugin.defines[key] ?: x.contains
+                    if (nested.isNotEmpty() && key !in path) {
+                        path.add(key)
+                        result.addAll(expand(nested, path, depth + 1, budget))
+                        path.remove(key)
+                    } else if (x.contains.isNotEmpty()) {
+                        result.addAll(expand(x.contains, path, depth + 1, budget))
+                    }
+                    continue
+                }
+
                 if (x.builtin != null || x.include != null) {
                     val name = x.builtin ?: x.include
                     if (name != null) {
@@ -117,19 +194,23 @@ object SyntaxTokenizer {
                         continue
                     }
                 }
-                if (x.builtin != null || x.include != null) continue
+
                 val single = x.match != null
                 val open = x.match ?: x.start
                 if (open.isNullOrEmpty()) {
-                    result.addAll(expand(if (x.match != null) emptyList() else x.contains, path, depth + 1, budget))
+                    if (x.contains.isNotEmpty()) result.addAll(expand(x.contains, path, depth + 1, budget))
                     continue
                 }
                 val openRe = safePattern(open, flags) ?: continue
                 val endSrc = if (single) null else x.end
-                if (endSrc.isNullOrEmpty()) continue
-                val closeRe = if (single) null else safePattern(endSrc, flags) ?: continue
-                result.add(Rule(openRe, closeRe, x.scope.ifBlank { "text" }, x.contains, single,
-                    x.scope.substringBefore('.').lowercase() in setOf("comment", "string")))
+                val closeRe = if (single) null else safePattern(endSrc ?: continue, flags) ?: continue
+                result.add(
+                    Rule(
+                        openRe, closeRe, x.scope.ifBlank { "text" }, x.contains, single,
+                        x.scope.substringBefore('.').lowercase() in setOf("comment", "string"),
+                        x.priority
+                    )
+                )
             }
             return result
         }
@@ -139,54 +220,114 @@ object SyntaxTokenizer {
             plugin.blockEnd?.takeIf { it.isNotEmpty() }?.let { be ->
                 val open = safePattern(Pattern.quote(bs))
                 val close = safePattern(Pattern.quote(be))
-                if (open != null && close != null) root.add(Rule(open, close, "comment", emptyList(), false, true))
+                if (open != null && close != null) root.add(Rule(open, close, "comment", emptyList(), false, true, 100))
             }
         }
         plugin.lineComment?.takeIf { it.isNotEmpty() }?.let { lc ->
             runCatching { Pattern.compile(Pattern.quote(lc) + "[^\r\n]*") }.getOrNull()?.let {
-                root.add(Rule(it, null, "comment", emptyList(), true, true))
+                root.add(Rule(it, null, "comment", emptyList(), true, true, 100))
             }
         }
         root.addAll(expand(plugin.patterns, hashSetOf(), 0, budget))
-        return root.sortedBy { if (it.shield) 0 else 1 }
+
+        val blocks = ArrayList<Rule>()
+        val shieldSingles = ArrayList<Rule>()
+        val keywordRules = ArrayList<Rule>()
+        val plainSingles = ArrayList<Rule>()
+        for (r in root) {
+            when {
+                r.keywords != null -> keywordRules.add(r)
+                !r.single -> blocks.add(r)
+                r.shield -> shieldSingles.add(r)
+                else -> plainSingles.add(r)
+            }
+        }
+        val mergeable = plainSingles.filter { it.children.isEmpty() }
+        val unmerged = ArrayList(plainSingles.filter { it.children.isNotEmpty() })
+        val (merged, leftovers) = mergeSingles(mergeable, flags)
+        unmerged.addAll(leftovers)
+        return RuleSet(blocks, shieldSingles, keywordRules, merged, unmerged)
     }
 
-    data class PieceState(var quote: Char? = null, var blockCommentRule: Rule? = null, var blockCommentRuleId: Int = -1) {
-        fun key() = "${quote ?: ""}|$blockCommentRuleId"
-        fun copy() = PieceState(quote, blockCommentRule, blockCommentRuleId)
+    /**
+     * 只合并 single && children.isEmpty() && !shield 的规则。
+     * 按优先级降序排列，每 MERGE_BATCH 条一批；命名组/超长规则跳过，退回逐条。
+     */
+    private fun mergeSingles(rules: List<Rule>, flags: Int): Pair<List<MergedBatch>, List<Rule>> {
+        val out = ArrayList<MergedBatch>()
+        val leftovers = ArrayList<Rule>()
+        val eligible = ArrayList<Rule>()
+        for (r in rules) {
+            val src = r.open.pattern()
+            if (src.length > 2000 || src.contains("(?<") || src.contains("(?'")) leftovers.add(r)
+            else eligible.add(r)
+        }
+        val sorted = eligible.sortedWith(compareByDescending<Rule> { it.priority }.thenBy { it.open.pattern().length })
+        var i = 0
+        while (i < sorted.size) {
+            val sb = StringBuilder("(?:")
+            val groupToRule = LinkedHashMap<Int, Rule>()
+            var groupIndex = 1
+            var count = 0
+            var first = true
+            while (i < sorted.size && count < MERGE_BATCH) {
+                val r = sorted[i]
+                val src = r.open.pattern()
+                val inner = r.open.matcher("").groupCount()
+                if (!first) sb.append('|')
+                first = false
+                sb.append('(').append(src).append(')')
+                groupToRule[groupIndex] = r
+                groupIndex += 1 + inner
+                count++
+                i++
+            }
+            sb.append(')')
+            val p = runCatching { Pattern.compile(sb.toString(), flags) }.getOrNull()
+            if (p != null) out.add(MergedBatch(p, groupToRule))
+            else leftovers.addAll(groupToRule.values)
+        }
+        return out to leftovers
     }
 
-    private data class ScanState(var quote: Char? = null, var quoteRule: Rule? = null, var blockCommentRule: Rule? = null, var blockCommentRuleId: Int = -1)
+    data class PieceState(var quote: Char? = null, var blockCommentRule: Rule? = null) {
+        fun key(): String {
+            val r = blockCommentRule ?: return "${quote ?: ""}|"
+            return "${quote ?: ""}|${r.scope}|${r.open.pattern()}|${r.close?.pattern() ?: ""}"
+        }
+        fun copy() = PieceState(quote, blockCommentRule)
+    }
+
+    private data class ScanState(
+        var quote: Char? = null,
+        var blockCommentRule: Rule? = null
+    )
 
     fun tokenize(text: String, plugin: SyntaxPlugin, initial: PieceState = PieceState()): List<SyntaxToken> {
         if (onMain()) return emptyList()
         return runCatching {
             val flags = Pattern.MULTILINE or if (plugin.caseInsensitive) (Pattern.CASE_INSENSITIVE or Pattern.UNICODE_CASE) else 0
-            val rules = rulesOf(plugin, flags)
-            val keywords = plugin.keywords.map { if (plugin.caseInsensitive) it.lowercase() else it }.toHashSet()
+            val ruleSet = rulesOf(plugin, flags)
+            val globalKeywords = if (plugin.keywords.isEmpty()) null else KeywordLookup(plugin.keywords, plugin.caseInsensitive)
             val word = Pattern.compile("[\\p{L}\\p{N}_]+")
             val tokens = ArrayList<SyntaxToken>()
-            val state = ScanState(initial.quote, null, initial.blockCommentRule)
-            state.blockCommentRuleId = initial.blockCommentRuleId
+            val state = ScanState(initial.quote, initial.blockCommentRule)
             var lineStart = 0
             while (lineStart <= text.length) {
                 val nl = text.indexOf('\n', lineStart)
                 val lineEnd = if (nl < 0) text.length else nl
-                val list = ArrayList<SyntaxToken>()
-                scanRange(text, lineStart, lineEnd, rules, keywords, word, list, state, 0)
-                tokens.addAll(list)
+                scanRange(text, lineStart, lineEnd, ruleSet, globalKeywords, word, tokens, state, 0)
                 if (nl < 0) break
                 lineStart = nl + 1
             }
             initial.quote = state.quote
             initial.blockCommentRule = state.blockCommentRule
-            initial.blockCommentRuleId = state.blockCommentRuleId
             tokens.filter { it.start >= 0 && it.start < it.end && it.end <= text.length }.sortedBy { it.start }
         }.getOrElse { emptyList() }
     }
 
     private fun scanRange(
-        text: String, lo: Int, hi: Int, rules: List<Rule>, keywords: Set<String>,
+        text: String, lo: Int, hi: Int, ruleSet: RuleSet, globalKeywords: KeywordLookup?,
         word: Pattern, out: MutableList<SyntaxToken>, state: ScanState, depth: Int
     ) {
         if (lo >= hi || depth > MAX_DEPTH) return
@@ -196,17 +337,15 @@ object SyntaxTokenizer {
             val close = carried.close
             if (close == null) {
                 state.blockCommentRule = null
-                state.blockCommentRuleId = -1
             } else {
                 val m = close.matcher(text).region(pos, hi).useAnchoringBounds(false)
                 if (m.find()) {
                     val stop = m.end()
-                    out.add(SyntaxToken(pos, stop, "comment"))
+                    out.add(SyntaxToken(pos, stop, carried.scope))
                     state.blockCommentRule = null
-                    state.blockCommentRuleId = -1
                     pos = stop
                 } else {
-                    out.add(SyntaxToken(pos, hi, "comment"))
+                    out.add(SyntaxToken(pos, hi, carried.scope))
                     return
                 }
             }
@@ -231,22 +370,87 @@ object SyntaxTokenizer {
             var bestStart = hi
             var bestEnd = hi
             var shieldStart = hi
-            for (r in rules) {
+
+            fun consider(r: Rule, a: Int, b: Int) {
+                if (b <= a) return
+                if (r.shield && a < shieldStart) shieldStart = a
+                if (!r.shield && shieldStart <= a) return
+                if (a < bestStart || (a == bestStart && best != null && r.priority > best.priority)) {
+                    best = r; bestStart = a; bestEnd = b
+                }
+            }
+
+            // 1) 块规则（start-end 或带 children），逐条匹配
+            for (r in ruleSet.blocks) {
                 val m = r.open.matcher(text).region(pos, hi).useAnchoringBounds(false)
                 if (!m.find()) continue
-                val a = m.start(); val b = m.end()
-                if (b <= a) continue
-                if (r.shield && a < shieldStart) shieldStart = a
-                if (!r.shield && shieldStart <= a) continue
-                if (a < bestStart || (a == bestStart && best == null)) { best = r; bestStart = a; bestEnd = b }
+                consider(r, m.start(), m.end())
                 if (bestStart == pos) break
             }
-            if (depth == 0 && keywords.isNotEmpty()) {
+            // 2) shield 单行（注释、字符串），逐条匹配
+            if (bestStart != pos) {
+                for (r in ruleSet.shieldSingles) {
+                    val m = r.open.matcher(text).region(pos, hi).useAnchoringBounds(false)
+                    if (!m.find()) continue
+                    consider(r, m.start(), m.end())
+                    if (bestStart == pos) break
+                }
+            }
+            // 3) 合并的单行 plain 规则
+            if (bestStart != pos && shieldStart > pos) {
+                for (batch in ruleSet.mergedPlain) {
+                    val m = batch.pattern.matcher(text).region(pos, hi).useAnchoringBounds(false)
+                    if (!m.find()) continue
+                    val a = m.start(); val b = m.end()
+                    if (b <= a || a >= shieldStart) continue
+                    var br: Rule? = null
+                    var bStart = hi; var bEnd = hi
+                    for ((g, r) in batch.groupToRule) {
+                        val gs = m.start(g)
+                        if (gs < 0) continue
+                        val ge = m.end(g)
+                        if (gs < bStart || (gs == bStart && br != null && r.priority > br.priority)) {
+                            br = r; bStart = gs; bEnd = ge
+                        }
+                    }
+                    if (br != null) consider(br, bStart, bEnd)
+                    if (bestStart == pos) break
+                }
+            }
+            // 4) 带 children 或未能合并的单行规则，逐条兜底
+            if (bestStart != pos) {
+                for (r in ruleSet.plainSingles) {
+                    val m = r.open.matcher(text).region(pos, hi).useAnchoringBounds(false)
+                    if (!m.find()) continue
+                    consider(r, m.start(), m.end())
+                    if (bestStart == pos) break
+                }
+            }
+            // 5) keywordsToRegex 查表规则
+            if (bestStart != pos && shieldStart > pos) {
+                for (r in ruleSet.keywordRules) {
+                    val lookup = r.keywords ?: continue
+                    val m = word.matcher(text).region(pos, hi)
+                    while (m.find()) {
+                        if (lookup.contains(m.group())) {
+                            val a = m.start(); val b = m.end()
+                            if (a < shieldStart) consider(r, a, b)
+                            break
+                        }
+                    }
+                    if (bestStart == pos) break
+                }
+            }
+            // 6) 全局 keywords 补充（SyntaxPlugin.keywords，目前 DSL 不设置，保留兼容）
+            if (depth == 0 && globalKeywords != null) {
                 val stop = if (best == null) hi else minOf(bestStart, shieldStart)
-                val m = word.matcher(text).region(pos, stop)
-                while (m.find()) {
-                    val s = m.group()
-                    if (s.lowercase() in keywords || s in keywords) out.add(SyntaxToken(m.start(), m.end(), "keyword"))
+                if (stop > pos) {
+                    val m = word.matcher(text).region(pos, stop)
+                    while (m.find()) {
+                        if (globalKeywords.contains(m.group())) {
+                            out.add(SyntaxToken(m.start(), m.end(), "keyword"))
+                        }
+                    }
                 }
             }
             if (best == null) break
@@ -262,17 +466,21 @@ object SyntaxTokenizer {
                 else {
                     innerEnd = hi; end = hi
                     state.blockCommentRule = best
-                    state.blockCommentRuleId = rules.indexOf(best)
                 }
             } else if (best.single) {
-                quoteChar = when { best.open.pattern().contains("\"") -> '"'; best.open.pattern().contains("'") -> '\''; else -> null }
+                quoteChar = when {
+                    best.open.pattern().contains("\"") -> '"'
+                    best.open.pattern().contains("'") -> '\''
+                    else -> null
+                }
             }
             out.add(SyntaxToken(bestStart, end, best.scope))
             if (quoteChar != null) {
                 state.quote = if (text.substring(bestStart, end).count { it == quoteChar } % 2 == 1) quoteChar else null
             }
-            if (best.children.isNotEmpty() && bestEnd < innerEnd && depth < MAX_DEPTH)
-                scanRange(text, bestEnd, innerEnd, rules, keywords, word, out, state, depth + 1)
+            if (best.children.isNotEmpty() && bestEnd < innerEnd && depth < MAX_DEPTH) {
+                scanRange(text, bestEnd, innerEnd, ruleSet, globalKeywords, word, out, state, depth + 1)
+            }
             pos = end
         }
     }
@@ -381,24 +589,7 @@ object SyntaxPlugins {
     private fun expandIncludes(p: SyntaxPlugin, all: List<SyntaxPlugin>): SyntaxPlugin {
         val defs = p.defines.toMutableMap()
         for (other in all) for ((k, v) in other.defines) if (k !in defs) defs[k] = v
-        // includes may reference definitions from another engine; resolve aliases in a small pass.
-        repeat(4) {
-            var added = false
-            for ((k, v) in defs.toList()) {
-                for (x in v) {
-                    val name = x.include ?: x.builtin ?: continue
-                    val target = name.removePrefix("#")
-                    if (target !in defs && target in otherDefs(all)) { defs[target] = otherDefs(all)[target]!!; added = true }
-                }
-            }
-            if (!added) return@repeat
-        }
         return p.copy(defines = defs)
-    }
-    private fun otherDefs(all: List<SyntaxPlugin>): Map<String, List<SyntaxPattern>> {
-        val out = HashMap<String, List<SyntaxPattern>>()
-        for (p in all) for ((k, v) in p.defines) if (k !in out) out[k] = v
-        return out
     }
 
     private fun load(context: Context): Index {
@@ -406,8 +597,7 @@ object SyntaxPlugins {
         val constants = linkedMapOf<String, Int>()
         fun register(p: SyntaxPlugin?) {
             if (p == null) return
-            // 重复 id 时保留后处理的定义，避免旧版资源覆盖用户自定义语法。
-            result[p.id] = p
+            if (p.id !in result) result[p.id] = p
             for ((k, v) in p.colorMap) if (k !in constants) constants[k] = v
         }
         val sources = ArrayList<Pair<String, () -> SyntaxPlugin?>>()
@@ -536,42 +726,35 @@ class IncrementalSyntaxTransformation(
             workerRunning = true
         }
         tokenPool.execute {
-            try {
-                while (true) {
-                    val snapshot: String
-                    val live = CancellationToken()
-                    synchronized(workerLock) {
-                        snapshot = requested.get() ?: ""
-                        if (snapshot.isEmpty()) {
-                            activeToken = null
-                            workerRunning = false
-                            return@execute
-                        }
-                        activeToken = live
-                    }
-                    val result = runCatching {
-                        val tokens = engine.tokenize(snapshot, live)
-                        if (live.isCancelled()) null
-                        else renderSyntaxTokensV2(snapshot, engine.lastPlugin, tokens, fallback)
-                    }.getOrNull()
-                    if (live.isCancelled()) continue
-                    val stale = synchronized(workerLock) { requested.get() != snapshot }
-                    if (stale) continue
-                    if (result != null) {
-                        Handler(Looper.getMainLooper()).post {
-                            if (requested.get() == snapshot) { rendered.value = result; readyTick.onReady() }
-                        }
-                    }
-                    synchronized(workerLock) {
-                        if (activeToken === live) activeToken = null
+            while (true) {
+                val latest: String
+                val live = CancellationToken()
+                synchronized(workerLock) {
+                    latest = requested.get() ?: ""
+                    if (latest.isEmpty()) {
+                        activeToken = null
                         workerRunning = false
+                        return@execute
+                    }
+                    activeToken = live
+                }
+                val result = runCatching {
+                    val tokens = engine.tokenize(latest, live)
+                    if (live.isCancelled()) null
+                    else renderSyntaxTokensV2(latest, engine.lastPlugin, tokens, fallback)
+                }.getOrNull()
+                val publish = synchronized(workerLock) {
+                    if (activeToken === live) activeToken = null
+                    if (!live.isCancelled() && requested.get() == latest && result != null) {
+                        workerRunning = false
+                        true
+                    } else false
+                }
+                if (publish) {
+                    Handler(Looper.getMainLooper()).post {
+                        if (requested.get() == latest) { rendered.value = result; readyTick.onReady() }
                     }
                     return@execute
-                }
-            } catch (_: Throwable) {
-                synchronized(workerLock) {
-                    activeToken = null
-                    workerRunning = false
                 }
             }
         }
@@ -599,7 +782,10 @@ class IncrementalHighlighter(private val plugin: SyntaxPlugin) {
     private val pkgImportRegex = Regex("""(?m)^\s*(package|import)\s+([A-Za-z0-9_.*]+)""")
 
     private fun augmentPackageImport(text: String, tokens: List<SyntaxToken>): List<SyntaxToken> {
-        val matches = pkgImportRegex.findAll(text).toList()
+        // 只扫文件头，避免大文件全量 findAll
+        val scanLen = minOf(text.length, PKG_SCAN_LIMIT)
+        val head = if (scanLen == text.length) text else text.substring(0, scanLen)
+        val matches = pkgImportRegex.findAll(head).toList()
         if (matches.isEmpty()) return tokens
         val extra = ArrayList<SyntaxToken>()
         val ranges = ArrayList<IntRange>()
@@ -622,16 +808,38 @@ class IncrementalHighlighter(private val plugin: SyntaxPlugin) {
         return (filtered + extra).sortedBy { it.start }
     }
 
+    private fun hasLongLine(text: String): Boolean {
+        var lineStart = 0
+        while (lineStart < text.length) {
+            val nl = text.indexOf('\n', lineStart)
+            val lineEnd = if (nl < 0) text.length else nl
+            if (lineEnd - lineStart > MAX_LINE_LENGTH) return true
+            if (nl < 0) break
+            lineStart = nl + 1
+        }
+        return false
+    }
+
     fun tokenize(text: String, token: CancellationToken = CancellationToken()): List<SyntaxToken> {
         if (onMain() || text === lastText) return lastTokens
         if (token.isCancelled()) return lastTokens
+        // 硬阈值或超长行：整体降级纯文本；普通大文件仍走 8K 分块增量高亮
+        if (text.length > MAX_HIGHLIGHT_LENGTH || hasLongLine(text)) {
+            lastText = text
+            lastTokens = emptyList()
+            pieces = emptyList()
+            pieceTokens = emptyList()
+            pieceInState = emptyList()
+            pieceOutState = emptyList()
+            return lastTokens
+        }
         val nextPieces = splitPieces(text)
         val outTokens = ArrayList<SyntaxToken>()
         val outPieceTokens = ArrayList<List<SyntaxToken>>()
         val outIn = ArrayList<String>()
         val outOut = ArrayList<SyntaxTokenizer.PieceState>()
         var state = SyntaxTokenizer.PieceState()
-        val oldIndex = HashMap<String, Int>(pieces.size * 2)
+        val oldIndex = HashMap<String, Int>()
         for (j in pieces.indices) {
             val p = pieces[j]
             oldIndex["${p.first}:${p.second - p.first}:${pieceInState[j]}"] = j
@@ -647,7 +855,7 @@ class IncrementalHighlighter(private val plugin: SyntaxPlugin) {
                 outPieceTokens.add(cached)
                 outTokens.addAll(cached)
                 state = pieceOutState[j].copy()
-                outOut.add(state)
+                outOut.add(state.copy())
                 continue
             }
             val local = SyntaxTokenizer.tokenize(part, plugin, state)
