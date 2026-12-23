@@ -16,7 +16,8 @@ data class AppPrefs(
     val autoCheckUpdate: Boolean = true,
     val openWith: Map<String, OpenMode> = emptyMap(),
     val editorFontSize: Int = 13,
-    val editorWrap: Boolean = false,
+    val editorWrap: Boolean = true,
+    val editorSmoothMode: Boolean = false,
     val editorLineNumbers: Boolean = true,
     val editorCompletion: Boolean = true,
     val bookmarks: List<String> = emptyList(),
@@ -177,7 +178,8 @@ class PrefsStore private constructor(context: Context) {
         autoCheckUpdate = sp.getBoolean("auto_check_update", true),
         openWith = decodeOpenWith(sp.getString("open_with", "") ?: ""),
         editorFontSize = sp.getInt("editor_font_size", 13).coerceIn(6, 40),
-        editorWrap = sp.getBoolean("editor_wrap", false),
+        editorWrap = sp.getBoolean("editor_wrap", true),
+        editorSmoothMode = sp.getBoolean("editor_smooth_mode", false),
         editorLineNumbers = sp.getBoolean("editor_line_numbers", true),
         editorCompletion = sp.getBoolean("editor_completion", true),
         bookmarks = (sp.getString("bookmarks", "") ?: "").split('\n').filter { it.isNotBlank() }.distinct(),
@@ -443,6 +445,7 @@ class PrefsStore private constructor(context: Context) {
             .putBoolean("auto_check_update", p.autoCheckUpdate)
             .putInt("editor_font_size", p.editorFontSize)
             .putBoolean("editor_wrap", p.editorWrap)
+            .putBoolean("editor_smooth_mode", p.editorSmoothMode)
             .putBoolean("editor_line_numbers", p.editorLineNumbers)
             .putBoolean("editor_completion", p.editorCompletion)
             .putString("open_with", encodeOpenWith(p.openWith))
