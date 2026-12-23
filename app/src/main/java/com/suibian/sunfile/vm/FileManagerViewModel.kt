@@ -1777,6 +1777,12 @@ class FileManagerViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /** 流畅模式：只影响超大文件的编辑输入表现，不会删除或覆盖已有文字。 */
+    fun setEditorSmoothMode(enabled: Boolean) {
+        if (prefs.editorSmoothMode == enabled) return
+        prefsStore.update { it.copy(editorSmoothMode = enabled) }
+    }
+
     /** 修改权限位（需要 root 才能作用于系统目录） */
     fun chmod(target: String, mode: String, onDone: (Boolean) -> Unit = {}) {
         viewModelScope.launch {
