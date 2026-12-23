@@ -66,8 +66,8 @@ private fun items(v: Any?): List<Any> = when (v) {
 
 // MT is a data DSL, not JavaScript. Parse without executing plugin code.
 fun parseFromMtsx(raw: String): SyntaxPlugin? {
-    if (onMain()) return null
-    return MtsxDsl.parse(raw)
+    val source = raw.removePrefix("\uFEFF").replace("\r\n", "\n").replace('\r', '\n')
+    return MtsxDsl.parse(source)
 }
 
 fun parseFromMtsxAsync(raw: String, done: (SyntaxPlugin?) -> Unit) {
@@ -126,7 +126,8 @@ object SyntaxTokenizer {
                 }
                 val openRe = safePattern(open, flags) ?: continue
                 val endSrc = if (single) null else x.end
-                val closeRe = if (single) null else safePattern(endSrc ?: continue, flags) ?: continue
+                if (endSrc.isNullOrEmpty()) continue
+                val closeRe = if (single) null else safePattern(endSrc, flags) ?: continue
                 result.add(Rule(openRe, closeRe, x.scope.ifBlank { "text" }, x.contains, single,
                     x.scope.substringBefore('.').lowercase() in setOf("comment", "string")))
             }
@@ -380,7 +381,24 @@ object SyntaxPlugins {
     private fun expandIncludes(p: SyntaxPlugin, all: List<SyntaxPlugin>): SyntaxPlugin {
         val defs = p.defines.toMutableMap()
         for (other in all) for ((k, v) in other.defines) if (k !in defs) defs[k] = v
+        // includes may reference definitions from another engine; resolve aliases in a small pass.
+        repeat(4) {
+            var added = false
+            for ((k, v) in defs.toList()) {
+                for (x in v) {
+                    val name = x.include ?: x.builtin ?: continue
+                    val target = name.removePrefix("#")
+                    if (target !in defs && target in otherDefs(all)) { defs[target] = otherDefs(all)[target]!!; added = true }
+                }
+            }
+            if (!added) return@repeat
+        }
         return p.copy(defines = defs)
+    }
+    private fun otherDefs(all: List<SyntaxPlugin>): Map<String, List<SyntaxPattern>> {
+        val out = HashMap<String, List<SyntaxPattern>>()
+        for (p in all) for ((k, v) in p.defines) if (k !in out) out[k] = v
+        return out
     }
 
     private fun load(context: Context): Index {
@@ -388,7 +406,8 @@ object SyntaxPlugins {
         val constants = linkedMapOf<String, Int>()
         fun register(p: SyntaxPlugin?) {
             if (p == null) return
-            if (p.id !in result) result[p.id] = p
+            // 重复 id 时保留后处理的定义，避免旧版资源覆盖用户自定义语法。
+            result[p.id] = p
             for ((k, v) in p.colorMap) if (k !in constants) constants[k] = v
         }
         val sources = ArrayList<Pair<String, () -> SyntaxPlugin?>>()
@@ -517,35 +536,42 @@ class IncrementalSyntaxTransformation(
             workerRunning = true
         }
         tokenPool.execute {
-            while (true) {
-                val latest: String
-                val live = CancellationToken()
-                synchronized(workerLock) {
-                    latest = requested.get() ?: ""
-                    if (latest.isEmpty()) {
-                        activeToken = null
-                        workerRunning = false
-                        return@execute
+            try {
+                while (true) {
+                    val snapshot: String
+                    val live = CancellationToken()
+                    synchronized(workerLock) {
+                        snapshot = requested.get() ?: ""
+                        if (snapshot.isEmpty()) {
+                            activeToken = null
+                            workerRunning = false
+                            return@execute
+                        }
+                        activeToken = live
                     }
-                    activeToken = live
-                }
-                val result = runCatching {
-                    val tokens = engine.tokenize(latest, live)
-                    if (live.isCancelled()) null
-                    else renderSyntaxTokensV2(latest, engine.lastPlugin, tokens, fallback)
-                }.getOrNull()
-                val publish = synchronized(workerLock) {
-                    if (activeToken === live) activeToken = null
-                    if (!live.isCancelled() && requested.get() == latest && result != null) {
+                    val result = runCatching {
+                        val tokens = engine.tokenize(snapshot, live)
+                        if (live.isCancelled()) null
+                        else renderSyntaxTokensV2(snapshot, engine.lastPlugin, tokens, fallback)
+                    }.getOrNull()
+                    if (live.isCancelled()) continue
+                    val stale = synchronized(workerLock) { requested.get() != snapshot }
+                    if (stale) continue
+                    if (result != null) {
+                        Handler(Looper.getMainLooper()).post {
+                            if (requested.get() == snapshot) { rendered.value = result; readyTick.onReady() }
+                        }
+                    }
+                    synchronized(workerLock) {
+                        if (activeToken === live) activeToken = null
                         workerRunning = false
-                        true
-                    } else false
-                }
-                if (publish) {
-                    Handler(Looper.getMainLooper()).post {
-                        if (requested.get() == latest) { rendered.value = result; readyTick.onReady() }
                     }
                     return@execute
+                }
+            } catch (_: Throwable) {
+                synchronized(workerLock) {
+                    activeToken = null
+                    workerRunning = false
                 }
             }
         }
@@ -605,7 +631,7 @@ class IncrementalHighlighter(private val plugin: SyntaxPlugin) {
         val outIn = ArrayList<String>()
         val outOut = ArrayList<SyntaxTokenizer.PieceState>()
         var state = SyntaxTokenizer.PieceState()
-        val oldIndex = HashMap<String, Int>()
+        val oldIndex = HashMap<String, Int>(pieces.size * 2)
         for (j in pieces.indices) {
             val p = pieces[j]
             oldIndex["${p.first}:${p.second - p.first}:${pieceInState[j]}"] = j
