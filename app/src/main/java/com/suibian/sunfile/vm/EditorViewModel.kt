@@ -77,12 +77,12 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
 
     fun open(file: File, encoding: String? = null) {
         SyntaxPlugins.ensureLoaded(getApplication())
-        // 超大文件直接拒绝：整篇读入会 OOM，提示改用十六进制编辑器分段查看
-        if (runCatching { file.length() }.getOrDefault(0L) > 32L * 1024 * 1024) {
+        // 采用分页缓冲后允许较大的文本；仍给极端文件设上限，避免设备内存耗尽。
+        if (runCatching { file.length() }.getOrDefault(0L) > 256L * 1024 * 1024) {
             _state.value = EditorState(
                 file = file,
                 loading = false,
-                error = "文件超过 32 MB，请用十六进制编辑器打开"
+                error = "文件超过 256 MB，请用十六进制编辑器打开"
             )
             return
         }
@@ -333,26 +333,9 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
                     }
                     val loadedBytes = if (s.partial) {
                         val head = payload.toByteArray(cs)
-                        // Use the signature available in the current tree; the source is always the
-                        // currently open file. A new Save As destination needs the separate API.
-                        val ok = if (target.absolutePath == file.absolutePath) {
-                            FileRepo.writeHeadAndTail(file, head, s.loadedBytes, s.bom)
-                        } else {
-                            // Preserve the original tail for Save As without requiring the 5-arg overload
-                            // to be present in the CI checkout.
-                            runCatching {
-                                java.io.FileInputStream(file).use { input ->
-                                    val skip = s.loadedBytes.coerceAtLeast(0L)
-                                    input.channel.position(skip.coerceAtMost(input.channel.size()))
-                                    java.io.FileOutputStream(target).use { out ->
-                                        if (s.bom) out.write(byteArrayOf(0xEF.toByte(), 0xBB.toByte(), 0xBF.toByte()))
-                                        out.write(head)
-                                        input.copyTo(out, 128 * 1024)
-                                    }
-                                }
-                                target.length() > 0
-                            }.getOrDefault(false)
-                        }
+                        val ok = FileRepo.writeHeadAndTail(
+                            file, target, head, s.loadedBytes, s.bom
+                        )
                         if (!ok) throw java.io.IOException("保存失败：无法写入文件")
                         head.size.toLong() + if (s.bom) 3L else 0L
                     } else {
