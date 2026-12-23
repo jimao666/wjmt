@@ -165,6 +165,32 @@ object MtsxDsl {
             }
             return result?.takeIf { it.length <= 100_000 }
         }
+        fun literalText(v: V?): String? = when (v?.kind) {
+            "str", "regex", "word" -> v.text
+            "concat" -> {
+                val sb = StringBuilder()
+                var ok = true
+                for (c in v.children) {
+                    val t = literalText(c)
+                    if (t == null) { ok = false; break }
+                    sb.append(t)
+                }
+                if (ok) sb.toString() else null
+            }
+            else -> null
+        }
+        fun keywordsOf(v: V?, depth: Int = 0): List<String>? {
+            if (v == null || depth > 8) return null
+            return when (v.kind) {
+                "call" -> if (v.text == "keywordsToRegex") {
+                    val parts = v.children.map { literalText(it) ?: return null }
+                    parts.flatMap { it.split(Regex("[\\s,|]+")) }.filter { it.isNotEmpty() }.distinct().sortedByDescending { it.length }
+                } else null
+                "concat" -> if (v.children.size == 1) keywordsOf(v.children[0], depth + 1) else null
+                "obj" -> keywordsOf(v["match"], depth + 1)
+                else -> null
+            }
+        }
         fun number(v: V): String {
             val modes = v["number"]!!.text.split('|').toSet()
             val sep = if ("_" in modes) "_?" else ""
@@ -191,9 +217,31 @@ object MtsxDsl {
             val scope = v["scope"]?.text ?: v["color"]?.text ?: v["0"]?.text.orEmpty()
             val builtin = v["builtin"]?.text
             val include = v["include"]?.text
-            val match = if (v["number"] != null) number(v) else regex(v["match"])
-            return listOf(SyntaxPattern(match = match, start = regex(v["start"]), end = regex(v["end"]), scope = if (v["number"] != null && scope.isEmpty()) "number" else scope,
-                builtin = builtin, include = include, contains = rules(v["contains"] ?: v["patterns"], depth + 1)))
+            val groupV = v["group"]
+            val group = when {
+                groupV == null -> null
+                groupV.kind == "str" || groupV.kind == "word" -> groupV.text.takeIf { it.isNotBlank() }
+                else -> null
+            }
+            // 内联 group（对象/列表）展开为普通 contains；命名 group 保留 key 交给分词器走 defines。
+            val inlineGroupContains = if (group == null && groupV != null && (groupV.kind == "obj" || groupV.kind == "list")) rules(groupV, depth + 1) else emptyList()
+            val numberField = v["number"]
+            val matchV = v["match"]
+            val keywords = if (numberField == null) keywordsOf(matchV) else null
+            val match = if (numberField != null) number(v) else regex(matchV)
+            val finalScope = if (numberField != null && scope.isEmpty()) "number" else scope
+            return listOf(SyntaxPattern(
+                match = match,
+                start = regex(v["start"]),
+                end = regex(v["end"]),
+                scope = finalScope,
+                builtin = builtin,
+                include = include,
+                group = group,
+                number = numberField != null,
+                keywords = keywords,
+                contains = inlineGroupContains + rules(v["contains"] ?: v["patterns"], depth + 1)
+            ))
         }
         val colors = linkedMapOf<String, Int>(); val aliases = linkedMapOf<String, String>()
         fun readColors(values: List<V>) {
