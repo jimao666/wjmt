@@ -50,6 +50,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.onFocusChanged
@@ -117,8 +118,8 @@ object XiaojiEntry {
 
 private const val AUTO_GROW_LIMIT = 256_000L
 private const val GIANT_LINE_LIMIT = 8_000
-private const val AUTO_DISPLAY_LIMIT = 8_000_000
-private const val MANUAL_DISPLAY_LIMIT = 16_000_000
+private const val AUTO_DISPLAY_LIMIT = 64_000_000
+private const val MANUAL_DISPLAY_LIMIT = 128_000_000
 private const val PAGE_MODE_THRESHOLD = 2_000_000
 private const val PAGE_LINES = 500
 private const val PAGE_MAX_CHARS = 100_000
@@ -206,6 +207,7 @@ fun EditorOverlay(
     vm: EditorViewModel,
     prefs: AppPrefs,
     onEditorPrefs: (Int?, Boolean?, Boolean?, Boolean?) -> Unit,
+    onSmoothMode: (Boolean) -> Unit = {},
     onOpenHex: (File) -> Unit,
     onCompareRevision: (File, File) -> Unit = { _, _ -> },
     onClose: () -> Unit
@@ -225,8 +227,11 @@ fun EditorOverlay(
     var fontSize by remember(file) { mutableIntStateOf(prefs.editorFontSize) }
     val liveFontSize by rememberUpdatedState(fontSize)
     var zoomPreview by remember { mutableFloatStateOf(1f) }
-    var wrap by remember(file) { mutableStateOf(true) }
+    var wrap by remember(file) { mutableStateOf(prefs.editorWrap) }
     var lineNumbers by remember(file) { mutableStateOf(prefs.editorLineNumbers) }
+    var smoothMode by remember(file) { mutableStateOf(prefs.editorSmoothMode) }
+    LaunchedEffect(prefs.editorWrap) { wrap = prefs.editorWrap }
+    LaunchedEffect(prefs.editorLineNumbers) { lineNumbers = prefs.editorLineNumbers }
     var giantToastShown by remember(file) { mutableStateOf(false) }
     var limitToastShown by remember(file) { mutableStateOf(false) }
     var manualLimitToastShown by remember(file) { mutableStateOf(false) }
@@ -450,7 +455,7 @@ fun EditorOverlay(
         if (editedLen() + chunk.length > cap) {
             if (manual && !manualLimitToastShown) {
                 manualLimitToastShown = true
-                Toast.makeText(context, "已达编辑器安全上限（16MB），无法继续载入", Toast.LENGTH_SHORT).show()
+                Toast.makeText(context, "已达编辑器安全上限（128MB），无法继续载入", Toast.LENGTH_SHORT).show()
             }
             return
         }
@@ -524,6 +529,15 @@ fun EditorOverlay(
         commit(TextFieldValue(value.text.replaceRange(sel.min, sel.max, insert), TextRange(at)))
         reveal = at
         showFloatMenu = false
+    }
+
+    fun setSmoothModeValue(enabled: Boolean) {
+        smoothMode = enabled
+        onSmoothMode(enabled)
+        if (enabled) {
+            completion = null
+            snippetStops = emptyList()
+        }
     }
 
     fun jumpCursorHistory(delta: Int) {
@@ -644,9 +658,18 @@ fun EditorOverlay(
         if (initialPending && state.file != file) return@LaunchedEffect
         val first = initialPending
         initialPending = false
+        val incoming = state.text
+        if (first) {
+            val length = maxOf(
+                incoming.length,
+                state.loadedBytes.coerceAtMost(Int.MAX_VALUE.toLong()).toInt(),
+                state.totalBytes.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+            )
+            smoothMode = length > 200_000
+            if (smoothMode) onSmoothMode(true)
+        }
         // Only compare contents when the document could have changed. In paged mode, loading
         // additional chunks is not a document replacement and must not copy or reset the buffer.
-        val incoming = state.text
         val contentChanged = if (!pagedMode) incoming != value.text
             else editedLen() != incoming.length
         if (first || contentChanged) {
@@ -726,7 +749,6 @@ fun EditorOverlay(
     }
 
     fun refreshSuggestions(tv: TextFieldValue, manual: Boolean = false) {
-        if (!prefs.editorCompletion || !tv.selection.collapsed) {
             completion = null
             return
         }
@@ -777,6 +799,7 @@ fun EditorOverlay(
     val wrapMode = wrap || giantLine
 
     fun applyCompletion(item: CompletionItem) {
+        if (smoothMode) return
         runCatching { applyCompletionImpl(item) }
     }
 
@@ -899,9 +922,9 @@ fun EditorOverlay(
     val plugin = remember(state.plugin, syntaxFileName, syntaxRevision) {
         if (!state.plugin.isNullOrEmpty()) EditorSyntaxPlugins.byId(state.plugin) else EditorSyntaxPlugins.specFor(syntaxFileName)
     }
-    val highlight = remember(plugin, syntaxRevision, codeColors) {
-        // 完全使用 MT 语法；没有匹配到 MT 语法时保持纯文本，不再回退到自带语法着色器。
-        if (plugin != null) Syntax.pluginTransformation(plugin, codeColors)
+    val highlight = remember(plugin, syntaxRevision, codeColors, smoothMode) {
+        // 流畅模式关闭实时语法着色，避免长文本输入时主线程卡顿。
+        if (!smoothMode && plugin != null) Syntax.pluginTransformation(plugin, codeColors)
         else androidx.compose.ui.text.input.VisualTransformation.None
     }
 
@@ -960,8 +983,8 @@ fun EditorOverlay(
                             EditorMenu("字号 +", Icons.Default.Add) { editToolsOpen = false; fontSize = (fontSize + 1).coerceAtMost(28); onEditorPrefs(fontSize, null, null, null) }
                             EditorMenu("字号 −", Icons.Default.Remove) { editToolsOpen = false; fontSize = (fontSize - 1).coerceAtLeast(6); onEditorPrefs(fontSize, null, null, null) }
                             EditorMenu("选中当前行", Icons.Default.FormatLineSpacing) { editToolsOpen = false; selectLines(caretLine) }
-                            EditorMenu("上一个位置", Icons.Default.Undo) { editToolsOpen = false; jumpCursorHistory(-1) }
-                            EditorMenu("下一个位置", Icons.Default.Redo) { editToolsOpen = false; jumpCursorHistory(1) }
+                            EditorMenu("上一个位置", Icons.Default.Undo, enabled = cursorHistoryIndex > 0) { editToolsOpen = false; jumpCursorHistory(-1) }
+                            EditorMenu("下一个位置", Icons.Default.Redo, enabled = cursorHistoryIndex in 0 until cursorHistory.lastIndex) { editToolsOpen = false; jumpCursorHistory(1) }
                             EditorMenu("复制行", Icons.Default.ContentCopy) { editToolsOpen = false; copyLine() }
                             EditorMenu("剪切行", Icons.Default.ContentCut) { editToolsOpen = false; cutLine() }
                             EditorMenu("删除行", Icons.Default.Delete) { editToolsOpen = false; deleteLine() }
@@ -987,8 +1010,8 @@ fun EditorOverlay(
                             modifier = Modifier.background(SunColors.Surface4, SunShapes.Medium)
                         ) {
                             EditorMenu("查找/替换", Icons.Default.FindReplace) { menuOpen = false; showFloatMenu = false; preferredMatch = pageStart + value.selection.min; showFind = true }
-                            EditorMenu(if (wrap) "关闭自动换行" else "开启自动换行", Icons.Default.WrapText) { menuOpen = false; wrap = !wrap; onEditorPrefs(null, wrap, null, null) }
-                            EditorMenu(if (lineNumbers) "隐藏行号" else "显示行号", Icons.Default.FormatLineSpacing) { menuOpen = false; lineNumbers = !lineNumbers; onEditorPrefs(null, null, lineNumbers, null) }
+                            EditorMenu("自动换行", Icons.Default.WrapText, trailing = { EditorSwitch(wrap) { menuOpen = false; wrap = !wrap; onEditorPrefs(null, wrap, null, null) } }) { menuOpen = false; wrap = !wrap; onEditorPrefs(null, wrap, null, null) }
+                            EditorMenu("显示行号", Icons.Default.FormatLineSpacing, trailing = { EditorSwitch(lineNumbers) { menuOpen = false; lineNumbers = !lineNumbers; onEditorPrefs(null, null, lineNumbers, null) } }) { menuOpen = false; lineNumbers = !lineNumbers; onEditorPrefs(null, null, lineNumbers, null) }
                             EditorMenu("历史版本", Icons.Default.History) { menuOpen = false; showHistory = true }
                             EditorMenu("另存为…", Icons.Default.Save) { menuOpen = false; saveAsOpen = true }
                             EditorMenu("重新载入", Icons.Default.History) { menuOpen = false; vm.reload() }
@@ -1008,7 +1031,8 @@ fun EditorOverlay(
                                 bookmarks = if (caretLine in bookmarks) bookmarks - caretLine else bookmarks + caretLine
                                 Toast.makeText(context, "已${if(caretLine in bookmarks) "移除" else "添加"}第${caretLine}行书签", Toast.LENGTH_SHORT).show()
                             }
-                            EditorMenu(if (showSymbolBar) "隐藏符号栏" else "显示符号栏", Icons.Default.Code) { menuOpen = false; showSymbolBar = !showSymbolBar }
+                            EditorMenu("显示符号栏", Icons.Default.Code, trailing = { EditorSwitch(showSymbolBar) { menuOpen = false; showSymbolBar = !showSymbolBar } }) { menuOpen = false; showSymbolBar = !showSymbolBar }
+                            EditorMenu("流畅模式", Icons.Default.Bolt, trailing = { EditorSwitch(smoothMode) { menuOpen = false; setSmoothModeValue(!smoothMode) } }) { menuOpen = false; setSmoothModeValue(!smoothMode) }
                             EditorMenu("十六进制编辑器", Icons.Default.FormatLineSpacing) { menuOpen = false; onOpenHex(state.file ?: file) }
                             EditorMenu("格式化文档", Icons.Default.Code) {
                                 menuOpen = false
@@ -1142,12 +1166,12 @@ val displayTotal = totalLines
                                 value = value,
                                 onValueChange = { nv ->
                                     val oldText = value.text
-                                    val smart = Syntax.smartEdit(nv, value)
-                                    if (snippetStops.isNotEmpty() && smart.text != oldText) {
+                                    val smart = if (smoothMode) nv else Syntax.smartEdit(nv, value)
+                                    if (!smoothMode && snippetStops.isNotEmpty() && smart.text != oldText) {
                                         snippetStops = shiftStops(oldText, smart.text, snippetStops)
                                     }
                                     commit(smart)
-                                    if (!heavyMode) refreshSuggestions(smart) else completion = null
+                                    if (!smoothMode && !heavyMode) refreshSuggestions(smart) else completion = null
                                 },
                                 textStyle = textStyle,
                                 cursorBrush = SolidColor(SunColors.Accent),
@@ -1172,7 +1196,7 @@ val displayTotal = totalLines
                         color = SunColors.Accent
                     )
                 }
-                if (completion == null && prefs.editorCompletion && !heavyMode && value.selection.collapsed) {
+                if (completion == null && !smoothMode && prefs.editorCompletion && !heavyMode && value.selection.collapsed) {
                     Box(
                         Modifier.align(Alignment.BottomEnd).padding(end = 8.dp, bottom = 6.dp).size(28.dp).clip(CircleShape).background(SunColors.AccentSoft).clickable { refreshSuggestions(value, manual = true) },
                         contentAlignment = Alignment.Center
@@ -1838,9 +1862,11 @@ val displayTotal = totalLines
                         }.padding(vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
+                        RadioButton(
+                            selected = state.plugin.isNullOrEmpty(),
+                            onClick = { vm.setSyntaxPlugin(null); pluginInfo = false }
+                        )
                         Text("自动（按文件扩展名）", color = if (state.plugin.isNullOrEmpty()) SunColors.Accent else SunColors.TextPrimary, fontSize = 13.sp)
-                        if (state.plugin.isNullOrEmpty()) Spacer(Modifier.weight(1f))
-                        if (state.plugin.isNullOrEmpty()) Text("✓", color = SunColors.Accent)
                     }
                     EditorSyntaxPlugins.all().forEach { syntax ->
                         Row(
@@ -1850,9 +1876,11 @@ val displayTotal = totalLines
                             }.padding(vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
+                            RadioButton(
+                                selected = state.plugin == syntax.id,
+                                onClick = { vm.setSyntaxPlugin(syntax.id); pluginInfo = false }
+                            )
                             Text("MT · ${syntax.name}", color = if (state.plugin == syntax.id) SunColors.Accent else SunColors.TextPrimary, fontSize = 13.sp)
-                            if (state.plugin == syntax.id) Spacer(Modifier.weight(1f))
-                            if (state.plugin == syntax.id) Text("✓", color = SunColors.Accent)
                         }
                     }
                 }
@@ -1860,7 +1888,6 @@ val displayTotal = totalLines
             confirmButton = { TextButton(onClick = { pluginInfo = false }) { Text("关闭", color = SunColors.Accent, fontSize = 13.sp) } }
         )
     }
-}
 
 @Composable
 private fun BatchOperationDialog(
@@ -2073,13 +2100,36 @@ private fun EditorIcon(
 }
 
 @Composable
-private fun EditorMenu(label: String, icon: androidx.compose.ui.graphics.vector.ImageVector, onClick: () -> Unit) {
+private fun EditorMenu(
+    label: String,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    enabled: Boolean = true,
+    trailing: (@Composable () -> Unit)? = null,
+    onClick: () -> Unit
+) {
     DropdownMenuItem(
-        text = { Text(label, color = SunColors.TextPrimary, fontSize = 12.5.sp) },
-        leadingIcon = { Icon(icon, null, tint = SunColors.TextSecondary, modifier = Modifier.size(17.dp)) },
+        text = { Text(label, color = if (enabled) SunColors.TextPrimary else SunColors.TextTertiary.copy(alpha = 0.4f), fontSize = 12.5.sp) },
+        leadingIcon = { Icon(icon, null, tint = if (enabled) SunColors.TextSecondary else SunColors.TextTertiary.copy(alpha = 0.35f), modifier = Modifier.size(17.dp)) },
+        trailingIcon = trailing,
+        enabled = enabled,
         onClick = onClick,
         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
         modifier = Modifier.height(36.dp)
+    )
+}
+
+@Composable
+private fun EditorSwitch(checked: Boolean, onCheckedChange: () -> Unit) {
+    Switch(
+        checked = checked,
+        onCheckedChange = { onCheckedChange() },
+        colors = SwitchDefaults.colors(
+            checkedThumbColor = Color.White,
+            checkedTrackColor = SunColors.Accent,
+            uncheckedThumbColor = SunColors.TextTertiary,
+            uncheckedTrackColor = SunColors.Surface4
+        ),
+        modifier = Modifier.scale(0.7f)
     )
 }
 
