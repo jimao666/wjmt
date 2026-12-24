@@ -230,7 +230,7 @@ fun EditorOverlay(
     var zoomPreview by remember { mutableFloatStateOf(1f) }
     var wrap by remember(file) { mutableStateOf(prefs.editorWrap) }
     var lineNumbers by remember(file) { mutableStateOf(prefs.editorLineNumbers) }
-    var smoothMode by remember(file) { mutableStateOf(prefs.editorSmoothMode) }
+    var smoothMode by remember(file) { mutableStateOf(false) }
     var giantToastShown by remember(file) { mutableStateOf(false) }
     var limitToastShown by remember(file) { mutableStateOf(false) }
     var manualLimitToastShown by remember(file) { mutableStateOf(false) }
@@ -652,21 +652,19 @@ fun EditorOverlay(
         vm.open(file)
     }
 
-    LaunchedEffect(file, state.syncToken, state.loading, state.file, initialLine) {
-        if (state.loading || state.file == null || state.error != null) return@LaunchedEffect
-        if (initialPending && state.file != file) return@LaunchedEffect
-        val first = initialPending
-        initialPending = false
-        val incoming = state.text
-        if (first) {
-            val length = maxOf(
-                incoming.length,
-                state.loadedBytes.coerceAtMost(Int.MAX_VALUE.toLong()).toInt(),
-                state.totalBytes.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
-            )
-            smoothMode = length > 1_000_000
-            if (smoothMode) onSmoothMode(true)
-        }
+LaunchedEffect(file, state.syncToken, state.loading, state.file, initialLine) {
+    if (state.loading || state.file == null || state.error != null) return@LaunchedEffect
+    if (initialPending && state.file != file) return@LaunchedEffect
+    val first = initialPending
+    initialPending = false
+    val incoming = state.text
+    val length = maxOf(
+        incoming.length,
+        state.loadedBytes.coerceAtMost(Int.MAX_VALUE.toLong()).toInt(),
+        state.totalBytes.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+    )
+    smoothMode = length > 1_000_000
+    if (smoothMode) onSmoothMode(true)
         // Only compare contents when the document could have changed. In paged mode, loading
         // additional chunks is not a document replacement and must not copy or reset the buffer.
         val contentChanged = if (!pagedMode) incoming != value.text
@@ -1119,20 +1117,21 @@ val displayTotal = totalLines
 
                 // 可见行范围（1-based 含首尾），用于局部高亮。
                 // derivedStateOf：滚动跨行时才产生新值，未跨行不触发重组。
-                val visibleLineRange by remember(layout, maxHeight, lineInfo) {
-                    derivedStateOf {
-                        val l = layout
-                        if (l == null) IntRange(1, 200)
-                        else {
-                            val viewH = with(density) { maxHeight.toPx() } - topPadPx * 2
-                            val firstRow = l.getLineForVerticalPosition((vScroll.value - topPadPx).coerceAtLeast(0f))
-                            val lastRow = l.getLineForVerticalPosition((vScroll.value - topPadPx + viewH).coerceAtLeast(0f))
-                            val firstLine = lineOfOffset(pageStart + l.getLineStart(firstRow))
-                            val lastLine = lineOfOffset(pageStart + l.getLineEnd(lastRow))
-                            IntRange(firstLine, lastLine)
-                        }
-                    }
-                }
+val visibleLineRange by remember(layout, maxHeight, lineInfo) {
+    derivedStateOf {
+        val l = layout
+        val starts = lineInfo.offsets
+        if (l == null || starts.size <= 1) IntRange(1, Int.MAX_VALUE)
+        else {
+            val viewH = with(density) { maxHeight.toPx() } - topPadPx * 2
+            val firstRow = l.getLineForVerticalPosition((vScroll.value - topPadPx).coerceAtLeast(0f))
+            val lastRow = l.getLineForVerticalPosition((vScroll.value - topPadPx + viewH).coerceAtLeast(0f))
+            val firstLine = lineOfOffset(pageStart + l.getLineStart(firstRow))
+            val lastLine = lineOfOffset(pageStart + l.getLineEnd(lastRow))
+            IntRange(firstLine, lastLine)
+        }
+    }
+}
                 // 把可见行范围同步给分词器（Volatile var，不触发重组）
                 transformation?.visibleLines = visibleLineRange
                 // 订阅后台分词结果
