@@ -451,6 +451,7 @@ object CompletionEngine {
 
     // ---------------- 入口 ----------------
 
+    @Synchronized
     fun suggest(
         lang: Lang,
         document: String,
@@ -462,12 +463,14 @@ object CompletionEngine {
     ): CompletionResult? {
         if (caret < 0 || caret > document.length) return null
         val (start, typed) = wordBefore(document, caret)
+        // If the word before the caret is obviously too long or numeric, there is nothing
+        // to suggest. Reject before building context/index so a no-op keystroke does not
+        // scan the completion document cache at all.
+        if (typed.length > 40) return null
+        if (typed.isNotEmpty() && typed.all { it.isDigit() }) return null
         val from = (start - 320).coerceAtLeast(0)
         val before = document.substring(from, start).trimEnd()
         val ctx = contextOf(before)
-
-        if (typed.length > 40) return null
-        if (typed.isNotEmpty() && typed.all { it.isDigit() }) return null
         if (typed.isEmpty() && ctx == Ctx.PLAIN && !manual) return null
 
         val index = indexOf(document, lang)
@@ -650,6 +653,7 @@ object CompletionEngine {
      * 重建至少间隔 400ms，连续输入时沿用上一份索引，避免每键都全量扫描。
      */
     /** 索引缓存被污染（例如上次解析中断）时清掉，下一次调用重新建 */
+    @Synchronized
     fun resetCache() {
         cache = null
         cacheKey = -1L
@@ -741,19 +745,25 @@ object CompletionEngine {
 
     private fun match(label: String, typed: String): Pair<Int, List<Int>> {
         if (typed.isEmpty()) return 0 to emptyList()
-        val lower = label.lowercase()
         val t = typed.lowercase()
         val smartCase = typed.any { it.isUpperCase() }
-
-        fun eq(a: Char, b: Char) = if (smartCase) a == b else a.lowercaseChar() == b.lowercaseChar()
-
-        if (lower.startsWith(t)) {
-            val bonus = 480 - (label.length - typed.length).coerceAtLeast(0) * 4
-            val exact = if (label.startsWith(typed)) 60 else 0
-            return (900 + bonus + exact) to (0 until typed.length).toList()
+        if (typed.length <= label.length) {
+            var prefixMatches = true
+            for (i in typed.indices) {
+                if (label[i].lowercaseChar() != typed[i].lowercaseChar()) {
+                    prefixMatches = false
+                    break
+                }
+            }
+            if (prefixMatches) {
+                val bonus = 480 - (label.length - typed.length).coerceAtLeast(0) * 4
+                val exact = if (label.startsWith(typed)) 60 else 0
+                return (900 + bonus + exact) to (0 until typed.length).toList()
+            }
         }
 
         // 词边界（下划线、驼峰、点）上的缩写：NPE → NullPointerException
+        fun eq(a: Char, b: Char) = if (smartCase) a == b else a.lowercaseChar() == b.lowercaseChar()
         val boundaries = ArrayList<Int>()
         for (i in label.indices) {
             if (i == 0 || label[i].isUpperCase() || label[i] == '_' || label[i] == '.') boundaries.add(i)
