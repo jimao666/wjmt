@@ -663,8 +663,11 @@ LaunchedEffect(file, state.syncToken, state.loading, state.file, initialLine) {
         state.loadedBytes.coerceAtMost(Int.MAX_VALUE.toLong()).toInt(),
         state.totalBytes.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
     )
-    smoothMode = length > 1_000_000
-    if (smoothMode) onSmoothMode(true)
+    val autoSmooth = length > 1_000_000
+if (autoSmooth && !smoothMode) {
+    smoothMode = true
+    onSmoothMode(true)
+}
         // Only compare contents when the document could have changed. In paged mode, loading
         // additional chunks is not a document replacement and must not copy or reset the buffer.
         val contentChanged = if (!pagedMode) incoming != value.text
@@ -1120,8 +1123,7 @@ val displayTotal = totalLines
 val visibleLineRange by remember(layout, maxHeight, lineInfo) {
     derivedStateOf {
         val l = layout
-        val starts = lineInfo.offsets
-        if (l == null || starts.size <= 1) IntRange(1, Int.MAX_VALUE)
+        if (l == null) IntRange(1, 200)
         else {
             val viewH = with(density) { maxHeight.toPx() } - topPadPx * 2
             val firstRow = l.getLineForVerticalPosition((vScroll.value - topPadPx).coerceAtLeast(0f))
