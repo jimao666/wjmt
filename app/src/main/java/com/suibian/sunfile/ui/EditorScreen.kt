@@ -80,6 +80,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -294,13 +295,13 @@ fun EditorOverlay(
     var reveal by remember(file) { mutableStateOf<Int?>(null) }
     var initialPending by remember(file, initialLine) { mutableStateOf(true) }
     var preferredMatch by remember(file) { mutableStateOf<Int?>(null) }
-    
+
     var showFind by remember { mutableStateOf(false) }
     var replaceOpen by remember { mutableStateOf(false) }
     var findQuery by remember { mutableStateOf("") }
     var replaceQuery by remember { mutableStateOf("") }
     var findIndex by remember { mutableIntStateOf(0) }
-    
+
     var menuOpen by remember { mutableStateOf(false) }
     var gotoOpen by remember { mutableStateOf(false) }
     var saveAsOpen by remember { mutableStateOf(false) }
@@ -663,7 +664,7 @@ fun EditorOverlay(
                 state.loadedBytes.coerceAtMost(Int.MAX_VALUE.toLong()).toInt(),
                 state.totalBytes.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
             )
-            smoothMode = length > 200_000
+            smoothMode = length > 1_000_000
             if (smoothMode) onSmoothMode(true)
         }
         // Only compare contents when the document could have changed. In paged mode, loading
@@ -898,7 +899,7 @@ fun EditorOverlay(
         delay(900)
         if (token == scrollbarTimer && !scrollDragActive) scrollbarVisible = false
     }
-    
+
     val textColor = Color.Black
     val codeBgColor = Color.White
     val gutterBgColor = Color(0xFFF5F5F5)
@@ -921,10 +922,10 @@ fun EditorOverlay(
     val plugin = remember(state.plugin, syntaxFileName, syntaxRevision) {
         if (!state.plugin.isNullOrEmpty()) EditorSyntaxPlugins.byId(state.plugin) else EditorSyntaxPlugins.specFor(syntaxFileName)
     }
-    val highlight = remember(plugin, syntaxRevision, codeColors, smoothMode) {
+    val transformation = remember(plugin, syntaxRevision, codeColors, smoothMode) {
         // 流畅模式关闭实时语法着色，避免长文本输入时主线程卡顿。
-        if (!smoothMode && plugin != null) Syntax.pluginTransformation(plugin, codeColors)
-        else androidx.compose.ui.text.input.VisualTransformation.None
+        if (!smoothMode && plugin != null) IncrementalSyntaxTransformation(plugin, codeColors)
+        else null
     }
 
     CircularReveal(origin = origin, visible = visible, modifier = Modifier.fillMaxSize()) {
@@ -959,7 +960,7 @@ fun EditorOverlay(
                     if (state.lang == Lang.HTML || state.lang == Lang.MARKDOWN) {
                         EditorIcon(Icons.Outlined.Visibility, "预览") { previewOpen = true }
                     }
-                    
+
                     EditorIcon(Icons.Default.Undo, "撤销", enabled = undo.isNotEmpty()) { travel(true) }
                     EditorIcon(Icons.Default.Redo, "重做", enabled = redo.isNotEmpty()) { travel(false) }
                     SaveButton(
@@ -1047,7 +1048,7 @@ fun EditorOverlay(
                         }
                     }
                 }
-                
+
                 val currentLayout = layout
 val displayTotal = totalLines
                 Row(
@@ -1116,6 +1117,34 @@ val displayTotal = totalLines
                 val topPad = 8.dp
                 val minFieldHeight = (maxHeight - topPad * 2).coerceAtLeast(40.dp)
 
+                // 可见行范围（1-based 含首尾），用于局部高亮。
+                // derivedStateOf：滚动跨行时才产生新值，未跨行不触发重组。
+                val visibleLineRange by remember(layout, maxHeight, lineInfo) {
+                    derivedStateOf {
+                        val l = layout
+                        if (l == null) IntRange(1, 200)
+                        else {
+                            val viewH = with(density) { maxHeight.toPx() } - topPadPx * 2
+                            val firstRow = l.getLineForVerticalPosition((vScroll.value - topPadPx).coerceAtLeast(0f))
+                            val lastRow = l.getLineForVerticalPosition((vScroll.value - topPadPx + viewH).coerceAtLeast(0f))
+                            val firstLine = lineOfOffset(pageStart + l.getLineStart(firstRow))
+                            val lastLine = lineOfOffset(pageStart + l.getLineEnd(lastRow))
+                            IntRange(firstLine, lastLine)
+                        }
+                    }
+                }
+                // 把可见行范围同步给分词器（Volatile var，不触发重组）
+                transformation?.visibleLines = visibleLineRange
+                // 订阅后台分词结果
+                val emptyRendered = remember { mutableStateOf<AnnotatedString?>(null) }
+                val renderedByTransformation by (transformation?.renderedState ?: emptyRendered)
+                // 可见范围变化或后台结果更新时重建 effectiveHighlight（新对象），
+                // 让 BasicTextField 检测到 visualTransformation 变化并重新 filter。
+                val effectiveHighlight = remember(transformation, renderedByTransformation, visibleLineRange) {
+                    if (transformation == null) VisualTransformation.None
+                    else VisualTransformation { text -> transformation.filter(text) }
+                }
+
                 when {
                     state.loading -> CircularProgressIndicator(modifier = Modifier.align(Alignment.Center).size(22.dp), color = SunColors.Accent, strokeWidth = 2.dp)
                     state.error != null -> Column(Modifier.align(Alignment.Center).padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
@@ -1124,7 +1153,7 @@ val displayTotal = totalLines
                         Text(state.error ?: "", color = SunColors.TextTertiary, fontSize = 10.5.sp)
                     }
                     else -> Row(Modifier.fillMaxSize().graphicsLayer { scaleX = zoomPreview; scaleY = zoomPreview }) {
-                        
+
                         if (lineNumbers) {
                             val topPadPx = with(density) { topPad.toPx() }
                             val measurer = rememberTextMeasurer()
@@ -1158,7 +1187,7 @@ val displayTotal = totalLines
                                 }
                             )
                         }
-                        
+
                         Box(Modifier.weight(1f).fillMaxHeight()) {
                             CompositionLocalProvider(LocalTextToolbar provides toolbar) {
                             BasicTextField(
@@ -1174,7 +1203,7 @@ val displayTotal = totalLines
                                 },
                                 textStyle = textStyle,
                                 cursorBrush = SolidColor(SunColors.Accent),
-                                visualTransformation = highlight,
+                                visualTransformation = effectiveHighlight,
                                 onTextLayout = { layout = it },
                                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text, imeAction = ImeAction.Default),
                                 modifier = Modifier.fillMaxSize().heightIn(min = minFieldHeight)
@@ -1495,7 +1524,7 @@ val displayTotal = totalLines
                             Icon(Icons.Default.Close, "关闭", tint = Color.Gray, modifier = Modifier.size(18.dp))
                         }
                     }
-                    
+
                     if (replaceOpen) {
                         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 4.dp)) {
                             BasicTextField(
@@ -1542,7 +1571,7 @@ val displayTotal = totalLines
                                 contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
                                 modifier = Modifier.height(32.dp)
                             ) { Text("替换", color = SunColors.Accent, fontSize = 12.sp) }
-                            
+
                             TextButton(
                                 onClick = {
                                     if (findQuery.isNotEmpty()) {
