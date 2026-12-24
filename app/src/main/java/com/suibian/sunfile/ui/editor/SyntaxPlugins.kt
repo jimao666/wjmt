@@ -3,7 +3,6 @@ package com.suibian.sunfile.ui.editor
 import android.content.Context
 import android.os.Handler
 import android.os.Looper
-import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
@@ -32,13 +31,15 @@ data class SyntaxPattern(
     val match: String? = null, val start: String? = null, val end: String? = null,
     val scope: String = "", val builtin: String? = null, val include: String? = null,
     val contains: List<SyntaxPattern> = emptyList(),
-    val group: String? = null,
+    val captures: Map<Int, String> = emptyMap(),
+    /** MT `group` matcher: a named define reference or an inline list of matchers. */
+    val group: List<SyntaxPattern> = emptyList(),
+    /** MT `number` matcher; match already carries the generated regex when available. */
     val number: Boolean = false,
-    val keywords: List<String>? = null,
-    val childrenStyle: String? = null,
     val mustMatchEnd: Boolean = false,
-    val priority: Int = 0,
-    val captures: Map<Int, String> = emptyMap()
+    val childrenStyle: String? = null,
+    /** Words extracted from `keywordsToRegex`, matched with a hash lookup instead of a regex. */
+    val keywords: Set<String> = emptySet()
 )
 
 /** UTF-16 偏移，左闭右开，与 Compose 一致。 */
@@ -53,30 +54,18 @@ object SyntaxBuiltin {
 
 private const val MAX_DEPTH = 32
 private const val MAX_CHUNK = 8192
-private const val PKG_SCAN_LIMIT = 40_000
-private const val MAX_HIGHLIGHT_LENGTH = 2_000_000
-private const val MAX_LINE_LENGTH = 20_000
-private const val MAX_BATCH_RULES = 60
-private const val MAX_MERGED_SRC = 200_000
-
-private val NUMBER_REGEX =
-    """(?i)(?<![\w.])(?:0x[\da-f][\da-f_]*|0b[01][01_]*|(?:\d[\d_]*(?:\.[\d_]*)?|\.\d+)(?:e[+-]?[\d_]+)?)[lfd]?(?!\w)"""
-
+private const val MAX_MERGED_RULES = 20
+private const val MAX_TOKENS = 50_000
+private const val PACKAGE_HEAD_CHARS = 32_000
 private val tokenPool = Executors.newFixedThreadPool(2)
 private val pluginPool = Executors.newFixedThreadPool(2)
 private fun onMain() = Looper.myLooper() == Looper.getMainLooper()
 
-/** 单条规则编译：拦嵌套量词 ReDoS，限制长度 */
+/** 拒绝真正危险的嵌套量词，但允许 *? / +? 这类正常非贪婪写法 */
 private fun safePattern(src: String, flags: Int = 0): Pattern? {
     if (src.length > 4000) return null
-    val bad = Regex("""\((?:[^()]|\([^()]*\))*[+*]\)[+*]""")
+    val bad = Regex("""(?:\((?:[^()]|\([^()]*\))*\)|\.|\[[^]]*\])[+*](?:[+*]|\{\d*,?\d*\})""")
     if (bad.containsMatchIn(src)) return null
-    return runCatching { Pattern.compile(src, flags) }.getOrNull()
-}
-
-/** 合并后的总正则编译：原规则已各自过 safePattern，这里只限制长度和编译 */
-private fun mergedPattern(src: String, flags: Int): Pattern? {
-    if (src.length > MAX_MERGED_SRC) return null
     return runCatching { Pattern.compile(src, flags) }.getOrNull()
 }
 
@@ -89,8 +78,8 @@ private fun items(v: Any?): List<Any> = when (v) {
 
 // MT is a data DSL, not JavaScript. Parse without executing plugin code.
 fun parseFromMtsx(raw: String): SyntaxPlugin? {
-    if (onMain()) return null
-    return MtsxDsl.parse(raw)
+    val source = raw.removePrefix("\uFEFF").replace("\r\n", "\n").replace('\r', '\n')
+    return MtsxDsl.parse(source)
 }
 
 fun parseFromMtsxAsync(raw: String, done: (SyntaxPlugin?) -> Unit) {
@@ -100,50 +89,21 @@ fun parseFromMtsxAsync(raw: String, done: (SyntaxPlugin?) -> Unit) {
     }
 }
 
-/** 首字符分桶的关键词查表；O(1) 命中，忽略大小写时统一小写。 */
-class KeywordLookup(words: Collection<String>, private val ignoreCase: Boolean) {
-    private val buckets: Map<Char, Set<String>>
-    init {
-        val map = HashMap<Char, MutableSet<String>>()
-        for (w in words) {
-            val key = if (ignoreCase) w.lowercase() else w
-            if (key.isNotEmpty()) map.getOrPut(key[0]) { HashSet() }.add(key)
-        }
-        buckets = map
-    }
-    fun contains(word: String): Boolean {
-        if (word.isEmpty()) return false
-        val key = if (ignoreCase) word.lowercase() else word
-        return buckets[key[0]]?.contains(key) == true
-    }
-}
-
-private val DUMMY_PATTERN = Pattern.compile("(?!)")
-
 object SyntaxTokenizer {
     data class Rule(
         val open: Pattern, val close: Pattern?, val scope: String,
         val children: List<SyntaxPattern>, val single: Boolean,
         val shield: Boolean = scope.substringBefore('.').lowercase() in setOf("comment", "string"),
-        val priority: Int = 0,
-        val keywords: KeywordLookup? = null,
-        val captures: Map<Int, String> = emptyMap()
-    )
-
-    private data class MergedBatch(val pattern: Pattern, val groupToRule: Map<Int, Rule>)
-
-    private data class RuleSet(
-        val blocks: List<Rule>,
-        val shieldSingles: List<Rule>,
-        val mergedPlain: List<MergedBatch>,
-        val plainSingles: List<Rule>,
-        val keywordRules: List<Rule>
+        val captures: Map<Int, String> = emptyMap(),
+        val childrenStyle: String? = null,
+        val mustMatchEnd: Boolean = false,
+        val order: Int = 0
     )
 
     private val cacheLock = Any()
-    private val ruleCache = java.util.WeakHashMap<SyntaxPlugin, MutableMap<Int, RuleSet>>()
+    private val ruleCache = java.util.WeakHashMap<SyntaxPlugin, MutableMap<Int, List<Rule>>>()
 
-    private fun rulesOf(plugin: SyntaxPlugin, flags: Int): RuleSet {
+    private fun rulesOf(plugin: SyntaxPlugin, flags: Int): List<Rule> {
         synchronized(cacheLock) {
             ruleCache[plugin]?.get(flags)?.let { return it }
         }
@@ -155,35 +115,12 @@ object SyntaxTokenizer {
         return built
     }
 
-    private fun buildRules(plugin: SyntaxPlugin, flags: Int): RuleSet {
+    private fun buildRules(plugin: SyntaxPlugin, flags: Int): List<Rule> {
         fun expand(patterns: List<SyntaxPattern>, path: MutableSet<String>, depth: Int, budget: IntArray): List<Rule> {
             if (depth > MAX_DEPTH || budget[0] <= 0) return emptyList()
             val result = ArrayList<Rule>()
             for (x in patterns) {
                 if (--budget[0] < 0) break
-                if (x.keywords != null && x.keywords.isNotEmpty()) {
-                    val lookup = KeywordLookup(x.keywords, plugin.caseInsensitive)
-                    result.add(Rule(DUMMY_PATTERN, null, x.scope.ifBlank { "keyword" }, emptyList(), true, false, x.priority, lookup))
-                    continue
-                }
-                if (x.number || x.builtin == "JAVA_NUMBER" || x.builtin == "number") {
-                    val src = x.match ?: NUMBER_REGEX
-                    val re = safePattern(src, flags) ?: continue
-                    result.add(Rule(re, null, x.scope.ifBlank { "number" }, emptyList(), true, false, x.priority, captures = x.captures))
-                    continue
-                }
-                if (x.group != null) {
-                    val key = x.group
-                    val nested = plugin.defines[key] ?: x.contains
-                    if (nested.isNotEmpty() && key !in path) {
-                        path.add(key)
-                        result.addAll(expand(nested, path, depth + 1, budget))
-                        path.remove(key)
-                    } else if (x.contains.isNotEmpty()) {
-                        result.addAll(expand(x.contains, path, depth + 1, budget))
-                    }
-                    continue
-                }
                 if (x.builtin != null || x.include != null) {
                     val name = x.builtin ?: x.include
                     if (name != null) {
@@ -196,23 +133,29 @@ object SyntaxTokenizer {
                         continue
                     }
                 }
+                if (x.builtin != null || x.include != null) continue
+                // `group` is a matcher collection, either an inline list or a named define
+                // already expanded by MtsxDsl. Its members participate in this rule set.
+                if (x.group.isNotEmpty()) {
+                    result.addAll(expand(x.group, path, depth + 1, budget))
+                    continue
+                }
+                // Top-level `keywordsToRegex` is served by KeywordLookup. Nested keyword
+                // rules still need a regex because they only apply inside their container.
+                if (x.keywords.isNotEmpty() && depth == 0) continue
                 val single = x.match != null
-                val open = x.match ?: x.start
+                val open = x.match ?: (if (x.number) SyntaxBuiltin.JAVA_NUMBER.match else x.start)
                 if (open.isNullOrEmpty()) {
-                    if (x.contains.isNotEmpty()) result.addAll(expand(x.contains, path, depth + 1, budget))
+                    result.addAll(expand(if (x.match != null) emptyList() else x.contains, path, depth + 1, budget))
                     continue
                 }
                 val openRe = safePattern(open, flags) ?: continue
-                val endSrc = if (single) null else x.end
-                val closeRe = if (single) null else safePattern(endSrc ?: continue, flags) ?: continue
-                result.add(
-                    Rule(
-                        openRe, closeRe, x.scope.ifBlank { "text" }, x.contains, single,
-                        x.scope.substringBefore('.').lowercase() in setOf("comment", "string"),
-                        x.priority,
-                        captures = x.captures
-                    )
-                )
+                if (!single && x.end.isNullOrEmpty()) continue
+                val closeRe = if (single) null else safePattern(x.end ?: "", flags) ?: continue
+                val scope = x.scope.ifBlank { "text" }
+                result.add(Rule(openRe, closeRe, scope, x.contains, single,
+                    scope.substringBefore('.').lowercase() in setOf("comment", "string"),
+                    x.captures, x.childrenStyle, x.mustMatchEnd))
             }
             return result
         }
@@ -222,127 +165,153 @@ object SyntaxTokenizer {
             plugin.blockEnd?.takeIf { it.isNotEmpty() }?.let { be ->
                 val open = safePattern(Pattern.quote(bs))
                 val close = safePattern(Pattern.quote(be))
-                if (open != null && close != null) root.add(Rule(open, close, "comment", emptyList(), false, true, 100))
+                if (open != null && close != null) root.add(Rule(open, close, "comment", emptyList(), false, true))
             }
         }
         plugin.lineComment?.takeIf { it.isNotEmpty() }?.let { lc ->
             runCatching { Pattern.compile(Pattern.quote(lc) + "[^\r\n]*") }.getOrNull()?.let {
-                root.add(Rule(it, null, "comment", emptyList(), true, true, 100))
+                root.add(Rule(it, null, "comment", emptyList(), true, true))
             }
         }
         root.addAll(expand(plugin.patterns, hashSetOf(), 0, budget))
-
-        val blocks = ArrayList<Rule>()
-        val shieldSingles = ArrayList<Rule>()
-        val keywordRules = ArrayList<Rule>()
-        val plainSingles = ArrayList<Rule>()
-        val mergeable = ArrayList<Rule>()
-        for (r in root) {
-            when {
-                r.keywords != null -> keywordRules.add(r)
-                !r.single -> blocks.add(r)
-                r.shield -> shieldSingles.add(r)
-                r.captures.isNotEmpty() || r.children.isNotEmpty() -> plainSingles.add(r)
-                else -> mergeable.add(r)
-            }
-        }
-        val (merged, leftovers) = mergeSingles(mergeable, flags)
-        plainSingles.addAll(leftovers)
-        return RuleSet(blocks, shieldSingles, merged, plainSingles, keywordRules)
-    }
-
-    private fun mergeSingles(rules: List<Rule>, flags: Int): Pair<List<MergedBatch>, List<Rule>> {
-        val out = ArrayList<MergedBatch>()
-        val leftovers = ArrayList<Rule>()
-        val eligible = ArrayList<Rule>()
-        for (r in rules) {
-            val src = r.open.pattern()
-            if (src.length > 2000 || src.contains("(?<") || src.contains("(?'")) leftovers.add(r)
-            else eligible.add(r)
-        }
-        val sorted = eligible.sortedWith(compareByDescending<Rule> { it.priority }.thenBy { it.open.pattern().length })
+        val sorted = root.sortedBy { if (it.shield) 0 else 1 }
+            .mapIndexed { i, r -> r.copy(order = i) }
+        // Merge simple single-line rules that share a scope. This turns hundreds of
+        // separate find() calls per token into a few alternating regexes. Rules with
+        // captures, children, backreferences, inline flags, or named groups stay separate.
+        val merged = ArrayList<Rule>()
+        fun eligible(r: Rule) = !r.shield && r.single && r.close == null && r.children.isEmpty() &&
+            r.captures.isEmpty() && r.childrenStyle == null && !r.mustMatchEnd && mergeable(r.open.pattern())
         var i = 0
         while (i < sorted.size) {
-            val sb = StringBuilder("(?:")
-            val groupToRule = LinkedHashMap<Int, Rule>()
-            var groupIndex = 1
-            var count = 0
-            var first = true
-            while (i < sorted.size && count < MAX_BATCH_RULES) {
-                val r = sorted[i]
-                val src = r.open.pattern()
-                val inner = r.open.matcher("").groupCount()
-                if (!first) sb.append('|')
-                first = false
-                sb.append('(').append(src).append(')')
-                groupToRule[groupIndex] = r
-                groupIndex += 1 + inner
-                count++
+            val first = sorted[i]
+            if (!eligible(first)) {
+                merged.add(first)
                 i++
+                continue
             }
-            sb.append(')')
-            val p = mergedPattern(sb.toString(), flags)
-            if (p != null) out.add(MergedBatch(p, groupToRule))
-            else leftovers.addAll(groupToRule.values)
+            val batch = ArrayList<Rule>()
+            batch.add(first)
+            var j = i + 1
+            while (j < sorted.size && batch.size < MAX_MERGED_RULES && eligible(sorted[j]) &&
+                sorted[j].scope == first.scope) {
+                batch.add(sorted[j])
+                j++
+            }
+            if (batch.size == 1) merged.add(first)
+            else {
+                val source = batch.joinToString("|") { "(?:" + it.open.pattern() + ")" }
+                val pattern = safePattern(source, flags)
+                if (pattern != null) merged.add(first.copy(open = pattern)) else merged.addAll(batch)
+            }
+            i = if (batch.size == 1) i + 1 else j
         }
-        return out to leftovers
+        return merged
     }
 
-    data class PieceState(var quote: Char? = null, var blockCommentRule: Rule? = null) {
-        fun key(): String {
-            val r = blockCommentRule ?: return "${quote ?: ""}|"
-            return "${quote ?: ""}|${r.scope}|${r.open.pattern()}|${r.close?.pattern() ?: ""}"
-        }
-        fun copy() = PieceState(quote, blockCommentRule)
+    private fun mergeable(src: String): Boolean {
+        if (src.length > 2000) return false
+        if (src.contains("(?")) return false
+        if (Regex("""\\[1-9]""").containsMatchIn(src)) return false
+        if (src.contains("\\k<") || src.contains("\\G")) return false
+        return true
     }
 
-    private data class ScanState(
-        var quote: Char? = null,
-        var blockCommentRule: Rule? = null
-    )
+    data class PieceState(var quote: Char? = null, var blockCommentRule: Rule? = null, var blockCommentRuleId: Int = -1) {
+        fun key() = "${quote ?: ""}|$blockCommentRuleId"
+        fun copy() = PieceState(quote, blockCommentRule, blockCommentRuleId)
+    }
+
+    private data class ScanState(var quote: Char? = null, var blockCommentRuleId: Int = -1)
+
+    private fun collectKeywordGroups(patterns: List<SyntaxPattern>, out: MutableList<Pair<Set<String>, String>>) {
+        for (p in patterns) {
+            if (p.keywords.isNotEmpty()) out.add(p.keywords to p.scope.ifBlank { "keyword" })
+            if (p.group.isNotEmpty()) collectKeywordGroups(p.group, out)
+        }
+    }
+
+    private class KeywordLookup(groups: List<Pair<Set<String>, String>>, private val ci: Boolean) {
+        private val buckets = HashMap<Char, MutableList<Pair<String, String>>>()
+        init {
+            for ((words, scope) in groups) for (raw in words) {
+                if (raw.isEmpty()) continue
+                val word = if (ci) raw.lowercase() else raw
+                val key = if (ci) word[0].lowercaseChar() else word[0]
+                buckets.getOrPut(key) { ArrayList() }.add(word to scope)
+            }
+        }
+        fun find(word: String): String? {
+            if (word.isEmpty()) return null
+            val w = if (ci) word.lowercase() else word
+            val list = buckets[if (ci) w[0].lowercaseChar() else w[0]] ?: return null
+            return list.firstOrNull { it.first == w }?.second
+        }
+    }
 
     fun tokenize(text: String, plugin: SyntaxPlugin, initial: PieceState = PieceState()): List<SyntaxToken> {
         if (onMain()) return emptyList()
         return runCatching {
             val flags = Pattern.MULTILINE or if (plugin.caseInsensitive) (Pattern.CASE_INSENSITIVE or Pattern.UNICODE_CASE) else 0
-            val ruleSet = rulesOf(plugin, flags)
-            val globalKeywords = if (plugin.keywords.isEmpty()) null else KeywordLookup(plugin.keywords, plugin.caseInsensitive)
+            val rules = rulesOf(plugin, flags)
+            val keywordGroups = ArrayList<Pair<Set<String>, String>>()
+            for (k in plugin.keywords) keywordGroups.add(setOf(k) to "keyword")
+            collectKeywordGroups(plugin.patterns, keywordGroups)
+            val keywords = KeywordLookup(keywordGroups, plugin.caseInsensitive)
             val word = Pattern.compile("[\\p{L}\\p{N}_]+")
             val tokens = ArrayList<SyntaxToken>()
-            val state = ScanState(initial.quote, initial.blockCommentRule)
+            val state = ScanState(initial.quote, initial.blockCommentRuleId)
+            state.blockCommentRuleId = initial.blockCommentRuleId
             var lineStart = 0
             while (lineStart <= text.length) {
                 val nl = text.indexOf('\n', lineStart)
                 val lineEnd = if (nl < 0) text.length else nl
-                scanRange(text, lineStart, lineEnd, ruleSet, globalKeywords, word, tokens, state, 0)
+                val list = ArrayList<SyntaxToken>()
+                scanRange(text, lineStart, lineEnd, rules, keywords, word, list, state, 0)
+                tokens.addAll(list)
                 if (nl < 0) break
                 lineStart = nl + 1
             }
             initial.quote = state.quote
-            initial.blockCommentRule = state.blockCommentRule
-            tokens.filter { it.start >= 0 && it.start < it.end && it.end <= text.length }.sortedBy { it.start }
+            initial.blockCommentRule = if (state.blockCommentRuleId >= 0) rules.getOrNull(state.blockCommentRuleId) else null
+            initial.blockCommentRuleId = state.blockCommentRuleId
+            val sorted = tokens.filter { it.start >= 0 && it.start < it.end && it.end <= text.length }.sortedBy { it.start }
+            if (sorted.size <= MAX_TOKENS) sorted
+            else sorted.filter { t ->
+                val s = t.scope.lowercase()
+                s.startsWith("comment") || s.startsWith("string") || s.startsWith("keyword")
+            }
         }.getOrElse { emptyList() }
     }
 
     private fun scanRange(
-        text: String, lo: Int, hi: Int, ruleSet: RuleSet, globalKeywords: KeywordLookup?,
+        text: String, lo: Int, hi: Int, rules: List<Rule>, keywords: KeywordLookup,
         word: Pattern, out: MutableList<SyntaxToken>, state: ScanState, depth: Int
     ) {
         if (lo >= hi || depth > MAX_DEPTH) return
         var pos = lo
-        val carried = state.blockCommentRule
+        val carried = if (state.blockCommentRuleId >= 0) rules.getOrNull(state.blockCommentRuleId) else null
         if (carried != null) {
             val close = carried.close
-            if (close == null) state.blockCommentRule = null
-            else {
+            if (close == null) {
+                state.blockCommentRuleId = -1
+            } else {
                 val m = close.matcher(text).region(pos, hi).useAnchoringBounds(false)
-                if (m.find()) { val stop = m.end(); out.add(SyntaxToken(pos, stop, carried.scope)); state.blockCommentRule = null; pos = stop }
-                else { out.add(SyntaxToken(pos, hi, carried.scope)); return }
+                if (m.find()) {
+                    val stop = m.end()
+                    out.add(SyntaxToken(pos, stop, carried.scope))
+                    state.blockCommentRuleId = -1
+                    pos = stop
+                } else {
+                    out.add(SyntaxToken(pos, hi, carried.scope))
+                    return
+                }
             }
         }
         val q = state.quote
         if (q != null) {
-            var i = pos; var closed = false
+            var i = pos
+            var closed = false
             while (i < hi) {
                 val c = text[i]
                 if (c == '\\') { i += 2; continue }
@@ -358,145 +327,93 @@ object SyntaxTokenizer {
             var best: Rule? = null
             var bestStart = hi
             var bestEnd = hi
+            var bestMatcher: java.util.regex.Matcher? = null
             var shieldStart = hi
-
-            for (r in ruleSet.blocks) {
+            for (r in rules) {
+                // Skip rules whose first match cannot beat a candidate already found. This
+                // avoids scanning the rest of a long line for every rule after a match at pos.
+                if (r.shield && shieldStart == pos && bestStart == pos) continue
+                if (!r.shield && bestStart == pos && shieldStart == pos) continue
                 val m = r.open.matcher(text).region(pos, hi).useAnchoringBounds(false)
                 if (!m.find()) continue
                 val a = m.start(); val b = m.end()
                 if (b <= a) continue
-                if (r.shield) { if (a < shieldStart) shieldStart = a }
+                if (r.shield && a < shieldStart) shieldStart = a
                 if (!r.shield && shieldStart <= a) continue
-                val cur = best
-                if (a < bestStart || (a == bestStart && cur != null && r.priority > cur.priority)) {
-                    best = r; bestStart = a; bestEnd = b
+                if (a < bestStart || (a == bestStart && (best == null || r.order < best.order))) {
+                    best = r; bestStart = a; bestEnd = b; bestMatcher = m
                 }
-                if (bestStart == pos) break
+                // At this position, shield rules sort first and the first matching rule
+                // is sufficient; remaining rules cannot improve the earliest position.
+                if (bestStart == pos && (best?.shield == true || shieldStart == pos)) break
             }
-            if (bestStart != pos) {
-                for (r in ruleSet.shieldSingles) {
-                    val m = r.open.matcher(text).region(pos, hi).useAnchoringBounds(false)
-                    if (!m.find()) continue
-                    val a = m.start(); val b = m.end()
-                    if (b <= a) continue
-                    if (a < shieldStart) shieldStart = a
-                    val cur = best
-                    if (a < bestStart || (a == bestStart && cur != null && r.priority > cur.priority)) {
-                        best = r; bestStart = a; bestEnd = b
-                    }
-                    if (bestStart == pos) break
-                }
-            }
-            if (bestStart != pos && shieldStart > pos) {
-                for (batch in ruleSet.mergedPlain) {
-                    val m = batch.pattern.matcher(text).region(pos, hi).useAnchoringBounds(false)
-                    if (!m.find()) continue
-                    var matched: Rule? = null
-                    for ((g, r) in batch.groupToRule) {
-                        if (m.start(g) >= 0) { matched = r; break }
-                    }
-                    val r = matched ?: continue
-                    val a = m.start(); val b = m.end()
-                    if (b <= a) continue
-                    if (r.shield) { if (a < shieldStart) shieldStart = a }
-                    if (!r.shield && shieldStart <= a) continue
-                    val cur = best
-                    if (a < bestStart || (a == bestStart && cur != null && r.priority > cur.priority)) {
-                        best = r; bestStart = a; bestEnd = b
-                    }
-                    if (bestStart == pos) break
-                }
-            }
-            if (bestStart != pos) {
-                for (r in ruleSet.plainSingles) {
-                    val m = r.open.matcher(text).region(pos, hi).useAnchoringBounds(false)
-                    if (!m.find()) continue
-                    val a = m.start(); val b = m.end()
-                    if (b <= a) continue
-                    if (r.shield) { if (a < shieldStart) shieldStart = a }
-                    if (!r.shield && shieldStart <= a) continue
-                    val cur = best
-                    if (a < bestStart || (a == bestStart && cur != null && r.priority > cur.priority)) {
-                        best = r; bestStart = a; bestEnd = b
-                    }
-                    if (bestStart == pos) break
-                }
-            }
-            if (bestStart != pos && shieldStart > pos) {
-                for (r in ruleSet.keywordRules) {
-                    val lookup = r.keywords ?: continue
-                    val m = word.matcher(text).region(pos, hi)
-                    while (m.find()) {
-                        if (lookup.contains(m.group())) {
-                            val a = m.start(); val b = m.end()
-                            if (a < shieldStart) {
-                                val cur = best
-                                if (a < bestStart || (a == bestStart && cur != null && r.priority > cur.priority)) {
-                                    best = r; bestStart = a; bestEnd = b
-                                }
-                            }
-                            break
-                        }
-                    }
-                    if (bestStart == pos) break
-                }
-            }
-            if (depth == 0 && globalKeywords != null) {
+            if (depth == 0) {
                 val stop = if (best == null) hi else minOf(bestStart, shieldStart)
-                if (stop > pos) {
-                    val m = word.matcher(text).region(pos, stop)
-                    while (m.find()) if (globalKeywords.contains(m.group())) out.add(SyntaxToken(m.start(), m.end(), "keyword"))
+                val m = word.matcher(text).region(pos, stop)
+                while (m.find()) {
+                    keywords.find(m.group())?.let { scope ->
+                        out.add(SyntaxToken(m.start(), m.end(), scope))
+                    }
                 }
             }
-
-            val chosen = best ?: break
-            if (!chosen.shield && bestEnd > shieldStart) bestEnd = shieldStart
+            if (best == null) break
+            if (!best.shield && bestEnd > shieldStart) bestEnd = shieldStart
             if (bestStart < pos || bestStart >= bestEnd || bestEnd > hi) break
-
-            var end = bestEnd; var innerEnd = end; var quoteChar: Char? = null
-            val bestClose = chosen.close
+            var end = bestEnd
+            var innerEnd = end
+            var quoteChar: Char? = null
+            val bestClose = best.close
             if (bestClose != null) {
                 val m = bestClose.matcher(text).region(bestEnd, hi).useAnchoringBounds(false)
                 if (m.find()) { innerEnd = m.start(); end = m.end() }
-                else { innerEnd = hi; end = hi; state.blockCommentRule = chosen }
-            } else if (chosen.single) {
-                quoteChar = when { chosen.open.pattern().contains("\"") -> '"'; chosen.open.pattern().contains("'") -> '\''; else -> null }
-            }
-
-            if (chosen.captures.isNotEmpty() && chosen.single) {
-                val m = chosen.open.matcher(text).region(bestStart, bestEnd).useAnchoringBounds(false)
-                if (m.find()) {
-                    chosen.captures[0]?.let { out.add(SyntaxToken(bestStart, bestEnd, it)) }
-                    for ((g, sc) in chosen.captures) {
-                        if (g == 0) continue
-                        if (m.start(g) >= 0) out.add(SyntaxToken(bestStart + m.start(g), bestStart + m.end(g), sc))
-                    }
+                else if (best.mustMatchEnd) {
+                    // MT mustMatchEnd rules fail to match instead of spanning to line end.
+                    pos = bestStart + 1
+                    continue
+                } else {
+                    innerEnd = hi; end = hi
+                    state.blockCommentRuleId = rules.indexOf(best)
                 }
-                if (chosen.captures[0] == null && chosen.scope.isNotBlank()) {
-                    out.add(SyntaxToken(bestStart, bestEnd, chosen.scope))
+            } else if (best.single) {
+                quoteChar = when {
+                    best.childrenStyle?.contains("string") == true -> '"'
+                    best.scope.startsWith("string") && (best.open.pattern().contains("\"") || best.open.pattern().contains("'")) ->
+                        if (best.open.pattern().contains("\"")) '"' else '\''
+                    else -> null
                 }
-            } else {
-                out.add(SyntaxToken(bestStart, end, chosen.scope))
             }
-
+            out.add(SyntaxToken(bestStart, end, best.scope))
+            if (best.captures.isNotEmpty() && bestMatcher != null) {
+                for ((group, capScope) in best.captures) {
+                    if (group <= 0 || group > bestMatcher.groupCount()) continue
+                    val cs = runCatching { bestMatcher.start(group) }.getOrDefault(-1)
+                    val ce = runCatching { bestMatcher.end(group) }.getOrDefault(-1)
+                    if (cs >= 0 && ce > cs) out.add(SyntaxToken(cs.coerceAtLeast(lo), ce.coerceAtMost(end), capScope))
+                }
+            }
             if (quoteChar != null) {
                 state.quote = if (text.substring(bestStart, end).count { it == quoteChar } % 2 == 1) quoteChar else null
             }
-            if (chosen.children.isNotEmpty() && bestEnd < innerEnd && depth < MAX_DEPTH) {
-                scanRange(text, bestEnd, innerEnd, ruleSet, globalKeywords, word, out, state, depth + 1)
-            }
+            if (best.children.isNotEmpty() && bestEnd < innerEnd && depth < MAX_DEPTH)
+                scanRange(text, bestEnd, innerEnd, rules, keywords, word, out, state, depth + 1)
             pos = end
         }
     }
 }
 
 private val syntaxPalette = mapOf(
-    "keyword" to (0xff0033b3 to 0xffcc7832), "string" to (0xff067d17 to 0xff6a8759),
-    "comment" to (0xff8c8c8c to 0xff808080), "number" to (0xff1750eb to 0xff6897bb),
-    "constant" to (0xff1750eb to 0xff6897bb), "meta" to (0xff9e880d to 0xffbbb529),
-    "error" to (0xffbe1534 to 0xffff8398), "invalid" to (0xffbe1534 to 0xffff8398),
-    "id" to (0xff871094 to 0xff9876aa), "namespace" to (0xffc41a16 to 0xff9876aa),
-    "package" to (0xffc41a16 to 0xff9876aa), "text" to (0xff202733 to 0xffe2e8f0)
+    "keyword" to (0xff0033b3 to 0xffcc7832),
+    "string" to (0xff067d17 to 0xff6a8759),
+    "comment" to (0xff8c8c8c to 0xff808080),
+    "number" to (0xff1750eb to 0xff6897bb),
+    "constant" to (0xff1750eb to 0xff6897bb),
+    "meta" to (0xff9e880d to 0xffbbb529),
+    "error" to (0xffbe1534 to 0xffff8398),
+    "invalid" to (0xffbe1534 to 0xffff8398),
+    "id" to (0xff871094 to 0xff9876aa),
+    "namespace" to (0xffc41a16 to 0xff9876aa),
+    "package" to (0xffc41a16 to 0xff9876aa),
+    "text" to (0xff202733 to 0xffe2e8f0)
 )
 
 private fun styleFor(plugin: SyntaxPlugin, fallback: Map<String, Color>, scope: String): SpanStyle {
@@ -511,20 +428,16 @@ private fun styleFor(plugin: SyntaxPlugin, fallback: Map<String, Color>, scope: 
     return SpanStyle(color = base)
 }
 
-fun renderSyntaxTokensV2(text: String, plugin: SyntaxPlugin, tokens: List<SyntaxToken>, fallback: Map<String, Color>): AnnotatedString {
+fun renderSyntaxTokensV2(
+    text: String, plugin: SyntaxPlugin, tokens: List<SyntaxToken>, fallback: Map<String, Color>
+): AnnotatedString {
     val out = AnnotatedString.Builder(text)
     val cache = hashMapOf<String, SpanStyle>()
     fun style(scope: String) = cache.getOrPut(scope) { styleFor(plugin, fallback, scope) }
     if (text.isNotEmpty()) out.addStyle(style("text"), 0, text.length)
-    if (tokens.isEmpty()) return out.toAnnotatedString()
-    val sorted = tokens.sortedBy { it.start }
-    var i = 0
-    while (i < sorted.size) {
-        val t = sorted[i]; var end = t.end; var j = i + 1
-        while (j < sorted.size && sorted[j].start <= end && sorted[j].scope == t.scope) { end = maxOf(end, sorted[j].end); j++ }
-        val a = t.start.coerceIn(0, text.length); val b = end.coerceIn(0, text.length)
+    for (t in tokens) {
+        val a = t.start.coerceIn(0, text.length); val b = t.end.coerceIn(0, text.length)
         if (a < b) out.addStyle(style(t.scope), a, b)
-        i = j
     }
     return out.toAnnotatedString()
 }
@@ -591,7 +504,24 @@ object SyntaxPlugins {
     private fun expandIncludes(p: SyntaxPlugin, all: List<SyntaxPlugin>): SyntaxPlugin {
         val defs = p.defines.toMutableMap()
         for (other in all) for ((k, v) in other.defines) if (k !in defs) defs[k] = v
+        // includes may reference definitions from another engine; resolve aliases in a small pass.
+        repeat(4) {
+            var added = false
+            for ((k, v) in defs.toList()) {
+                for (x in v) {
+                    val name = x.include ?: x.builtin ?: continue
+                    val target = name.removePrefix("#")
+                    if (target !in defs && target in otherDefs(all)) { defs[target] = otherDefs(all)[target]!!; added = true }
+                }
+            }
+            if (!added) return@repeat
+        }
         return p.copy(defines = defs)
+    }
+    private fun otherDefs(all: List<SyntaxPlugin>): Map<String, List<SyntaxPattern>> {
+        val out = HashMap<String, List<SyntaxPattern>>()
+        for (p in all) for ((k, v) in p.defines) if (k !in out) out[k] = v
+        return out
     }
 
     private fun load(context: Context): Index {
@@ -599,7 +529,8 @@ object SyntaxPlugins {
         val constants = linkedMapOf<String, Int>()
         fun register(p: SyntaxPlugin?) {
             if (p == null) return
-            if (p.id !in result) result[p.id] = p
+            // 重复 id 时保留后处理的定义，避免旧版资源覆盖用户自定义语法。
+            result[p.id] = p
             for ((k, v) in p.colorMap) if (k !in constants) constants[k] = v
         }
         val sources = ArrayList<Pair<String, () -> SyntaxPlugin?>>()
@@ -669,46 +600,76 @@ class IncrementalSyntaxTransformation(
 ) : VisualTransformation {
     private val engine = IncrementalHighlighter(plugin)
     private val fallback = mapOf(
-        "keyword" to base.keyword, "string" to base.string, "comment" to base.comment,
-        "number" to base.number, "constant" to base.number, "annotation" to base.annotation,
-        "meta" to base.annotation, "tag" to base.tag, "meta.tag" to base.tag,
-        "function" to base.function, "support" to base.function, "type" to base.type,
-        "storage" to base.keyword, "property" to base.property, "literal" to base.literal,
-        "operator" to base.operator, "punctuation" to base.punctuation, "variable" to base.variable,
-        "id" to base.variable, "heading" to base.heading, "link" to base.link,
-        "namespace" to base.tag, "package" to base.tag, "module" to base.tag,
-        "entity" to base.tag, "entity.name" to base.tag, "meta.package" to base.tag,
-        "meta.import" to base.tag, "import" to base.keyword, "invalid" to Color(0xFFBE1534),
+        "keyword" to base.keyword,
+        "string" to base.string,
+        "comment" to base.comment,
+        "number" to base.number,
+        "constant" to base.number,
+        "annotation" to base.annotation,
+        "meta" to base.annotation,
+        "tag" to base.tag,
+        "meta.tag" to base.tag,
+        "function" to base.function,
+        "support" to base.function,
+        "type" to base.type,
+        "storage" to base.keyword,
+        "property" to base.property,
+        "literal" to base.literal,
+        "operator" to base.operator,
+        "punctuation" to base.punctuation,
+        "variable" to base.variable,
+        "id" to base.variable,
+        "heading" to base.heading,
+        "link" to base.link,
+        "namespace" to base.tag,
+        "package" to base.tag,
+        "module" to base.tag,
+        "entity" to base.tag,
+        "entity.name" to base.tag,
+        "meta.package" to base.tag,
+        "meta.import" to base.tag,
+        "import" to base.keyword,
+        "invalid" to Color(0xFFBE1534),
         "text" to if (base.keyword.luminance() > 0.5f) Color(0xFFE2E8F0) else Color(0xFF1F2328)
     )
-
-    @Volatile var visibleLines: IntRange = IntRange(1, 200)
-
-    private val _rendered = mutableStateOf<AnnotatedString?>(null)
-    val renderedState: MutableState<AnnotatedString?> get() = _rendered
-
-    private val requested = AtomicReference<String?>(null)
-    private val lastVisibleLines = AtomicReference<IntRange>(IntRange(-1, -1))
+    private val rendered = mutableStateOf<AnnotatedString?>(null)
+    private data class Request(val text: String, val start: Int, val end: Int)
+    private val requested = AtomicReference<Request?>(null)
     private val workerLock = Any()
     private var workerRunning = false
     private var activeToken: CancellationToken? = null
+    // Start with a bounded top-of-file viewport before Compose reports its first layout.
+    @Volatile private var viewport: IntRange? = 0..4000
+
+    /** Called by the editor while scrolling, with visible character offsets. */
+    fun setViewport(startChar: Int, endChar: Int) {
+        val next = if (endChar > startChar) (startChar.coerceAtLeast(0)..endChar.coerceAtLeast(startChar)) else null
+        if (next == viewport) return
+        viewport = next
+        val ready = synchronized(workerLock) {
+            activeToken?.cancel()
+            requested.get()?.text != null && requested.get()?.text?.isNotEmpty() == true && !workerRunning
+        }
+        if (ready) schedule()
+    }
 
     override fun filter(text: AnnotatedString): TransformedText {
         val raw = text.text
-        val vl = visibleLines
-        val changed = synchronized(workerLock) {
-            val textChanged = requested.get() != raw
-            val linesChanged = lastVisibleLines.get() != vl
-            if (textChanged || linesChanged) {
-                requested.set(raw)
-                lastVisibleLines.set(vl)
+        // Compose's VisualTransformation cannot receive a viewport offset with an identity
+        // mapping; a partial annotated string would shift every offset. Always request a
+        // complete render, while the highlighter still prioritizes the viewport slice.
+        val req = Request(raw, 0, raw.length)
+        val changed: Boolean
+        synchronized(workerLock) {
+            changed = requested.get() != req
+            if (changed) {
+                requested.set(req)
                 activeToken?.cancel()
             }
-            textChanged || linesChanged
         }
         if (changed && raw.isNotEmpty()) schedule()
-        val out = _rendered.value
-        return TransformedText(if (out != null && out.text === raw) out else text, OffsetMapping.Identity)
+        val out = rendered.value
+        return TransformedText(if (out != null && out.text == raw) out else text, OffsetMapping.Identity)
     }
 
     private fun schedule() {
@@ -717,99 +678,193 @@ class IncrementalSyntaxTransformation(
             workerRunning = true
         }
         tokenPool.execute {
-            while (true) {
-                val latest: String
-                val live = CancellationToken()
-                synchronized(workerLock) {
-                    latest = requested.get() ?: ""
-                    if (latest.isEmpty()) {
-                        activeToken = null
-                        workerRunning = false
-                        return@execute
+            try {
+                while (true) {
+                    val req: Request
+                    val live = CancellationToken()
+                    synchronized(workerLock) {
+                        val current = requested.get()
+                        if (current == null || current.text.isEmpty()) {
+                            activeToken = null
+                            workerRunning = false
+                            return@execute
+                        }
+                        req = current
+                        activeToken = live
                     }
-                    activeToken = live
-                }
-                val vl = visibleLines
-                val result = runCatching {
-                    val tokens = engine.tokenizeVisible(latest, vl, live)
-                    if (live.isCancelled()) null
-                    else renderSyntaxTokensV2(latest, engine.lastPlugin, tokens, fallback)
-                }.getOrNull()
-                val publish = synchronized(workerLock) {
-                    if (activeToken === live) activeToken = null
-                    if (!live.isCancelled() && requested.get() == latest && result != null) {
+                    val vp = viewport
+                    val result = runCatching {
+                        val snapshot = req.text
+                        val tokens = engine.tokenizeViewport(snapshot, vp, live)
+                        if (live.isCancelled()) null
+                        else renderSyntaxTokensV2(snapshot, engine.lastPlugin, tokens, fallback)
+                    }.getOrNull()
+                    if (live.isCancelled()) continue
+                    val stale = synchronized(workerLock) { requested.get() != req }
+                    if (stale) continue
+                    if (result != null) {
+                        Handler(Looper.getMainLooper()).post {
+                            if (requested.get() == req && viewport == vp) {
+                                rendered.value = result
+                                readyTick.onReady()
+                            }
+                        }
+                    }
+                    synchronized(workerLock) {
+                        if (activeToken === live) activeToken = null
                         workerRunning = false
-                        true
-                    } else false
-                }
-                if (publish) {
-                    Handler(Looper.getMainLooper()).post {
-                        if (requested.get() == latest) _rendered.value = result
                     }
                     return@execute
+                }
+            } catch (_: Throwable) {
+                synchronized(workerLock) {
+                    activeToken = null
+                    workerRunning = false
                 }
             }
         }
     }
 }
 
+private object readyTick {
+    val value = mutableStateOf(0L)
+    fun onReady() { value.compilerStateUpdate() }
+}
+
+private fun androidx.compose.runtime.MutableState<Long>.compilerStateUpdate() {
+    value = value + 1L
+}
+
 class IncrementalHighlighter(private val plugin: SyntaxPlugin) {
     val lastPlugin: SyntaxPlugin get() = plugin
+    private var lastText: String = ""
+    private var lastTokens: List<SyntaxToken> = emptyList()
+    private var lastComplete: Boolean = false
+    private var pieces: List<Triple<Int, Int, String>> = emptyList()
+    private var pieceTokens: List<List<SyntaxToken>> = emptyList()
+    private var pieceInState: List<String> = emptyList()
+    private var pieceOutState: List<SyntaxTokenizer.PieceState> = emptyList()
 
-    private var lineStarts: IntArray = IntArray(0)
-    private var lineStartsForText: String? = null
-    private var longLineCache: Boolean = false
-    private var longLineCacheText: String? = null
+    private val pkgImportRegex = Regex("""(?m)^\s*(package|import)\s+([A-Za-z0-9_.*]+)""")
 
-    private fun ensureLineStarts(text: String) {
-        if (text === lineStartsForText) return
-        var count = 1
-        for (c in text) if (c == '\n') count++
-        val arr = IntArray(count)
-        var idx = 1
-        for (i in text.indices) if (text[i] == '\n') arr[idx++] = i + 1
-        lineStarts = arr
-        lineStartsForText = text
-    }
-
-    private fun hasLongLine(text: String): Boolean {
-        if (text === longLineCacheText) return longLineCache
-        var lineStart = 0
-        var found = false
-        while (lineStart < text.length) {
-            val nl = text.indexOf('\n', lineStart)
-            val lineEnd = if (nl < 0) text.length else nl
-            if (lineEnd - lineStart > MAX_LINE_LENGTH) { found = true; break }
-            if (nl < 0) break
-            lineStart = nl + 1
+    private fun augmentPackageImport(text: String, tokens: List<SyntaxToken>, upTo: Int = text.length): List<SyntaxToken> {
+        // package/import declarations live at the top of a file. Never scan the whole
+        // document (or every token for every match) for a large source file.
+        val head = text.substring(0, minOf(text.length, PACKAGE_HEAD_CHARS, upTo))
+        val matches = pkgImportRegex.findAll(head).take(80).toList()
+        if (matches.isEmpty()) return tokens
+        val extra = ArrayList<SyntaxToken>()
+        val ranges = ArrayList<IntRange>()
+        for (m in matches) {
+            val kwRange = m.groups[1]?.range ?: continue
+            val pathRange = m.groups[2]?.range ?: continue
+            if (inShieldedToken(tokens, kwRange.first) || inShieldedToken(tokens, pathRange.first)) continue
+            extra.add(SyntaxToken(kwRange.first, kwRange.last + 1, "keyword"))
+            extra.add(SyntaxToken(pathRange.first, pathRange.last + 1, "namespace"))
+            ranges.add(kwRange.first until pathRange.last + 1)
         }
-        longLineCache = found
-        longLineCacheText = text
-        return found
+        if (extra.isEmpty()) return tokens
+        val filtered = tokens.filter { t ->
+            ranges.none { r -> t.start < r.last + 1 && t.end > r.first }
+        }
+        return (filtered + extra).sortedBy { it.start }
     }
 
-    fun tokenizeVisible(
-        text: String,
-        visibleLines: IntRange,
-        token: CancellationToken = CancellationToken()
-    ): List<SyntaxToken> {
-        if (onMain() || token.isCancelled()) return emptyList()
-        if (text.length > MAX_HIGHLIGHT_LENGTH || hasLongLine(text)) return emptyList()
-        ensureLineStarts(text)
-        if (lineStarts.isEmpty()) return emptyList()
+    private fun inShieldedToken(tokens: List<SyntaxToken>, pos: Int): Boolean {
+        var lo = 0
+        var hi = tokens.size - 1
+        while (lo <= hi) {
+            val mid = (lo + hi) ushr 1
+            val t = tokens[mid]
+            when {
+                pos < t.start -> hi = mid - 1
+                pos >= t.end -> lo = mid + 1
+                else -> return t.scope.startsWith("comment") || t.scope.startsWith("string")
+            }
+        }
+        return false
+    }
 
-        val buffer = 30
-        val firstLine = (visibleLines.first - buffer).coerceAtLeast(0)
-        val lastLine = (visibleLines.last.toLong() + buffer)
-            .coerceAtMost((lineStarts.size - 1).toLong())
-            .coerceAtLeast(firstLine.toLong())
-            .toInt()
-        val startOffset = lineStarts[firstLine]
-        val endOffset = if (lastLine + 1 < lineStarts.size) lineStarts[lastLine + 1] else text.length
-        val localText = text.substring(startOffset, endOffset)
+    fun tokenize(text: String, token: CancellationToken = CancellationToken()): List<SyntaxToken> {
+        if (onMain()) return lastTokens
+        if (text === lastText && lastComplete) return lastTokens
+        return tokenizePrefix(text, Int.MAX_VALUE, token, true)
+    }
 
-        val localTokens = SyntaxTokenizer.tokenize(localText, plugin, SyntaxTokenizer.PieceState())
-        return localTokens.map { SyntaxToken(it.start + startOffset, it.end + startOffset, it.scope) }
+    /** Highlight only the viewport and a little context; prefix state is reused from the chunk cache. */
+    fun tokenizeViewport(text: String, viewport: IntRange?, token: CancellationToken = CancellationToken()): List<SyntaxToken> {
+        if (onMain() || viewport == null || text.length <= 16_000) return tokenize(text, token)
+        if (text === lastText && lastComplete) {
+            return lastTokens.filter { it.end > viewport.first && it.start < viewport.last }
+        }
+        val start = (viewport.first - 2000).coerceAtLeast(0)
+        val end = (viewport.last + 3000).coerceAtMost(text.length)
+        val prefix = tokenizePrefix(text, end, token, false)
+        return prefix.filter { it.end > start && it.start < end }
+    }
+
+    private fun tokenizePrefix(text: String, limit: Int, token: CancellationToken, full: Boolean): List<SyntaxToken> {
+        if (onMain() || token.isCancelled()) return lastTokens
+        val nextPieces = splitPieces(text)
+        val outTokens = ArrayList<SyntaxToken>()
+        val outPieceTokens = ArrayList<List<SyntaxToken>>()
+        val outIn = ArrayList<String>()
+        val outOut = ArrayList<SyntaxTokenizer.PieceState>()
+        var state = SyntaxTokenizer.PieceState()
+        val oldIndex = HashMap<String, Int>(pieces.size * 2)
+        for (j in pieces.indices) {
+            val p = pieces[j]
+            oldIndex["${p.first}:${p.second - p.first}:${pieceInState[j]}"] = j
+        }
+        val usedPieces = ArrayList<Triple<Int, Int, String>>()
+        for (i in nextPieces.indices) {
+            if (token.isCancelled()) return lastTokens
+            val (start, end, part) = nextPieces[i]
+            val inKey = state.key()
+            outIn.add(inKey)
+            val j = oldIndex["$start:${part.length}:$inKey"]
+            if (j != null && j < pieceTokens.size && pieces[j].third == part && lastText.regionMatches(start, part, 0, part.length)) {
+                val cached = pieceTokens[j]
+                outPieceTokens.add(cached)
+                outTokens.addAll(cached)
+                if (j < pieceOutState.size) state = pieceOutState[j].copy()
+            } else {
+                val local = SyntaxTokenizer.tokenize(part, plugin, state)
+                val absolute = local.map { SyntaxToken(it.start + start, it.end + start, it.scope) }
+                outPieceTokens.add(absolute)
+                outTokens.addAll(absolute)
+            }
+            outOut.add(state.copy())
+            usedPieces.add(nextPieces[i])
+            if (end >= limit) break
+        }
+        if (token.isCancelled()) return lastTokens
+        val sorted = outTokens.filter { it.start >= 0 && it.start < it.end && it.end <= text.length }.sortedBy { it.start }
+        lastText = text
+        val processedEnd = usedPieces.lastOrNull()?.second ?: 0
+        lastTokens = augmentPackageImport(text, sorted, processedEnd)
+        lastComplete = full && usedPieces.size == nextPieces.size
+        pieces = usedPieces
+        pieceTokens = outPieceTokens
+        pieceInState = outIn
+        pieceOutState = outOut
+        return lastTokens
+    }
+
+    private fun splitPieces(text: String): List<Triple<Int, Int, String>> {
+        if (text.isEmpty()) return emptyList()
+        val out = ArrayList<Triple<Int, Int, String>>()
+        var at = 0
+        while (at < text.length) {
+            var end = minOf(text.length, at + MAX_CHUNK)
+            if (end < text.length) {
+                val nl = text.lastIndexOf('\n', end - 1)
+                if (nl > at + MAX_CHUNK / 2) end = nl + 1
+            }
+            out.add(Triple(at, end, text.substring(at, end)))
+            at = end
+        }
+        return out
     }
 }
 
@@ -820,16 +875,37 @@ fun syntaxTokenTransformation(plugin: SyntaxPlugin, base: CodeColors): VisualTra
     IncrementalSyntaxTransformation(plugin, base)
 
 private fun lightColors(): CodeColors = CodeColors(
-    keyword = Color(0xff0033b3), string = Color(0xff067d17), comment = Color(0xff8c8c8c),
-    number = Color(0xff1750eb), annotation = Color(0xff9e880d), tag = Color(0xffc41a16),
-    function = Color(0xff00627a), type = Color(0xffc41a16), property = Color(0xff871094),
-    literal = Color(0xff1750eb), operator = Color(0xff8c8c8c), punctuation = Color(0xff8c8c8c),
-    variable = Color(0xff871094), heading = Color(0xff0033b3), link = Color(0xff00627a)
+    keyword = Color(0xff0033b3),
+    string = Color(0xff067d17),
+    comment = Color(0xff8c8c8c),
+    number = Color(0xff1750eb),
+    annotation = Color(0xff9e880d),
+    tag = Color(0xffc41a16),
+    function = Color(0xff00627a),
+    type = Color(0xffc41a16),
+    property = Color(0xff871094),
+    literal = Color(0xff1750eb),
+    operator = Color(0xff8c8c8c),
+    punctuation = Color(0xff8c8c8c),
+    variable = Color(0xff871094),
+    heading = Color(0xff0033b3),
+    link = Color(0xff00627a)
 )
+
 private fun darkColors(): CodeColors = CodeColors(
-    keyword = Color(0xffcc7832), string = Color(0xff6a8759), comment = Color(0xff808080),
-    number = Color(0xff6897bb), annotation = Color(0xffbbb529), tag = Color(0xff9876aa),
-    function = Color(0xffffc66d), type = Color(0xffa9b7c6), property = Color(0xff9876aa),
-    literal = Color(0xff6897bb), operator = Color(0xffa9b7c6), punctuation = Color(0xffa9b7c6),
-    variable = Color(0xff9876aa), heading = Color(0xffcc7832), link = Color(0xff287bde)
+    keyword = Color(0xffcc7832),
+    string = Color(0xff6a8759),
+    comment = Color(0xff808080),
+    number = Color(0xff6897bb),
+    annotation = Color(0xffbbb529),
+    tag = Color(0xff9876aa),
+    function = Color(0xffffc66d),
+    type = Color(0xffa9b7c6),
+    property = Color(0xff9876aa),
+    literal = Color(0xff6897bb),
+    operator = Color(0xffa9b7c6),
+    punctuation = Color(0xffa9b7c6),
+    variable = Color(0xff9876aa),
+    heading = Color(0xffcc7832),
+    link = Color(0xff287bde)
 )
