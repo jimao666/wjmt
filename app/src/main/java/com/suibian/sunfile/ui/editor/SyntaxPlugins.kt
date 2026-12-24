@@ -130,15 +130,14 @@ object SyntaxTokenizer {
         val captures: Map<Int, String> = emptyMap()
     )
 
-    /** 一批合并后的单行总正则；group 编号映射回 Rule。 */
     private data class MergedBatch(val pattern: Pattern, val groupToRule: Map<Int, Rule>)
 
     private data class RuleSet(
-        val blocks: List<Rule>,              // start-end 块规则，逐条
-        val shieldSingles: List<Rule>,       // 单行 shield（注释、字符串），逐条
-        val mergedPlain: List<MergedBatch>,  // 单行非 shield 合并批
-        val plainSingles: List<Rule>,        // 单行兜底（带 children/captures）
-        val keywordRules: List<Rule>         // keywordsToRegex 查表
+        val blocks: List<Rule>,
+        val shieldSingles: List<Rule>,
+        val mergedPlain: List<MergedBatch>,
+        val plainSingles: List<Rule>,
+        val keywordRules: List<Rule>
     )
 
     private val cacheLock = Any()
@@ -162,23 +161,17 @@ object SyntaxTokenizer {
             val result = ArrayList<Rule>()
             for (x in patterns) {
                 if (--budget[0] < 0) break
-
-                // keywordsToRegex：DSL 已提取词表，走 O(1) 查表，不再用正则
                 if (x.keywords != null && x.keywords.isNotEmpty()) {
                     val lookup = KeywordLookup(x.keywords, plugin.caseInsensitive)
                     result.add(Rule(DUMMY_PATTERN, null, x.scope.ifBlank { "keyword" }, emptyList(), true, false, x.priority, lookup))
                     continue
                 }
-
-                // number 匹配器：优先 DSL 精确正则，缺失时回退内置数字正则
                 if (x.number || x.builtin == "JAVA_NUMBER" || x.builtin == "number") {
                     val src = x.match ?: NUMBER_REGEX
                     val re = safePattern(src, flags) ?: continue
                     result.add(Rule(re, null, x.scope.ifBlank { "number" }, emptyList(), true, false, x.priority, captures = x.captures))
                     continue
                 }
-
-                // group 匹配器：展开组内规则或引用 defines
                 if (x.group != null) {
                     val key = x.group
                     val nested = plugin.defines[key] ?: x.contains
@@ -191,7 +184,6 @@ object SyntaxTokenizer {
                     }
                     continue
                 }
-
                 if (x.builtin != null || x.include != null) {
                     val name = x.builtin ?: x.include
                     if (name != null) {
@@ -204,7 +196,6 @@ object SyntaxTokenizer {
                         continue
                     }
                 }
-
                 val single = x.match != null
                 val open = x.match ?: x.start
                 if (open.isNullOrEmpty()) {
@@ -260,10 +251,6 @@ object SyntaxTokenizer {
         return RuleSet(blocks, shieldSingles, merged, plainSingles, keywordRules)
     }
 
-    /**
-     * 只合并 single && children.isEmpty() && !shield && captures.isEmpty() 的规则。
-     * 按优先级降序排列，每 MAX_BATCH_RULES 条一批；命名组/超长规则跳过，退回逐条。
-     */
     private fun mergeSingles(rules: List<Rule>, flags: Int): Pair<List<MergedBatch>, List<Rule>> {
         val out = ArrayList<MergedBatch>()
         val leftovers = ArrayList<Rule>()
@@ -373,7 +360,6 @@ object SyntaxTokenizer {
             var bestEnd = hi
             var shieldStart = hi
 
-            // Phase 1: 块规则
             for (r in ruleSet.blocks) {
                 val m = r.open.matcher(text).region(pos, hi).useAnchoringBounds(false)
                 if (!m.find()) continue
@@ -387,7 +373,6 @@ object SyntaxTokenizer {
                 }
                 if (bestStart == pos) break
             }
-            // Phase 2: shield 单行
             if (bestStart != pos) {
                 for (r in ruleSet.shieldSingles) {
                     val m = r.open.matcher(text).region(pos, hi).useAnchoringBounds(false)
@@ -402,7 +387,6 @@ object SyntaxTokenizer {
                     if (bestStart == pos) break
                 }
             }
-            // Phase 3: 合并的单行 plain
             if (bestStart != pos && shieldStart > pos) {
                 for (batch in ruleSet.mergedPlain) {
                     val m = batch.pattern.matcher(text).region(pos, hi).useAnchoringBounds(false)
@@ -423,7 +407,6 @@ object SyntaxTokenizer {
                     if (bestStart == pos) break
                 }
             }
-            // Phase 4: 带 children 或 captures 的单行兜底
             if (bestStart != pos) {
                 for (r in ruleSet.plainSingles) {
                     val m = r.open.matcher(text).region(pos, hi).useAnchoringBounds(false)
@@ -439,7 +422,6 @@ object SyntaxTokenizer {
                     if (bestStart == pos) break
                 }
             }
-            // Phase 5: keyword 查表
             if (bestStart != pos && shieldStart > pos) {
                 for (r in ruleSet.keywordRules) {
                     val lookup = r.keywords ?: continue
@@ -459,7 +441,6 @@ object SyntaxTokenizer {
                     if (bestStart == pos) break
                 }
             }
-            // 全局 keywords 补充
             if (depth == 0 && globalKeywords != null) {
                 val stop = if (best == null) hi else minOf(bestStart, shieldStart)
                 if (stop > pos) {
@@ -482,7 +463,6 @@ object SyntaxTokenizer {
                 quoteChar = when { chosen.open.pattern().contains("\"") -> '"'; chosen.open.pattern().contains("'") -> '\''; else -> null }
             }
 
-            // 输出 token：有 captures 按捕获组输出，否则整体使用 scope
             if (chosen.captures.isNotEmpty() && chosen.single) {
                 val m = chosen.open.matcher(text).region(bestStart, bestEnd).useAnchoringBounds(false)
                 if (m.find()) {
@@ -702,11 +682,9 @@ class IncrementalSyntaxTransformation(
         "text" to if (base.keyword.luminance() > 0.5f) Color(0xFFE2E8F0) else Color(0xFF1F2328)
     )
 
-    /** 当前可见行范围（1-based，含首尾），由编辑器层更新。 */
     @Volatile var visibleLines: IntRange = IntRange(1, 200)
 
     private val _rendered = mutableStateOf<AnnotatedString?>(null)
-    /** 编辑器层订阅此状态：后台分词完成时触发重组，重建 effectiveHighlight。 */
     val renderedState: MutableState<AnnotatedString?> get() = _rendered
 
     private val requested = AtomicReference<String?>(null)
@@ -730,7 +708,6 @@ class IncrementalSyntaxTransformation(
         }
         if (changed && raw.isNotEmpty()) schedule()
         val out = _rendered.value
-        // 引用比较：out.text 就是 raw 的引用，O(1)
         return TransformedText(if (out != null && out.text === raw) out else text, OffsetMapping.Identity)
     }
 
@@ -776,15 +753,6 @@ class IncrementalSyntaxTransformation(
     }
 }
 
-private object readyTick {
-    val value = mutableStateOf(0L)
-    fun onReady() { value.compilerStateUpdate() }
-}
-
-private fun androidx.compose.runtime.MutableState<Long>.compilerStateUpdate() {
-    value = value + 1L
-}
-
 class IncrementalHighlighter(private val plugin: SyntaxPlugin) {
     val lastPlugin: SyntaxPlugin get() = plugin
 
@@ -793,7 +761,6 @@ class IncrementalHighlighter(private val plugin: SyntaxPlugin) {
     private var longLineCache: Boolean = false
     private var longLineCacheText: String? = null
 
-    /** 建行起始偏移数组；文本未变时 O(1) 命中。 */
     private fun ensureLineStarts(text: String) {
         if (text === lineStartsForText) return
         var count = 1
@@ -821,32 +788,29 @@ class IncrementalHighlighter(private val plugin: SyntaxPlugin) {
         return found
     }
 
-    /**
-     * 只对可见行 + 30 行缓冲分词。
-     * 返回的 token 偏移是全文偏移；可见范围之外没有 token。
-     */
     fun tokenizeVisible(
-    text: String,
-    visibleLines: IntRange,
-    token: CancellationToken = CancellationToken()
-): List<SyntaxToken> {
-    if (onMain() || token.isCancelled()) return emptyList()
-    if (text.length > MAX_HIGHLIGHT_LENGTH || hasLongLine(text)) return emptyList()
-    ensureLineStarts(text)
-    if (lineStarts.isEmpty()) return emptyList()
+        text: String,
+        visibleLines: IntRange,
+        token: CancellationToken = CancellationToken()
+    ): List<SyntaxToken> {
+        if (onMain() || token.isCancelled()) return emptyList()
+        if (text.length > MAX_HIGHLIGHT_LENGTH || hasLongLine(text)) return emptyList()
+        ensureLineStarts(text)
+        if (lineStarts.isEmpty()) return emptyList()
 
-    val buffer = 30
-    val firstLine = (visibleLines.first - buffer).coerceAtLeast(0)
-    val lastLine = (visibleLines.last.toLong() + buffer)
-        .coerceAtMost((lineStarts.size - 1).toLong())
-        .coerceAtLeast(firstLine.toLong())
-        .toInt()
-    val startOffset = lineStarts[firstLine]
-    val endOffset = if (lastLine + 1 < lineStarts.size) lineStarts[lastLine + 1] else text.length
-    val localText = text.substring(startOffset, endOffset)
+        val buffer = 30
+        val firstLine = (visibleLines.first - buffer).coerceAtLeast(0)
+        val lastLine = (visibleLines.last.toLong() + buffer)
+            .coerceAtMost((lineStarts.size - 1).toLong())
+            .coerceAtLeast(firstLine.toLong())
+            .toInt()
+        val startOffset = lineStarts[firstLine]
+        val endOffset = if (lastLine + 1 < lineStarts.size) lineStarts[lastLine + 1] else text.length
+        val localText = text.substring(startOffset, endOffset)
 
-    val localTokens = SyntaxTokenizer.tokenize(localText, plugin, SyntaxTokenizer.PieceState())
-    return localTokens.map { SyntaxToken(it.start + startOffset, it.end + startOffset, it.scope) }
+        val localTokens = SyntaxTokenizer.tokenize(localText, plugin, SyntaxTokenizer.PieceState())
+        return localTokens.map { SyntaxToken(it.start + startOffset, it.end + startOffset, it.scope) }
+    }
 }
 
 fun syntaxTokenTransformation(plugin: SyntaxPlugin, isDark: Boolean): VisualTransformation =
