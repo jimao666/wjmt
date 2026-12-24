@@ -703,7 +703,7 @@ class IncrementalSyntaxTransformation(
     )
 
     /** 当前可见行范围（1-based，含首尾），由编辑器层更新。 */
-    @Volatile var visibleLines: IntRange = IntRange(1, Int.MAX_VALUE)
+    @Volatile var visibleLines: IntRange = IntRange(1, 200)
 
     private val _rendered = mutableStateOf<AnnotatedString?>(null)
     /** 编辑器层订阅此状态：后台分词完成时触发重组，重建 effectiveHighlight。 */
@@ -826,25 +826,27 @@ class IncrementalHighlighter(private val plugin: SyntaxPlugin) {
      * 返回的 token 偏移是全文偏移；可见范围之外没有 token。
      */
     fun tokenizeVisible(
-        text: String,
-        visibleLines: IntRange,
-        token: CancellationToken = CancellationToken()
-    ): List<SyntaxToken> {
-        if (onMain() || token.isCancelled()) return emptyList()
-        if (text.length > MAX_HIGHLIGHT_LENGTH || hasLongLine(text)) return emptyList()
-        ensureLineStarts(text)
-        if (lineStarts.isEmpty()) return emptyList()
+    text: String,
+    visibleLines: IntRange,
+    token: CancellationToken = CancellationToken()
+): List<SyntaxToken> {
+    if (onMain() || token.isCancelled()) return emptyList()
+    if (text.length > MAX_HIGHLIGHT_LENGTH || hasLongLine(text)) return emptyList()
+    ensureLineStarts(text)
+    if (lineStarts.isEmpty()) return emptyList()
 
-        val buffer = 30
-        val firstLine = (visibleLines.first - buffer).coerceAtLeast(0)
-        val lastLine = (visibleLines.last + buffer).coerceAtMost(lineStarts.size - 1)
-        val startOffset = lineStarts[firstLine]
-        val endOffset = if (lastLine + 1 < lineStarts.size) lineStarts[lastLine + 1] else text.length
-        val localText = text.substring(startOffset, endOffset)
+    val buffer = 30
+    val firstLine = (visibleLines.first - buffer).coerceAtLeast(0)
+    val lastLine = (visibleLines.last.toLong() + buffer)
+        .coerceAtMost((lineStarts.size - 1).toLong())
+        .coerceAtLeast(firstLine.toLong())
+        .toInt()
+    val startOffset = lineStarts[firstLine]
+    val endOffset = if (lastLine + 1 < lineStarts.size) lineStarts[lastLine + 1] else text.length
+    val localText = text.substring(startOffset, endOffset)
 
-        val localTokens = SyntaxTokenizer.tokenize(localText, plugin, SyntaxTokenizer.PieceState())
-        return localTokens.map { SyntaxToken(it.start + startOffset, it.end + startOffset, it.scope) }
-    }
+    val localTokens = SyntaxTokenizer.tokenize(localText, plugin, SyntaxTokenizer.PieceState())
+    return localTokens.map { SyntaxToken(it.start + startOffset, it.end + startOffset, it.scope) }
 }
 
 fun syntaxTokenTransformation(plugin: SyntaxPlugin, isDark: Boolean): VisualTransformation =
