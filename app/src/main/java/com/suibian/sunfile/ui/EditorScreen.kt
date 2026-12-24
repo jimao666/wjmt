@@ -80,7 +80,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.TextFieldValue
-import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -230,7 +229,7 @@ fun EditorOverlay(
     var zoomPreview by remember { mutableFloatStateOf(1f) }
     var wrap by remember(file) { mutableStateOf(prefs.editorWrap) }
     var lineNumbers by remember(file) { mutableStateOf(prefs.editorLineNumbers) }
-    var smoothMode by remember(file) { mutableStateOf(false) }
+    var smoothMode by remember(file) { mutableStateOf(prefs.editorSmoothMode) }
     var giantToastShown by remember(file) { mutableStateOf(false) }
     var limitToastShown by remember(file) { mutableStateOf(false) }
     var manualLimitToastShown by remember(file) { mutableStateOf(false) }
@@ -295,13 +294,13 @@ fun EditorOverlay(
     var reveal by remember(file) { mutableStateOf<Int?>(null) }
     var initialPending by remember(file, initialLine) { mutableStateOf(true) }
     var preferredMatch by remember(file) { mutableStateOf<Int?>(null) }
-
+    
     var showFind by remember { mutableStateOf(false) }
     var replaceOpen by remember { mutableStateOf(false) }
     var findQuery by remember { mutableStateOf("") }
     var replaceQuery by remember { mutableStateOf("") }
     var findIndex by remember { mutableIntStateOf(0) }
-
+    
     var menuOpen by remember { mutableStateOf(false) }
     var gotoOpen by remember { mutableStateOf(false) }
     var saveAsOpen by remember { mutableStateOf(false) }
@@ -652,22 +651,21 @@ fun EditorOverlay(
         vm.open(file)
     }
 
-LaunchedEffect(file, state.syncToken, state.loading, state.file, initialLine) {
-    if (state.loading || state.file == null || state.error != null) return@LaunchedEffect
-    if (initialPending && state.file != file) return@LaunchedEffect
-    val first = initialPending
-    initialPending = false
-    val incoming = state.text
-    val length = maxOf(
-        incoming.length,
-        state.loadedBytes.coerceAtMost(Int.MAX_VALUE.toLong()).toInt(),
-        state.totalBytes.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
-    )
-    val autoSmooth = length > 1_000_000
-if (autoSmooth && !smoothMode) {
-    smoothMode = true
-    onSmoothMode(true)
-}
+    LaunchedEffect(file, state.syncToken, state.loading, state.file, initialLine) {
+        if (state.loading || state.file == null || state.error != null) return@LaunchedEffect
+        if (initialPending && state.file != file) return@LaunchedEffect
+        val first = initialPending
+        initialPending = false
+        val incoming = state.text
+        if (first) {
+            val length = maxOf(
+                incoming.length,
+                state.loadedBytes.coerceAtMost(Int.MAX_VALUE.toLong()).toInt(),
+                state.totalBytes.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+            )
+            smoothMode = length > 200_000
+            if (smoothMode) onSmoothMode(true)
+        }
         // Only compare contents when the document could have changed. In paged mode, loading
         // additional chunks is not a document replacement and must not copy or reset the buffer.
         val contentChanged = if (!pagedMode) incoming != value.text
@@ -900,7 +898,7 @@ if (autoSmooth && !smoothMode) {
         delay(900)
         if (token == scrollbarTimer && !scrollDragActive) scrollbarVisible = false
     }
-
+    
     val textColor = Color.Black
     val codeBgColor = Color.White
     val gutterBgColor = Color(0xFFF5F5F5)
@@ -923,10 +921,10 @@ if (autoSmooth && !smoothMode) {
     val plugin = remember(state.plugin, syntaxFileName, syntaxRevision) {
         if (!state.plugin.isNullOrEmpty()) EditorSyntaxPlugins.byId(state.plugin) else EditorSyntaxPlugins.specFor(syntaxFileName)
     }
-    val transformation = remember(plugin, syntaxRevision, codeColors, smoothMode) {
+    val highlight = remember(plugin, syntaxRevision, codeColors, smoothMode) {
         // 流畅模式关闭实时语法着色，避免长文本输入时主线程卡顿。
-        if (!smoothMode && plugin != null) IncrementalSyntaxTransformation(plugin, codeColors)
-        else null
+        if (!smoothMode && plugin != null) Syntax.pluginTransformation(plugin, codeColors)
+        else androidx.compose.ui.text.input.VisualTransformation.None
     }
 
     CircularReveal(origin = origin, visible = visible, modifier = Modifier.fillMaxSize()) {
@@ -961,7 +959,7 @@ if (autoSmooth && !smoothMode) {
                     if (state.lang == Lang.HTML || state.lang == Lang.MARKDOWN) {
                         EditorIcon(Icons.Outlined.Visibility, "预览") { previewOpen = true }
                     }
-
+                    
                     EditorIcon(Icons.Default.Undo, "撤销", enabled = undo.isNotEmpty()) { travel(true) }
                     EditorIcon(Icons.Default.Redo, "重做", enabled = redo.isNotEmpty()) { travel(false) }
                     SaveButton(
@@ -1049,7 +1047,7 @@ if (autoSmooth && !smoothMode) {
                         }
                     }
                 }
-
+                
                 val currentLayout = layout
 val displayTotal = totalLines
                 Row(
@@ -1118,32 +1116,19 @@ val displayTotal = totalLines
                 val topPad = 8.dp
                 val minFieldHeight = (maxHeight - topPad * 2).coerceAtLeast(40.dp)
 
-                // 可见行范围（1-based 含首尾），用于局部高亮。
-                // derivedStateOf：滚动跨行时才产生新值，未跨行不触发重组。
-val visibleLineRange by remember(layout, maxHeight, lineInfo) {
-    derivedStateOf {
-        val l = layout
-        if (l == null) IntRange(1, 200)
-        else {
-            val viewH = with(density) { maxHeight.toPx() } - topPadPx * 2
-            val firstRow = l.getLineForVerticalPosition((vScroll.value - topPadPx).coerceAtLeast(0f))
-            val lastRow = l.getLineForVerticalPosition((vScroll.value - topPadPx + viewH).coerceAtLeast(0f))
-            val firstLine = lineOfOffset(pageStart + l.getLineStart(firstRow))
-            val lastLine = lineOfOffset(pageStart + l.getLineEnd(lastRow))
-            IntRange(firstLine, lastLine)
-        }
-    }
-}
-                // 把可见行范围同步给分词器（Volatile var，不触发重组）
-                transformation?.visibleLines = visibleLineRange
-                // 订阅后台分词结果
-                val emptyRendered = remember { mutableStateOf<AnnotatedString?>(null) }
-                val renderedByTransformation by (transformation?.renderedState ?: emptyRendered)
-                // 可见范围变化或后台结果更新时重建 effectiveHighlight（新对象），
-                // 让 BasicTextField 检测到 visualTransformation 变化并重新 filter。
-                val effectiveHighlight = remember(transformation, renderedByTransformation, visibleLineRange) {
-                    if (transformation == null) VisualTransformation.None
-                    else VisualTransformation { text -> transformation.filter(text) }
+                // Feed the visible character range to the MT highlighter. It tokenizes the
+                // viewport plus context and reuses cached prefix chunks while scrolling.
+                LaunchedEffect(layout, vScroll.value, maxHeight, value.text, highlight) {
+                    val l = layout ?: return@LaunchedEffect
+                    val t = highlight as? IncrementalSyntaxTransformation ?: return@LaunchedEffect
+                    if (l.lineCount > 0) {
+                        val viewH = (with(density) { maxHeight.toPx() } - topPadPx * 2).coerceAtLeast(1f)
+                        val first = l.getLineForVerticalPosition((vScroll.value + topPadPx).coerceAtLeast(0f))
+                            .coerceIn(0, l.lineCount - 1)
+                        val last = l.getLineForVerticalPosition((vScroll.value + topPadPx + viewH).coerceAtLeast(0f))
+                            .coerceIn(first, l.lineCount - 1)
+                        t.setViewport(l.getLineStart(first), l.getLineEnd(last))
+                    }
                 }
 
                 when {
@@ -1154,7 +1139,7 @@ val visibleLineRange by remember(layout, maxHeight, lineInfo) {
                         Text(state.error ?: "", color = SunColors.TextTertiary, fontSize = 10.5.sp)
                     }
                     else -> Row(Modifier.fillMaxSize().graphicsLayer { scaleX = zoomPreview; scaleY = zoomPreview }) {
-
+                        
                         if (lineNumbers) {
                             val topPadPx = with(density) { topPad.toPx() }
                             val measurer = rememberTextMeasurer()
@@ -1188,7 +1173,7 @@ val visibleLineRange by remember(layout, maxHeight, lineInfo) {
                                 }
                             )
                         }
-
+                        
                         Box(Modifier.weight(1f).fillMaxHeight()) {
                             CompositionLocalProvider(LocalTextToolbar provides toolbar) {
                             BasicTextField(
@@ -1204,7 +1189,7 @@ val visibleLineRange by remember(layout, maxHeight, lineInfo) {
                                 },
                                 textStyle = textStyle,
                                 cursorBrush = SolidColor(SunColors.Accent),
-                                visualTransformation = effectiveHighlight,
+                                visualTransformation = highlight,
                                 onTextLayout = { layout = it },
                                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text, imeAction = ImeAction.Default),
                                 modifier = Modifier.fillMaxSize().heightIn(min = minFieldHeight)
@@ -1525,7 +1510,7 @@ val visibleLineRange by remember(layout, maxHeight, lineInfo) {
                             Icon(Icons.Default.Close, "关闭", tint = Color.Gray, modifier = Modifier.size(18.dp))
                         }
                     }
-
+                    
                     if (replaceOpen) {
                         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 4.dp)) {
                             BasicTextField(
@@ -1572,7 +1557,7 @@ val visibleLineRange by remember(layout, maxHeight, lineInfo) {
                                 contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
                                 modifier = Modifier.height(32.dp)
                             ) { Text("替换", color = SunColors.Accent, fontSize = 12.sp) }
-
+                            
                             TextButton(
                                 onClick = {
                                     if (findQuery.isNotEmpty()) {
