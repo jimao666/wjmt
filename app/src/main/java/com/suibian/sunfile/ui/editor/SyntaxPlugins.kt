@@ -703,7 +703,7 @@ class IncrementalSyntaxTransformation(
     )
 
     /** 当前可见行范围（1-based，含首尾），由编辑器层更新。 */
-    @Volatile var visibleLines: IntRange = IntRange(1, 200)
+    @Volatile var visibleLines: IntRange = IntRange(1, Int.MAX_VALUE)
 
     private val _rendered = mutableStateOf<AnnotatedString?>(null)
     /** 编辑器层订阅此状态：后台分词完成时触发重组，重建 effectiveHighlight。 */
