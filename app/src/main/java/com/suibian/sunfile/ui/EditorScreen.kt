@@ -101,6 +101,13 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.first
+import androidx.compose.runtime.snapshotFlow
 import java.io.File
 import kotlin.math.cos
 import kotlin.math.min
@@ -120,9 +127,14 @@ private const val AUTO_GROW_LIMIT = 256_000L
 private const val GIANT_LINE_LIMIT = 8_000
 private const val AUTO_DISPLAY_LIMIT = 64_000_000
 private const val MANUAL_DISPLAY_LIMIT = 128_000_000
-private const val PAGE_MODE_THRESHOLD = 2_000_000
-private const val PAGE_LINES = 500
-private const val PAGE_MAX_CHARS = 100_000
+// Editing always works on a bounded window. This keeps Compose's text layout cost
+// proportional to the visible window even for multi-hundred-KB source files.
+// A 1000-line source file is small in bytes but still produces one very tall TextLayout
+// per keystroke, so both byte size and line count can trigger paged editing.
+private const val PAGE_MODE_THRESHOLD = 30_000
+private const val PAGE_MODE_LINE_THRESHOLD = 400
+private const val PAGE_MAX_CHARS = 10_000
+private const val PAGE_OVERFLOW_CHARS = PAGE_MAX_CHARS / 2
 private const val BINARY_SNIFF_BYTES = 8_192
 private const val INDEX_CHUNK_CHARS = 128_000
 
@@ -242,6 +254,7 @@ fun EditorOverlay(
     var scrollbarVisible by remember(file) { mutableStateOf(false) }
     var scrollbarTimer by remember(file) { mutableIntStateOf(0) }
     var fullVersion by remember(file) { mutableIntStateOf(0) }
+    var textDirtyVersion by remember(file) { mutableIntStateOf(0) }
     var editedDirty by remember(file) { mutableStateOf(false) }
     var pendingPageTarget by remember(file) { mutableIntStateOf(-1) }
     var truncAction by remember(file) { mutableStateOf<(() -> Unit)?>(null) }
@@ -255,41 +268,77 @@ fun EditorOverlay(
     // Selection-only changes must not trigger a whole-document line-index scan.
     // Snapshot the mutable paged buffer on the UI thread before dispatching the scan;
     // reading StringBuilder from Default while edits mutate it is not thread-safe.
-    LaunchedEffect(file, state.syncToken, state.loading, value.text, fullVersion) {
-        if ((pagedMode && fullSb.length > 60_000) || (!pagedMode && value.text.length > 60_000)) delay(200)
-        val snapshot = if (pagedMode) fullSb.toString() else value.text
-        val computed = withContext(Dispatchers.Default) {
-            val offsets = IntArray(1 + snapshot.count { it == '\n' })
-            var n = 1
-            var longest = 0
-            var cur = 0
-            for (i in 0 until snapshot.length) {
-                val c = snapshot[i]
-                if (c == '\n') { if (cur > longest) longest = cur; cur = 0; offsets[n++] = i + 1 } else cur++
+    LaunchedEffect(file, state.syncToken, state.loading) {
+        // textDirtyVersion must not be an effect key: every keystroke increments it and
+        // would recompose this whole editor scope plus restart the scan coroutine. Observe
+        // it inside snapshotFlow and debounce/cancel there instead.
+        snapshotFlow { textDirtyVersion }.collectLatest { version ->
+            // Coalesce line-index rebuilds while typing/deleting. The input remains immediate;
+            // line numbers and long-line detection catch up shortly after the last edit.
+            if (version > 0) delay(180)
+            val snapshot = if (pagedMode) fullSb.toString() else value.text
+            val computed = withContext(Dispatchers.Default) {
+                val offsets = IntArray(1 + snapshot.count { it == '\n' })
+                var n = 1
+                var longest = 0
+                var cur = 0
+                for (i in 0 until snapshot.length) {
+                    val c = snapshot[i]
+                    if (c == '\n') { if (cur > longest) longest = cur; cur = 0; offsets[n++] = i + 1 } else cur++
+                }
+                if (cur > longest) longest = cur
+                LineInfo(offsets, longest)
             }
-            if (cur > longest) longest = cur
-            LineInfo(offsets, longest)
-        }
-        lineInfo = computed
-        if (computed.maxLine > GIANT_LINE_LIMIT && !giantToastShown) {
-            giantToastShown = true
-            Toast.makeText(context, "检测到超长行，已自动换行以保证流畅", Toast.LENGTH_SHORT).show()
+            // Ordinary typing changes neither line boundaries nor giant-line status. Do not
+            // publish a new LineInfo object in that case: it would invalidate every
+            // composition scope that reads lineStarts shortly after the user pauses.
+            val previous = lineInfo
+            val sameGiantStatus = (previous.maxLine > GIANT_LINE_LIMIT) == (computed.maxLine > GIANT_LINE_LIMIT)
+            if (!sameGiantStatus || !previous.offsets.contentEquals(computed.offsets)) {
+                lineInfo = computed
+            }
+            if (computed.maxLine > GIANT_LINE_LIMIT && !giantToastShown) {
+                giantToastShown = true
+                Toast.makeText(context, "检测到超长行，已自动换行以保证流畅", Toast.LENGTH_SHORT).show()
+            }
         }
     }
     val lineStarts = lineInfo.offsets
     val totalLines = lineStarts.size
-    val caret = pageStart + value.selection.end
-    val caretLine = lineStarts.binarySearch(caret).let { if (it < 0) -it - 1 else it + 1 }
-    val caretColumn = caret - lineStarts[caretLine - 1] + 1
     fun lineOfOffset(off: Int): Int {
-        val arr = lineStarts
+        val arr = lineInfo.offsets
         var lo = 0; var hi = arr.size - 1
         while (lo < hi) { val mid = (lo + hi + 1) ushr 1; if (arr[mid] <= off) lo = mid else hi = mid - 1 }
         return lo + 1
     }
+    // These are functions (not composition-phase vals) so changing the caret does not read
+    // `value` in the editor's outer scope. UI children call them where they actually need
+    // the caret line/column, which confines recomposition on typing to those small scopes.
+    fun caretLineNow(): Int {
+        val arr = lineInfo.offsets
+        val caret = pageStart + value.selection.end
+        return arr.binarySearch(caret).let { if (it < 0) -it - 1 else it + 1 }
+    }
+    fun caretColumnNow(): Int {
+        val arr = lineInfo.offsets
+        val caret = pageStart + value.selection.end
+        val line = arr.binarySearch(caret).let { if (it < 0) -it - 1 else it + 1 }
+        return caret - arr[line - 1] + 1
+    }
     val pageStartLine = lineOfOffset(pageStart)
-    val pageEnd = pageStart + value.text.length
-    val pageLineCount = lineOfOffset((pageEnd - 1).coerceAtLeast(pageStart)) - pageStartLine + 1
+    fun pageLineCountNow(): Int {
+        val ps = pageStart
+        val startLine = lineOfOffset(ps)
+        val end = ps + value.text.length
+        return lineOfOffset((end - 1).coerceAtLeast(ps)) - startLine + 1
+    }
+    // Derived values keep the gutter's draw-phase reads from invalidating when a keystroke
+    // changes the column but not the active line (or the page's line count).
+    val activeCaretLine by remember(file) { derivedStateOf { caretLineNow() - 1 } }
+    val pageLineCountState by remember(file) { derivedStateOf { pageLineCountNow() } }
+    // The completion button condition lives in the editor-area scope. Read a derived flag
+    // so ordinary typing (selection stays collapsed) does not recompose that scope.
+    val selectionCollapsed by remember(file) { derivedStateOf { value.selection.collapsed } }
     var layout by remember(file) { mutableStateOf<TextLayoutResult?>(null) }
     var reveal by remember(file) { mutableStateOf<Int?>(null) }
     var initialPending by remember(file, initialLine) { mutableStateOf(true) }
@@ -333,6 +382,7 @@ fun EditorOverlay(
 
     var burstKey by remember { mutableIntStateOf(0) }
     var completion by remember { mutableStateOf<CompletionResult?>(null) }
+    var completionJob by remember(file) { mutableStateOf<Job?>(null) }
     var completionIndex by remember { mutableIntStateOf(0) }
     var snippetStops by remember { mutableStateOf<List<IntRange>>(emptyList()) }
     var snippetIndex by remember { mutableIntStateOf(0) }
@@ -344,28 +394,41 @@ fun EditorOverlay(
     var cursorHistoryGuard by remember(file) { mutableStateOf(false) }
 
     // 光标位置历史：只在真正落到新位置时记录；跳转期间用 guard 屏蔽，避免污染历史栈
-    LaunchedEffect(value.selection) {
-        if (value.selection.collapsed) showFloatMenu = false
-        if (cursorHistoryGuard) {
-            cursorHistoryGuard = false
-            return@LaunchedEffect
+    LaunchedEffect(file) {
+        snapshotFlow { value.selection }.collect { selection ->
+            if (selection.collapsed) showFloatMenu = false
+            if (cursorHistoryGuard) {
+                cursorHistoryGuard = false
+                return@collect
+            }
+            val off = pageStart + selection.end
+            if (cursorHistoryIndex >= 0 && cursorHistory.getOrNull(cursorHistoryIndex) == off) return@collect
+            // Typing/deleting moves the caret by one character per key. Recording every step
+            // would mutate the history list and its index state for no useful navigation entry.
+            val previous = cursorHistory.lastOrNull()
+            if (previous != null && kotlin.math.abs(off - previous) <= 1 && selection.collapsed) return@collect
+            if (cursorHistoryIndex < cursorHistory.lastIndex) {
+                while (cursorHistory.size > cursorHistoryIndex + 1) cursorHistory.removeAt(cursorHistory.lastIndex)
+            }
+            cursorHistory.add(off)
+            if (cursorHistory.size > 100) cursorHistory.removeAt(0)
+            cursorHistoryIndex = cursorHistory.lastIndex
         }
-        val off = pageStart + value.selection.end
-        if (cursorHistoryIndex >= 0 && cursorHistory.getOrNull(cursorHistoryIndex) == off) return@LaunchedEffect
-        if (cursorHistoryIndex < cursorHistory.lastIndex) {
-            while (cursorHistory.size > cursorHistoryIndex + 1) cursorHistory.removeAt(cursorHistory.lastIndex)
-        }
-        cursorHistory.add(off)
-        if (cursorHistory.size > 100) cursorHistory.removeAt(0)
-        cursorHistoryIndex = cursorHistory.lastIndex
     }
 
     val undo = remember(file) { mutableStateListOf<EditorDelta>() }
     val redo = remember(file) { mutableStateListOf<EditorDelta>() }
+    // Typing mutates these lists on every keystroke. A derived presence flag changes only
+    // when undo/redo become available or empty, so the toolbar does not recompose per key.
+    val canUndo by remember(file) { derivedStateOf { undo.isNotEmpty() } }
+    val canRedo by remember(file) { derivedStateOf { redo.isNotEmpty() } }
 
     fun editedLen(): Int = if (pagedMode) fullSb.length else value.text.length
     fun editedFullString(): String = if (pagedMode) fullSb.toString() else value.text
-    fun syncFull() { if (pagedMode) vm.updateText(fullSb.toString()) }
+    fun syncVmText() {
+        val t = if (pagedMode) fullSb.toString() else value.text
+        if (t != state.text) vm.updateText(t)
+    }
 
     fun sbIndexOf(q: String, from: Int): Int {
         var i = from.coerceAtLeast(0)
@@ -387,13 +450,28 @@ fun EditorOverlay(
         var s = pageIdx * PAGE_MAX_CHARS
         var e = min(len, s + PAGE_MAX_CHARS)
         // Adjust to line boundaries without losing target or allowing empty/duplicate spans.
+        // Look only at the 2k-character boundary window instead of scanning from the page
+        // index to the far end of the whole StringBuilder (a single long line made that scan
+        // walk the entire document on every page change).
         if (s > 0 && s <= target) {
-            val nl = fullSb.indexOf('\n', s)
-            if (nl >= 0 && nl + 1 <= target && nl - s < 2000) s = nl + 1
+            val limit = min(len, s + 2000)
+            var i = s
+            var nl = -1
+            while (i < limit) {
+                if (fullSb[i] == '\n') { nl = i; break }
+                i++
+            }
+            if (nl >= 0 && nl + 1 <= target) s = nl + 1
         }
         if (e < len && e > target) {
-            val nl = fullSb.lastIndexOf('\n', e - 1)
-            if (nl >= s && nl + 1 > target && e - nl <= 2000) e = nl + 1
+            val from = maxOf(s, e - 2000)
+            var i = e - 1
+            var nl = -1
+            while (i >= from) {
+                if (fullSb[i] == '\n') { nl = i; break }
+                i--
+            }
+            if (nl >= from && nl + 1 > target) e = nl + 1
         }
         if (e <= s) e = min(len, s + PAGE_MAX_CHARS)
         pageStart = s
@@ -409,8 +487,12 @@ fun EditorOverlay(
         val old = value
         value = next
         if (old.text == next.text) return
-        val delta = EditorDelta.between(old, next)
-        redo.clear()
+        // For a one-character insertion/deletion, derive the delta directly. Comparing whole
+        // documents from both ends is the expensive path on large files.
+        val delta = EditorDelta.fastBetween(old, next)
+        // redo.clear() on every keystroke invalidated the undo/redo buttons through the
+        // observable list even when redo was already empty.
+        if (redo.isNotEmpty()) redo.clear()
         if (pagedMode) {
             val at = pageStart + delta.at
             undo.add(
@@ -422,16 +504,18 @@ fun EditorOverlay(
             )
             fullSb.replace(at, at + delta.before.length, delta.after)
             fullVersion++
+            textDirtyVersion++
             editedDirty = true
-            if (next.text.length > PAGE_MAX_CHARS + 20_000) loadPage(pageStart + next.selection.end)
+            if (next.text.length > PAGE_MAX_CHARS + PAGE_OVERFLOW_CHARS) loadPage(pageStart + next.selection.end)
         } else {
             undo.add(delta)
-            vm.updateText(next.text)
+            textDirtyVersion++
+            editedDirty = true
         }
         while (undo.size > 1 && (undo.size > 150 || undo.sumOf { it.cost } > 4_000_000)) undo.removeAt(0)
-        completion = null
-        showFloatMenu = false
-        lineAnchor = -1
+        if (completion != null) completion = null
+        if (showFloatMenu) showFloatMenu = false
+        if (lineAnchor != -1) lineAnchor = -1
     }
 
     fun setFullText(next: String, cursorFull: Int) {
@@ -441,6 +525,7 @@ fun EditorOverlay(
             fullSb.setLength(0)
             fullSb.append(next)
             fullVersion++
+            textDirtyVersion++
             editedDirty = true
             loadPage(cursorFull)
         } else {
@@ -461,6 +546,7 @@ fun EditorOverlay(
             val atEnd = pageStart + value.text.length >= fullSb.length
             fullSb.append(chunk)
             fullVersion++
+            textDirtyVersion++
             editedDirty = true
             if (atEnd) {
                 if (value.text.length + chunk.length <= PAGE_MAX_CHARS) {
@@ -470,12 +556,13 @@ fun EditorOverlay(
         } else {
             val t = value.text + chunk
             value = value.copy(text = t, selection = value.selection)
-            vm.updateText(t)
+            textDirtyVersion++
+            editedDirty = true
         }
     }
 
     fun saveGuarded(onSaved: (Boolean) -> Unit) {
-        if (pagedMode) syncFull()
+        syncVmText()
         val text = editedFullString()
         if (state.hasMore) {
             truncAction = { vm.save(text) { ok -> if (ok) { editedDirty = false; onSaved(ok) } } }
@@ -497,12 +584,13 @@ fun EditorOverlay(
             }
             fullSb.replace(d.at, d.at + from.length, to)
             fullVersion++
+            textDirtyVersion++
             editedDirty = true
             source.removeAt(source.lastIndex)
             destination.add(d)
             loadPage(cursor)
             reveal = (cursor - pageStart).coerceIn(0, value.text.length)
-            syncFull()
+            syncVmText()
         } else {
             if (!value.text.startsWith(from, d.at)) {
                 undo.clear(); redo.clear(); return
@@ -512,7 +600,8 @@ fun EditorOverlay(
             destination.add(d)
             value = TextFieldValue(t, if (back) d.oldSelection else d.newSelection)
             reveal = cursor
-            vm.updateText(t)
+            textDirtyVersion++
+            editedDirty = true
         }
         showFloatMenu = false
         completion = null
@@ -531,6 +620,7 @@ fun EditorOverlay(
 
     fun setSmoothModeValue(enabled: Boolean) {
         smoothMode = enabled
+        if (enabled) completionJob?.cancel()
         onSmoothMode(enabled)
         if (enabled) {
             completion = null
@@ -651,10 +741,14 @@ fun EditorOverlay(
         vm.open(file)
     }
 
-    LaunchedEffect(file, state.syncToken, state.loading, state.file, initialLine) {
+    // ViewModel state is only an external load/save/reload signal. During typing the editor
+    // owns the document; comparing VM text against the buffer on every recomposition would
+    // reintroduce full-document work on each key.
+    LaunchedEffect(file, state.syncToken, state.loading, state.saving) {
         if (state.loading || state.file == null || state.error != null) return@LaunchedEffect
         if (initialPending && state.file != file) return@LaunchedEffect
         val first = initialPending
+        if (!first && state.saving) return@LaunchedEffect
         initialPending = false
         val incoming = state.text
         if (first) {
@@ -666,15 +760,12 @@ fun EditorOverlay(
             smoothMode = length > 200_000
             if (smoothMode) onSmoothMode(true)
         }
-        // Only compare contents when the document could have changed. In paged mode, loading
-        // additional chunks is not a document replacement and must not copy or reset the buffer.
-        val contentChanged = if (!pagedMode) incoming != value.text
-            else editedLen() != incoming.length
-        if (first || contentChanged) {
+        if (first) {
             val text = incoming
             val target = if (first) offsetOfLine(text, initialLine)
                 else (pageStart + value.selection.end).coerceIn(0, text.length)
-            if (text.length > PAGE_MODE_THRESHOLD || state.totalBytes > PAGE_MODE_THRESHOLD) {
+            if (text.length > PAGE_MODE_THRESHOLD || state.totalBytes > PAGE_MODE_THRESHOLD ||
+                state.lineCount > PAGE_MODE_LINE_THRESHOLD) {
                 pagedMode = true
                 fullSb.setLength(0)
                 fullSb.append(text)
@@ -698,27 +789,31 @@ fun EditorOverlay(
     }
 
     var matches by remember(file) { mutableStateOf<List<Int>>(emptyList()) }
-    LaunchedEffect(showFind, findQuery, fullVersion, value.text) {
+    LaunchedEffect(showFind, findQuery, pagedMode) {
         if (!showFind || findQuery.isEmpty()) {
             matches = emptyList()
             return@LaunchedEffect
         }
         val query = findQuery
-        if (editedLen() > 200_000) delay(220)
-        matches = withContext(Dispatchers.Default) {
-            runCatching {
-                buildList {
-                    if (pagedMode) {
-                        var i = sbIndexOf(query, 0)
-                        while (i >= 0 && size < 5000) { add(i); i = sbIndexOf(query, i + query.length) }
-                        if (size == 5000) Toast.makeText(context, "已扫描到前5000条匹配结果", Toast.LENGTH_SHORT).show()
-                    } else {
-                        var i = value.text.indexOf(query, 0, ignoreCase = true)
-                        while (i >= 0 && size < 5000) { add(i); i = value.text.indexOf(query, i + query.length, ignoreCase = true) }
-                        if (size == 5000) Toast.makeText(context, "已扫描到前5000条匹配结果", Toast.LENGTH_SHORT).show()
+        snapshotFlow {
+            if (pagedMode) fullVersion to null else 0 to value.text
+        }.distinctUntilChanged().collectLatest {
+            if (editedLen() > 200_000) delay(220)
+            // Snapshot mutable/paged text on the UI thread before a worker scans it.
+            val source = if (pagedMode) fullSb.toString() else value.text
+            val (found, truncated) = withContext(Dispatchers.Default) {
+                runCatching {
+                    val out = ArrayList<Int>()
+                    var i = source.indexOf(query, 0, ignoreCase = true)
+                    while (i >= 0 && out.size < 5000) {
+                        out.add(i)
+                        i = source.indexOf(query, i + query.length, ignoreCase = true)
                     }
-                }
-            }.getOrDefault(emptyList())
+                    out to (out.size >= 5000)
+                }.getOrDefault(emptyList<Int>() to false)
+            }
+            matches = found
+            if (truncated) Toast.makeText(context, "已扫描到前5000条匹配结果", Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -747,25 +842,50 @@ fun EditorOverlay(
     }
 
     fun refreshSuggestions(tv: TextFieldValue, manual: Boolean = false) {
+        completionJob?.cancel()
         if (smoothMode || !prefs.editorCompletion || !tv.selection.collapsed) {
             completion = null
             return
         }
-        fun once() = runCatching {
-            CompletionEngine.suggest(
-                state.lang, tv.text, tv.selection.start, 12,
-                baseDir = (state.file ?: file).parentFile,
-                manual = manual
-            )
+        // In the middle of an identifier completion is useful, but after a keystroke that
+        // cannot have a prefix worth completing (newline/whitespace/operator/punctuation),
+        // skip the scan until the next word character.
+        if (!manual) {
+            val c = tv.text.getOrNull(tv.selection.end - 1)
+            if (c == null || !(c.isLetterOrDigit() || c == '_' || c == '$' || c == '.' ||
+                    c == '/' || c == '\\' || c == '\'' || c == '"')) {
+                if (completion != null) completion = null
+                return
+            }
         }
-        val next = once().getOrNull() ?: run {
-            CompletionEngine.resetCache()
-            once().getOrNull()
+        // Completion scans the document index and scores many candidates. Keep it off the
+        // input callback so typing/deleting remains immediate; rapid keys share one request.
+        completionJob = scope.launch {
+            if (!manual) delay(70)
+            val textAtRequest = tv.text
+            val caretAtRequest = tv.selection.start
+            val langAtRequest = state.lang
+            val dirAtRequest = (state.file ?: file).parentFile
+            val next = withContext(Dispatchers.Default) {
+                fun once() = runCatching {
+                    CompletionEngine.suggest(
+                        langAtRequest, textAtRequest, caretAtRequest, 12,
+                        baseDir = dirAtRequest,
+                        manual = manual
+                    )
+                }
+                once().getOrNull() ?: run {
+                    CompletionEngine.resetCache()
+                    once().getOrNull()
+                }
+            }
+            // Ignore a result calculated for an older text/caret or after smooth mode was enabled.
+            if (smoothMode || value.text != textAtRequest || value.selection.start != caretAtRequest) return@launch
+            if (next?.typed != completion?.typed || next?.replaceEnd != completion?.replaceEnd) {
+                completionIndex = 0
+            }
+            completion = next?.takeIf { it.items.isNotEmpty() }
         }
-        if (next?.typed != completion?.typed || next?.replaceEnd != completion?.replaceEnd) {
-            completionIndex = 0
-        }
-        completion = next?.takeIf { it.items.isNotEmpty() }
     }
 
     fun applyCompletionImpl(item: CompletionItem) {
@@ -791,7 +911,6 @@ fun EditorOverlay(
         completion = null
     }
 
-    val heavy = value.text.length > 60_000 || state.totalBytes > 2L * 1024 * 1024
     val giantLine = lineInfo.maxLine > GIANT_LINE_LIMIT
     // 分页模式限制了可见编辑片段；超长行仍使用语法高亮，仅保留自动换行的安全策略。
     val heavyMode = false
@@ -861,6 +980,7 @@ fun EditorOverlay(
     }
 
     fun close() {
+        syncVmText()
         if (editedFullString() != state.baseline) {
             exitConfirm = true
         } else {
@@ -891,12 +1011,21 @@ fun EditorOverlay(
     val hScroll = rememberScrollState()
     // 滚动条：滚动时显示，停止后隐藏；提供可拖动滑块，不覆盖正文（右侧/底部 8dp）
     var scrollDragActive by remember { mutableStateOf(false) }
-    LaunchedEffect(vScroll.value, hScroll.value) {
-        scrollbarVisible = true
-        scrollbarTimer++
-        val token = scrollbarTimer
-        delay(900)
-        if (token == scrollbarTimer && !scrollDragActive) scrollbarVisible = false
+    // Scroll offsets change on every frame while flinging. Observe them inside a coroutine
+    // instead of reading them in composition, otherwise the entire editor overlay recomposes
+    // once per scroll frame even when the text has not changed.
+    LaunchedEffect(vScroll, hScroll) {
+        snapshotFlow { vScroll.value to hScroll.value }
+            .drop(1)
+            .collectLatest {
+                // collectLatest cancels the previous hide timer when another scroll frame
+                // arrives, so a fling does not accumulate one coroutine per frame.
+                if (!scrollbarVisible) scrollbarVisible = true
+                scrollbarTimer++
+                val token = scrollbarTimer
+                delay(900)
+                if (token == scrollbarTimer && !scrollDragActive) scrollbarVisible = false
+            }
     }
     
     val textColor = Color.Black
@@ -947,7 +1076,7 @@ fun EditorOverlay(
                                 state.file?.name ?: file.name,
                                 color = SunColors.TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis
                             )
-                            if (editedDirty || (!pagedMode && value.text != state.baseline)) {
+                            if (editedDirty) {
                                 Spacer(Modifier.width(5.dp))
                                 Box(Modifier.size(5.dp).clip(CircleShape).background(SunColors.Warning))
                             }
@@ -960,8 +1089,8 @@ fun EditorOverlay(
                         EditorIcon(Icons.Outlined.Visibility, "预览") { previewOpen = true }
                     }
                     
-                    EditorIcon(Icons.Default.Undo, "撤销", enabled = undo.isNotEmpty()) { travel(true) }
-                    EditorIcon(Icons.Default.Redo, "重做", enabled = redo.isNotEmpty()) { travel(false) }
+                    EditorIcon(Icons.Default.Undo, "撤销", enabled = canUndo) { travel(true) }
+                    EditorIcon(Icons.Default.Redo, "重做", enabled = canRedo) { travel(false) }
                     SaveButton(
                         saving = state.saving, enabled = true, burstKey = burstKey,
                         onSave = { saveGuarded { ok -> if (ok) burstKey++ } }
@@ -981,7 +1110,7 @@ fun EditorOverlay(
                             EditorMenu("跳转到行", Icons.Default.FormatLineSpacing) { editToolsOpen = false; gotoOpen = true }
                             EditorMenu("字号 +", Icons.Default.Add) { editToolsOpen = false; fontSize = (fontSize + 1).coerceAtMost(28); onEditorPrefs(fontSize, null, null, null) }
                             EditorMenu("字号 −", Icons.Default.Remove) { editToolsOpen = false; fontSize = (fontSize - 1).coerceAtLeast(6); onEditorPrefs(fontSize, null, null, null) }
-                            EditorMenu("选中当前行", Icons.Default.FormatLineSpacing) { editToolsOpen = false; selectLines(caretLine) }
+                            EditorMenu("选中当前行", Icons.Default.FormatLineSpacing) { editToolsOpen = false; selectLines(caretLineNow()) }
                             EditorMenu("上一个位置", Icons.Default.Undo, enabled = cursorHistoryIndex > 0) { editToolsOpen = false; jumpCursorHistory(-1) }
                             EditorMenu("下一个位置", Icons.Default.Redo, enabled = cursorHistoryIndex in 0 until cursorHistory.lastIndex) { editToolsOpen = false; jumpCursorHistory(1) }
                             EditorMenu("复制行", Icons.Default.ContentCopy) { editToolsOpen = false; copyLine() }
@@ -1027,8 +1156,10 @@ fun EditorOverlay(
                             }
                             EditorMenu("切换书签", Icons.Default.Bookmark) {
                                 menuOpen = false
-                                bookmarks = if (caretLine in bookmarks) bookmarks - caretLine else bookmarks + caretLine
-                                Toast.makeText(context, "已${if(caretLine in bookmarks) "移除" else "添加"}第${caretLine}行书签", Toast.LENGTH_SHORT).show()
+                                val line = caretLineNow()
+                                val marked = line in bookmarks
+                                bookmarks = if (marked) bookmarks - line else bookmarks + line
+                                Toast.makeText(context, "已${if (marked) "移除" else "添加"}第${line}行书签", Toast.LENGTH_SHORT).show()
                             }
                             EditorMenu("显示符号栏", Icons.Default.Code, trailing = { EditorSwitch(showSymbolBar) { menuOpen = false; showSymbolBar = !showSymbolBar } }) { menuOpen = false; showSymbolBar = !showSymbolBar }
                             EditorMenu("流畅模式", Icons.Default.Bolt, trailing = { EditorSwitch(smoothMode) { menuOpen = false; setSmoothModeValue(!smoothMode) } }) { menuOpen = false; setSmoothModeValue(!smoothMode) }
@@ -1048,16 +1179,15 @@ fun EditorOverlay(
                     }
                 }
                 
-                val currentLayout = layout
 val displayTotal = totalLines
                 Row(
                     Modifier.fillMaxWidth().height(24.dp).background(SunColors.Surface1).padding(horizontal = 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Text("$caretLine:$caretColumn   $displayTotal 行   ${state.newline}   ${editedLen()} 字符" + if (pagedMode) "  ·  已分页" else "", color = SunColors.TextTertiary, style = NumberStyle)
+                    Text("${caretLineNow()}:${caretColumnNow()}   $displayTotal 行   ${state.newline}   ${editedLen()} 字符" + if (pagedMode) "  ·  已分页" else "", color = SunColors.TextTertiary, style = NumberStyle)
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        if (editedDirty || (!pagedMode && value.text != state.baseline)) {
+                        if (editedDirty) {
                             Text("未保存", color = SunColors.Warning, fontSize = 9.sp)
                             Spacer(Modifier.width(8.dp))
                         }
@@ -1118,17 +1248,24 @@ val displayTotal = totalLines
 
                 // Feed the visible character range to the MT highlighter. It tokenizes the
                 // viewport plus context and reuses cached prefix chunks while scrolling.
-                LaunchedEffect(layout, vScroll.value, maxHeight, value.text, highlight) {
-                    val l = layout ?: return@LaunchedEffect
+                // Observe the text layout inside the coroutine: using `layout` as an effect key
+                // read that state during composition, so every keystroke recomposed the whole
+                // editor once for the text and once for the resulting layout.
+                LaunchedEffect(maxHeight, highlight) {
                     val t = highlight as? IncrementalSyntaxTransformation ?: return@LaunchedEffect
-                    if (l.lineCount > 0) {
-                        val viewH = (with(density) { maxHeight.toPx() } - topPadPx * 2).coerceAtLeast(1f)
-                        val first = l.getLineForVerticalPosition((vScroll.value + topPadPx).coerceAtLeast(0f))
-                            .coerceIn(0, l.lineCount - 1)
-                        val last = l.getLineForVerticalPosition((vScroll.value + topPadPx + viewH).coerceAtLeast(0f))
-                            .coerceIn(first, l.lineCount - 1)
-                        t.setViewport(l.getLineStart(first), l.getLineEnd(last))
-                    }
+                    val viewH = (with(density) { maxHeight.toPx() } - topPadPx * 2).coerceAtLeast(1f)
+                    snapshotFlow { layout to vScroll.value }
+                        .filter { it.first != null }
+                        .distinctUntilChanged()
+                        .collect { (l, scrollY) ->
+                            if (l != null && l.lineCount > 0) {
+                                val first = l.getLineForVerticalPosition((scrollY + topPadPx).coerceAtLeast(0f))
+                                    .coerceIn(0, l.lineCount - 1)
+                                val last = l.getLineForVerticalPosition((scrollY + topPadPx + viewH).coerceAtLeast(0f))
+                                    .coerceIn(first, l.lineCount - 1)
+                                t.setViewport(l.getLineStart(first), l.getLineEnd(last))
+                            }
+                        }
                 }
 
                 when {
@@ -1144,30 +1281,44 @@ val displayTotal = totalLines
                             val topPadPx = with(density) { topPad.toPx() }
                             val measurer = rememberTextMeasurer()
                             val baselinePx = remember(lineHpx) { lineHpx * 0.78f }
+                            // Return the latest layout through a lambda so reading it in the
+                            // Canvas draw lambda or the long-press handler never registers a
+                            // composition-phase snapshot read here.
+                            val liveLayoutProvider by rememberUpdatedState<() -> TextLayoutResult?> { { layout } }
+                            val liveTotalLines by rememberUpdatedState(totalLines)
+                            val livePageStart by rememberUpdatedState(pageStart)
+                            val livePageStartLine by rememberUpdatedState(pageStartLine)
+                            val liveLineStarts by rememberUpdatedState(lineStarts)
+                            val liveLineHpx by rememberUpdatedState(lineHpx)
+                            val liveTopPadPx by rememberUpdatedState(topPadPx)
+                            val liveWrapMode by rememberUpdatedState(wrapMode)
                             LineGutter(
                                 scrollState = vScroll, lineHeightPx = lineHpx, topPaddingPx = topPadPx, baselinePx = baselinePx,
                                 totalLines = totalLines,
-                                activeLine = caretLine - 1,
-                                layout = layout,
+                                activeLineProvider = { activeCaretLine },
+                                layoutProvider = liveLayoutProvider,
                                 pageStartLine = pageStartLine,
                                 pageVisualStart = pageVisualStart,
-                                pageLineCount = pageLineCount,
+                                pageLineCountProvider = { pageLineCountState },
                                 lineStartList = lineStarts, pageStart = pageStart,
                                 bookmarks = bookmarks,
                                 onLongPressLine = { line -> if (line in 1..totalLines) selectLines(line) },
-                                modifier = Modifier.width(42.dp).fillMaxHeight().background(gutterBgColor).pointerInput(totalLines, lineHpx, wrapMode, layout, pageStart) {
-                                    val l = layout
+                                // Keep the gesture detector alive across edits. Re-keying it on
+                                // `layout` cancelled and restarted it on every keystroke.
+                                modifier = Modifier.width(42.dp).fillMaxHeight().background(gutterBgColor).pointerInput(Unit) {
                                     detectTapGestures(onLongPress = { pos ->
-                                        if (lineHpx > 0f) {
-                                            val line = if (wrapMode && l != null) {
-                                                val row = l.getLineForVerticalPosition((pos.y + vScroll.value - topPadPx).coerceAtLeast(0f))
-                                                lineOfOffset(pageStart + l.getLineStart(row))
+                                        if (liveLineHpx > 0f) {
+                                            val l = liveLayoutProvider()
+                                            val ps = livePageStart
+                                            val line = if (liveWrapMode && l != null) {
+                                                val row = l.getLineForVerticalPosition((pos.y + vScroll.value - liveTopPadPx).coerceAtLeast(0f))
+                                                lineStartsForGutter(ps + l.getLineStart(row), liveLineStarts) + 1
                                             } else {
-                                                val row = l?.getLineForVerticalPosition((pos.y + vScroll.value - topPadPx).coerceAtLeast(0f))
-                                                    ?: ((pos.y + vScroll.value - topPadPx) / lineHpx).toInt().coerceAtLeast(0)
-                                                pageStartLine + row
+                                                val row = l?.getLineForVerticalPosition((pos.y + vScroll.value - liveTopPadPx).coerceAtLeast(0f))
+                                                    ?: ((pos.y + vScroll.value - liveTopPadPx) / liveLineHpx).toInt().coerceAtLeast(0)
+                                                livePageStartLine + row
                                             }
-                                            if (line in 1..totalLines) selectLines(line)
+                                            if (line in 1..liveTotalLines) selectLines(line)
                                         }
                                     })
                                 }
@@ -1185,12 +1336,26 @@ val displayTotal = totalLines
                                         snippetStops = shiftStops(oldText, smart.text, snippetStops)
                                     }
                                     commit(smart)
+                                    // Commit clears completion when the text changed; refresh once
+                                    // here instead of calling refreshSuggestions on every key.
                                     if (!smoothMode && !heavyMode) refreshSuggestions(smart) else completion = null
                                 },
                                 textStyle = textStyle,
                                 cursorBrush = SolidColor(SunColors.Accent),
                                 visualTransformation = highlight,
-                                onTextLayout = { layout = it },
+                                onTextLayout = {
+                                    // Selection-only relayouts produce a new layout object.
+                                    // Keep the previous one when text, size and style are
+                                    // unchanged so the gutter, reveal and caret effects do not
+                                    // invalidate on simple taps or long presses.
+                                    val prev = layout
+                                    if (prev == null ||
+                                        prev.layoutInput.text != it.layoutInput.text ||
+                                        prev.size != it.size ||
+                                        prev.layoutInput.style != it.layoutInput.style ||
+                                        prev.layoutInput.constraints != it.layoutInput.constraints
+                                    ) layout = it
+                                },
                                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text, imeAction = ImeAction.Default),
                                 modifier = Modifier.fillMaxSize().heightIn(min = minFieldHeight)
                                     .verticalScroll(vScroll)
@@ -1210,7 +1375,7 @@ val displayTotal = totalLines
                         color = SunColors.Accent
                     )
                 }
-                if (completion == null && !smoothMode && prefs.editorCompletion && !heavyMode && value.selection.collapsed) {
+                if (completion == null && !smoothMode && prefs.editorCompletion && !heavyMode && selectionCollapsed) {
                     Box(
                         Modifier.align(Alignment.BottomEnd).padding(end = 8.dp, bottom = 6.dp).size(28.dp).clip(CircleShape).background(SunColors.AccentSoft).clickable { refreshSuggestions(value, manual = true) },
                         contentAlignment = Alignment.Center
@@ -1220,6 +1385,10 @@ val displayTotal = totalLines
                 }
 
                 val comp = completion
+                // Compose's lazy list and the text toolbar are already small, but the whole
+                // overlay subtree below is inside the same recomposition scope as the editor
+                // state. Keep the completion panel in its own scope so cursor movement does
+                // not re-run its layout unless a suggestion actually exists.
                 if (comp != null && comp.items.isNotEmpty()) {
                     LaunchedEffect(comp) { compDrag = 0f }
                     Box(
@@ -1268,9 +1437,9 @@ val displayTotal = totalLines
                     }
                 }
 
-                val selectionRect = layout?.let { l ->
-                    runCatching { l.getCursorRect(value.selection.min.coerceIn(0, value.text.length)) }.getOrNull()
-                }
+                // Cursor rect lookup walks the text layout. Keep it inside the layout offset
+                // lambda so it only runs when the floating menu actually moves, not for every
+                // keystroke or scroll frame of the whole editor.
                 var menuSize by remember(file) { mutableStateOf(IntSize.Zero) }
                 androidx.compose.animation.AnimatedVisibility(
                     visible = showFloatMenu,
@@ -1283,7 +1452,9 @@ val displayTotal = totalLines
                         val h = menuSize.height.toFloat()
                         val paneW = maxWidth.toPx()
                         val paneH = maxHeight.toPx()
-                        val rect = selectionRect
+                        val rect = layout?.let { l ->
+                            runCatching { l.getCursorRect(value.selection.min.coerceIn(0, value.text.length)) }.getOrNull()
+                        }
                         if (rect == null || w <= 0f || h <= 0f) {
                             IntOffset(((paneW - w) / 2f).roundToInt(), 16.dp.toPx().roundToInt())
                         } else {
@@ -1365,7 +1536,7 @@ val displayTotal = totalLines
                                 xiaojiQuestion = ""
                                 xiaojiReply = ""
                                 xiaojiAsking = false
-                            } else if (editedDirty || (!pagedMode && value.text != state.baseline)) {
+                            } else if (editedDirty) {
                                 // 超长文本需要整页助手；先保存，保存成功才离开编辑器。
                                 saveGuarded { ok ->
                                     if (ok) xiaojiFull = snippet
@@ -1378,20 +1549,28 @@ val displayTotal = totalLines
                     }
                 }
 
-                LaunchedEffect(reveal, layout, lineHpx) {
+                // Only react to a fresh layout when a reveal was actually requested. Keying this
+                // on `layout` restarted the effect (and queried the text layout) after every edit
+                // even though ordinary typing is already kept in view by Compose.
+                LaunchedEffect(reveal) {
                     val r = reveal ?: return@LaunchedEffect
-                    val l = layout ?: return@LaunchedEffect
+                    // A reveal is requested around a text/page change; wait until the text field
+                    // has actually laid out the current text, not merely for the next frame.
+                    val textAtRequest = value.text
+                    val l = snapshotFlow { layout }
+                        .filterNotNull()
+                        .first { it.layoutInput.text.text == textAtRequest }
                     if (lineHpx <= 0f) return@LaunchedEffect
                     val rect = runCatching { l.getCursorRect(r.coerceIn(0, value.text.length)) }.getOrNull() ?: return@LaunchedEffect
                     reveal = null
-                    withFrameNanos { }
                     val viewH = with(density) { maxHeight.toPx() } - topPadPx * 2
                     val cyTop = topPadPx + rect.top
                     val cyBottom = topPadPx + rect.bottom
+                    val current = vScroll.value
                     val target = when {
-                        cyTop - lineHpx * 2f < vScroll.value -> (cyTop - lineHpx * 2f).toInt().coerceAtLeast(0)
-                        cyBottom + lineHpx * 2f > vScroll.value + viewH -> (cyBottom + lineHpx * 2f - viewH).toInt().coerceAtLeast(0)
-                        else -> vScroll.value
+                        cyTop - lineHpx * 2f < current -> (cyTop - lineHpx * 2f).toInt().coerceAtLeast(0)
+                        cyBottom + lineHpx * 2f > current + viewH -> (cyBottom + lineHpx * 2f - viewH).toInt().coerceAtLeast(0)
+                        else -> current
                     }
                     vScroll.scrollTo(target)
                     if (!wrapMode) hScroll.scrollTo((rect.left - with(density) { 40.dp.toPx() }).toInt().coerceAtLeast(0))
@@ -1406,22 +1585,47 @@ val displayTotal = totalLines
                     zoomAnchor = null
                 }
 
-                LaunchedEffect(caretLine, caretColumn, layout, wrapMode) {
-                    val l = layout ?: return@LaunchedEffect
-                    if (value.selection.end < 0 || value.selection.end > value.text.length) return@LaunchedEffect
-                    val viewH = with(density) { maxHeight.toPx() } - topPadPx * 2
-                    if (viewH <= 0f) return@LaunchedEffect
-                    val rect = runCatching { l.getCursorRect(value.selection.end.coerceIn(0, value.text.length)) }.getOrNull() ?: return@LaunchedEffect
-                    val top = topPadPx + rect.top - vScroll.value
-                    val bottom = topPadPx + rect.bottom - vScroll.value
-                    if (top < 0f || bottom > viewH) {
-                        val target = if (top < 0f) vScroll.value + top - lineHpx else vScroll.value + bottom - viewH + lineHpx
-                        vScroll.scrollTo(target.toInt().coerceAtLeast(0))
-                    }
-                    if (!wrapMode) {
-                        val left = 10.dp.value * density.density + rect.left - hScroll.value
-                        if (left < 0f || left > with(density) { maxWidth.toPx() }) hScroll.scrollTo((hScroll.value + left - 40f).toInt().coerceAtLeast(0))
-                    }
+                // Observe the caret line/column inside the coroutine rather than keying the
+                // effect on them. Those keys were computed during composition (reading
+                // `value`), which restarted this effect and recomposed the editor on every key.
+                LaunchedEffect(wrapMode) {
+                    snapshotFlow { caretLineNow() to caretColumnNow() }
+                        .distinctUntilChanged()
+                        .collectLatest {
+                            val selectionEnd = value.selection.end
+                            if (selectionEnd < 0 || selectionEnd > value.text.length) return@collectLatest
+                            // In wrap mode the caret is usually already on a visible row. Compose's
+                            // own keep-in-view handles typing; only query/reveal the layout when the
+                            // caret is actually outside the viewport so ordinary keys skip this
+                            // coroutine's snapshot wait and cursor-rect lookup.
+                            val viewH = with(density) { maxHeight.toPx() } - topPadPx * 2
+                            if (viewH <= 0f) return@collectLatest
+                            val l = layout
+                            if (l != null && l.layoutInput.text.text == value.text) {
+                                val row = l.getLineForOffset(selectionEnd)
+                                val topRow = l.getLineForVerticalPosition((vScroll.value + topPadPx).coerceAtLeast(0f))
+                                val bottomRow = l.getLineForVerticalPosition((vScroll.value + topPadPx + viewH).coerceAtLeast(0f))
+                                if (wrapMode && row > topRow && row < bottomRow) return@collectLatest
+                            }
+                            val fresh = snapshotFlow { layout }
+                                .filterNotNull()
+                                .first { it.layoutInput.text.text == value.text }
+                            val row = fresh.getLineForOffset(selectionEnd)
+                            val topRow = fresh.getLineForVerticalPosition((vScroll.value + topPadPx).coerceAtLeast(0f))
+                            val bottomRow = fresh.getLineForVerticalPosition((vScroll.value + topPadPx + viewH).coerceAtLeast(0f))
+                            if (wrapMode && row > topRow && row < bottomRow) return@collectLatest
+                            val rect = runCatching { fresh.getCursorRect(selectionEnd.coerceIn(0, value.text.length)) }.getOrNull() ?: return@collectLatest
+                            val top = topPadPx + rect.top - vScroll.value
+                            val bottom = topPadPx + rect.bottom - vScroll.value
+                            if (top < 0f || bottom > viewH) {
+                                val target = if (top < 0f) vScroll.value + top - lineHpx else vScroll.value + bottom - viewH + lineHpx
+                                vScroll.scrollTo(target.toInt().coerceAtLeast(0))
+                            }
+                            if (!wrapMode) {
+                                val left = 10.dp.value * density.density + rect.left - hScroll.value
+                                if (left < 0f || left > with(density) { maxWidth.toPx() }) hScroll.scrollTo((hScroll.value + left - 40f).toInt().coerceAtLeast(0))
+                            }
+                        }
                 }
 
                 if ((scrollbarVisible || scrollDragActive) && vScroll.maxValue > 0) {
@@ -1439,20 +1643,33 @@ val displayTotal = totalLines
                     }
                 }
 
-                // 分页自动续页：只根据页尾与已加载文档判断，避免重复触发
-                LaunchedEffect(vScroll.value, vScroll.maxValue, pagedMode, fullVersion, state.hasMore, state.loadingMore) {
+                // 分页自动续页：只根据页尾与已加载文档判断，避免重复触发。
+                // Observe scroll state in a coroutine; reading vScroll.value as an effect key made
+                // every scroll frame recompose the editor. Do not key on fullVersion either:
+                // every paged keystroke bumps it, which restarted this coroutine and
+                // recomposed the enclosing scope on every key. The snapshotFlow below watches
+                // scroll range changes and the body reads the latest state when it resumes.
+                LaunchedEffect(pagedMode, state.hasMore, state.loadingMore) {
                     if (!pagedMode || state.loadingMore) return@LaunchedEffect
-                    val atEnd = vScroll.maxValue > 0 && vScroll.value >= vScroll.maxValue - lineHpx * 4
-                    if (!atEnd) return@LaunchedEffect
-                    val next = (pageStart + value.text.length).coerceAtMost(fullSb.length)
-                    if (next < fullSb.length) {
-                        val before = pageStart
-                        val candidate = ((next / PAGE_MAX_CHARS) + 1).coerceAtLeast((before / PAGE_MAX_CHARS) + 1) * PAGE_MAX_CHARS
-                        if (candidate < fullSb.length) { loadPage(candidate); vScroll.scrollTo(0) }
-                        else { loadPage(next); vScroll.scrollTo(0) }
-                    } else if (state.hasMore && editedLen() < AUTO_DISPLAY_LIMIT) {
-                        val anchor = pageStart + value.text.length
-                        vm.loadMore { chunk -> appendChunk(chunk, manual = false); loadPage(anchor) }
+                    snapshotFlow {
+                        val max = vScroll.maxValue
+                        val atEnd = max > 0 && vScroll.value >= max - lineHpx * 4
+                        if (atEnd) vScroll.value to max else null
+                    }.filter { it != null }.collect {
+                        // Re-check after resuming: loading a page or appending a chunk may have
+                        // changed the geometry since the scroll event was observed.
+                        val max = vScroll.maxValue
+                        if (max <= 0 || vScroll.value < max - lineHpx * 4) return@collect
+                        val next = (pageStart + value.text.length).coerceAtMost(fullSb.length)
+                        if (next < fullSb.length) {
+                            val before = pageStart
+                            val candidate = ((next / PAGE_MAX_CHARS) + 1).coerceAtLeast((before / PAGE_MAX_CHARS) + 1) * PAGE_MAX_CHARS
+                            if (candidate < fullSb.length) { loadPage(candidate); vScroll.scrollTo(0) }
+                            else { loadPage(next); vScroll.scrollTo(0) }
+                        } else if (state.hasMore && editedLen() < AUTO_DISPLAY_LIMIT) {
+                            val anchor = pageStart + value.text.length
+                            vm.loadMore { chunk -> appendChunk(chunk, manual = false); loadPage(anchor) }
+                        }
                     }
                 }
             }
@@ -1535,9 +1752,10 @@ val displayTotal = totalLines
                                                 undo.add(EditorDelta(start, findQuery, replaceQuery, TextRange(start), TextRange(start + replaceQuery.length)))
                                                 fullSb.replace(start, start + findQuery.length, replaceQuery)
                                                 fullVersion++
+                                                textDirtyVersion++
                                                 editedDirty = true
                                                 loadPage(start + replaceQuery.length)
-                                                syncFull()
+                                                syncVmText()
                                             } else {
                                                 val s0 = start - pageStart
                                                 snippetStops = emptyList()
@@ -1954,6 +2172,24 @@ private data class EditorDelta(
 ) {
     val cost get() = before.length + after.length
     companion object {
+        fun fastBetween(old: TextFieldValue, next: TextFieldValue): EditorDelta {
+            val a = old.text
+            val b = next.text
+            val d = b.length - a.length
+            if (kotlin.math.abs(d) == 1) {
+                val shorter = if (d > 0) a else b
+                val longer = if (d > 0) b else a
+                var i = 0
+                val n = shorter.length
+                while (i < n && shorter[i] == longer[i]) i++
+                // Common single-character insert/delete at the caret or IME replacement boundary.
+                if (shorter.regionMatches(i, longer, i + 1, n - i)) {
+                    return if (d > 0) EditorDelta(i, "", b.substring(i, i + 1), old.selection, next.selection)
+                    else EditorDelta(i, a.substring(i, i + 1), "", old.selection, next.selection)
+                }
+            }
+            return between(old, next)
+        }
         fun between(old: TextFieldValue, next: TextFieldValue): EditorDelta {
             val a = old.text
             val b = next.text
@@ -1979,7 +2215,7 @@ private fun VerticalEditorScrollbar(
     modifier: Modifier = Modifier,
     onDrag: (Boolean) -> Unit
 ) {
-    BoxWithConstraints(modifier.background(Color(0x22000000), RoundedCornerShape(4.dp)).pointerInput(scrollState.maxValue) {
+    BoxWithConstraints(modifier.background(Color(0x22000000), RoundedCornerShape(4.dp)).pointerInput(Unit) {
         detectVerticalDragGestures(
             onDragStart = { onDrag(true) },
             onDragEnd = { onDrag(false) },
@@ -1992,10 +2228,15 @@ private fun VerticalEditorScrollbar(
             }
         )
     }) {
-        val fraction = if (scrollState.maxValue > 0) (scrollState.value.toFloat() / scrollState.maxValue).coerceIn(0f, 1f) else 0f
+        // Read the scroll offset inside the placement lambda so moving the thumb only
+        // invalidates layout/placement, never recomposes the scrollbar or the editor around it.
         val thumbH = 28.dp.coerceAtMost(maxHeight)
         val travel = (maxHeight - thumbH).coerceAtLeast(0.dp)
-        Box(Modifier.width(maxWidth).height(thumbH).offset(y = travel * fraction).padding(1.dp).background(Color(0x88000000), RoundedCornerShape(4.dp)))
+        Box(Modifier.width(maxWidth).height(thumbH).offset {
+            val max = scrollState.maxValue
+            val fraction = if (max > 0) (scrollState.value.toFloat() / max).coerceIn(0f, 1f) else 0f
+            IntOffset(0, (travel.toPx() * fraction).roundToInt())
+        }.padding(1.dp).background(Color(0x88000000), RoundedCornerShape(4.dp)))
     }
 }
 
@@ -2005,7 +2246,7 @@ private fun HorizontalEditorScrollbar(
     modifier: Modifier = Modifier,
     onDrag: (Boolean) -> Unit
 ) {
-    BoxWithConstraints(modifier.background(Color(0x22000000), RoundedCornerShape(4.dp)).pointerInput(scrollState.maxValue) {
+    BoxWithConstraints(modifier.background(Color(0x22000000), RoundedCornerShape(4.dp)).pointerInput(Unit) {
         detectHorizontalDragGestures(
             onDragStart = { onDrag(true) },
             onDragEnd = { onDrag(false) },
@@ -2018,10 +2259,13 @@ private fun HorizontalEditorScrollbar(
             }
         )
     }) {
-        val fraction = if (scrollState.maxValue > 0) (scrollState.value.toFloat() / scrollState.maxValue).coerceIn(0f, 1f) else 0f
         val thumbW = 28.dp.coerceAtMost(maxWidth)
         val travel = (maxWidth - thumbW).coerceAtLeast(0.dp)
-        Box(Modifier.height(maxHeight).width(thumbW).offset(x = travel * fraction).padding(1.dp).background(Color(0x88000000), RoundedCornerShape(4.dp)))
+        Box(Modifier.height(maxHeight).width(thumbW).offset {
+            val max = scrollState.maxValue
+            val fraction = if (max > 0) (scrollState.value.toFloat() / max).coerceIn(0f, 1f) else 0f
+            IntOffset((travel.toPx() * fraction).roundToInt(), 0)
+        }.padding(1.dp).background(Color(0x88000000), RoundedCornerShape(4.dp)))
     }
 }
 
@@ -2032,11 +2276,11 @@ private fun LineGutter(
     topPaddingPx: Float,
     baselinePx: Float,
     totalLines: Int,
-    activeLine: Int,
-    layout: TextLayoutResult? = null,
+    activeLineProvider: () -> Int = { -1 },
+    layoutProvider: () -> TextLayoutResult? = { null },
     pageStartLine: Int = 1,
     pageVisualStart: Int = 0,
-    pageLineCount: Int = 1,
+    pageLineCountProvider: () -> Int = { 1 },
     lineStartList: IntArray = intArrayOf(0),
     pageStart: Int = 0,
     bookmarks: Set<Int> = emptySet(),
@@ -2048,19 +2292,28 @@ private fun LineGutter(
     val normalColor = SunColors.TextTertiary.copy(alpha = 0.55f).toArgb()
     val activeColor = SunColors.Accent.toArgb()
     val bookmarkColor = SunColors.Warning.toArgb()
-    Canvas(modifier) {
-        if (lineHeightPx <= 0f) return@Canvas
-        val scroll = scrollState.value
-        val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+    // Allocating a Paint and binary-searching the page base for every visible row on every
+    // draw is pure waste; both are constant until the font or line data changes.
+    val paint = remember(labelPx, normalColor, activeColor, bookmarkColor) {
+        Paint(Paint.ANTI_ALIAS_FLAG).apply {
             typeface = Typeface.MONOSPACE
             textSize = labelPx
             textAlign = Paint.Align.RIGHT
         }
+    }
+    val pageBaseLine = remember(pageStart, lineStartList) {
+        lineStartsForGutter(pageStart, lineStartList)
+    }
+    Canvas(modifier) {
+        if (lineHeightPx <= 0f) return@Canvas
+        val scroll = scrollState.value
         val x = size.width - 7.dp.toPx()
+        val layout = layoutProvider()
+        val activeLine = activeLineProvider()
         if (layout == null) {
             val first = ((scroll - topPaddingPx) / lineHeightPx).toInt().coerceAtLeast(0)
             val visible = (size.height / lineHeightPx).toInt() + 2
-            val last = minOf(pageLineCount - 1, first + visible)
+            val last = minOf(pageLineCountProvider() - 1, first + visible)
             for (i in first..last) {
                 if (i < 0) continue
                 val y = topPaddingPx + i * lineHeightPx - scroll + baselinePx
@@ -2080,7 +2333,7 @@ private fun LineGutter(
             for (row in firstRow..lastRow) {
                 if (row < 0 || row >= layout.lineCount) continue
                 val off = layout.getLineStart(row)
-                val localLine = lineStartsForGutter(pageStart + off, lineStartList) - lineStartsForGutter(pageStart, lineStartList) + 1
+                val localLine = lineStartsForGutter(pageStart + off, lineStartList) - pageBaseLine + 1
                 if (localLine == lastNumber) continue
                 lastNumber = localLine
                 val logical = pageStartLine + localLine - 1
