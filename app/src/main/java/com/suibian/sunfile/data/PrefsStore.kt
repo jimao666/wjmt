@@ -20,6 +20,8 @@ data class AppPrefs(
     val editorSmoothMode: Boolean = false,
     val editorLineNumbers: Boolean = true,
     val editorCompletion: Boolean = true,
+    /** 自绘 + 行虚拟化高性能编辑器；关闭时回退到旧的 BasicTextField 编辑器 */
+    val editorVirtual: Boolean = true,
     val bookmarks: List<String> = emptyList(),
     val recent: List<String> = emptyList(),
     val recentSearches: List<String> = emptyList(),
@@ -182,6 +184,7 @@ class PrefsStore private constructor(context: Context) {
         editorSmoothMode = sp.getBoolean("editor_smooth_mode", false),
         editorLineNumbers = sp.getBoolean("editor_line_numbers", true),
         editorCompletion = sp.getBoolean("editor_completion", true),
+        editorVirtual = sp.getBoolean("editor_virtual", true),
         bookmarks = (sp.getString("bookmarks", "") ?: "").split('\n').filter { it.isNotBlank() }.distinct(),
         recent = (sp.getString("recent", "") ?: "").split('\n').filter { it.isNotBlank() }.distinct().take(20),
         recentSearches = (sp.getString("recent_search", "") ?: "")
@@ -448,6 +451,7 @@ class PrefsStore private constructor(context: Context) {
             .putBoolean("editor_smooth_mode", p.editorSmoothMode)
             .putBoolean("editor_line_numbers", p.editorLineNumbers)
             .putBoolean("editor_completion", p.editorCompletion)
+            .putBoolean("editor_virtual", p.editorVirtual)
             .putString("open_with", encodeOpenWith(p.openWith))
             .putString("bookmarks", p.bookmarks.joinToString("\n"))
             .putString("recent", p.recent.joinToString("\n"))
