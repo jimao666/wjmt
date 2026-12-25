@@ -250,9 +250,14 @@ object MtsxDsl {
         val comments = main?.fields.orEmpty().filter { it.first == "comment" }.map { it.second }
         val line = comments.lastOrNull { it["endsWith"] == null }?.get("startsWith")?.text
         val block = comments.lastOrNull { it["endsWith"] != null }
+        val fold = main?.get("folding") ?: main?.get("fold")
+        val foldStart = main?.get("foldStart")?.text ?: main?.get("foldingStart")?.text
+            ?: fold?.get("start")?.text ?: fold?.get("startsWith")?.text
+        val foldEnd = main?.get("foldEnd")?.text ?: main?.get("foldingEnd")?.text
+            ?: fold?.get("end")?.text ?: fold?.get("endsWith")?.text
         SyntaxPlugin(id, title, (main?.get("extensions")?.list()?.map { it.text } ?: names.drop(1)).map { it.removePrefix("*.").trimStart('.').lowercase() }, emptySet(),
             line, block?.get("startsWith")?.text, block?.get("endsWith")?.text, main?.get("ignoreCase")?.text == "true" || main?.get("caseInsensitive")?.text == "true",
             if (main?.get("name")?.kind == "builtin") emptyList() else rules(main?.get("contains") ?: main?.get("patterns")),
-            defs.mapValues { rules(it.value) }, colors)
+            defs.mapValues { rules(it.value) }, colors, foldStart, foldEnd)
     }.getOrNull()
 }
