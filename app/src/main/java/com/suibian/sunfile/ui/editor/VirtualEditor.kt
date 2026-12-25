@@ -488,6 +488,10 @@ fun VirtualCodeEditor(
         val wide = runCatching { textMeasurer.measure("中", textStyle).size.width }.getOrDefault(latin)
         maxOf(latin, wide, 1).toFloat()
     }
+    val spaceCharWidth = remember(textStyle, textMeasurer) {
+        runCatching { textMeasurer.measure(" ", textStyle).size.width }.getOrDefault(8)
+            .toFloat().coerceAtLeast(1f)
+    }
     var horizontalOffset by remember(state) { mutableFloatStateOf(0f) }
     var selectionDragging by remember(state) { mutableStateOf(false) }
     val rowLayouts = remember(state) { HashMap<Int, TextLayoutResult>() }
@@ -583,7 +587,7 @@ fun VirtualCodeEditor(
                         syntaxTokens = syntaxTokens,
                         syntaxFallback = syntaxFallback,
                         horizontalOffset = horizontalOffset,
-                        charWidthPx = sampleCharWidth,
+                        charWidthPx = spaceCharWidth,
                         foldStart = foldRegion != null,
                         foldCollapsed = foldRegion != null && line in foldedStarts,
                         onToggleFold = {
@@ -595,7 +599,12 @@ fun VirtualCodeEditor(
                             focusRequester.requestFocus()
                             keyboardController?.show()
                         },
-                        onLongPressOffset = onLongPressOffset,
+                        onLongPressOffset = { offset ->
+                            focusRequestTick++
+                            focusRequester.requestFocus()
+                            keyboardController?.show()
+                            onLongPressOffset(offset)
+                        },
                         onDragSelectOffset = onDragSelectOffset,
                         hitTestFromRow = { rowLine, x, y -> hitTestFromRow(rowLine, x, y) },
                         onSelectionGesture = { dragging -> selectionDragging = dragging },
@@ -653,14 +662,20 @@ private fun VirtualVerticalScrollbar(
         if (total <= 1) return@Canvas
         val first = info.visibleItemsInfo.firstOrNull()?.index ?: 0
         val visible = info.visibleItemsInfo.size.coerceAtLeast(1)
-        val thumbH = size.height * (visible / total.toFloat()).coerceIn(0.06f, 1f)
+        val thumbH = 28.dp.toPx().coerceAtMost(size.height)
         val maxFirst = (total - visible).coerceAtLeast(1)
         val y = (size.height - thumbH) * (first / maxFirst.toFloat()).coerceIn(0f, 1f)
         drawRoundRect(
-            color = Color(0x66000000),
-            topLeft = Offset(0f, y),
-            size = Size(size.width, thumbH),
-            cornerRadius = CornerRadius(size.width / 2f)
+            color = Color(0x22000000),
+            topLeft = Offset(0f, 0f),
+            size = Size(size.width, size.height),
+            cornerRadius = CornerRadius(4.dp.toPx())
+        )
+        drawRoundRect(
+            color = Color(0x88000000),
+            topLeft = Offset(1.dp.toPx(), y + 1.dp.toPx()),
+            size = Size((size.width - 2.dp.toPx()).coerceAtLeast(1f), (thumbH - 2.dp.toPx()).coerceAtLeast(1f)),
+            cornerRadius = CornerRadius(4.dp.toPx())
         )
     }
 }
@@ -680,14 +695,19 @@ private fun VirtualHorizontalScrollbar(
     }) {
         if (maxOffset <= 0f) return@Canvas
         val fraction = (offset / maxOffset).coerceIn(0f, 1f)
-        val visibleFraction = (size.width / (size.width + maxOffset)).coerceIn(0.08f, 1f)
-        val thumbW = size.width * visibleFraction
+        val thumbW = 28.dp.toPx().coerceAtMost(size.width)
         val x = (size.width - thumbW) * fraction
         drawRoundRect(
-            color = Color(0x66000000),
-            topLeft = Offset(x, 0f),
-            size = Size(thumbW, size.height),
-            cornerRadius = CornerRadius(size.height / 2f)
+            color = Color(0x22000000),
+            topLeft = Offset(0f, 0f),
+            size = Size(size.width, size.height),
+            cornerRadius = CornerRadius(4.dp.toPx())
+        )
+        drawRoundRect(
+            color = Color(0x88000000),
+            topLeft = Offset(x + 1.dp.toPx(), 1.dp.toPx()),
+            size = Size((thumbW - 2.dp.toPx()).coerceAtLeast(1f), (size.height - 2.dp.toPx()).coerceAtLeast(1f)),
+            cornerRadius = CornerRadius(4.dp.toPx())
         )
     }
 }
@@ -780,6 +800,17 @@ private fun VirtualLineRow(
     val heightDp = with(density) { (layout?.size?.height ?: 0).toDp() }
     val foldArrowColor = SunColors.TextTertiary
     val guideColor = SunColors.TextTertiary.copy(alpha = 0.14f)
+    val numberColor = if (line == activeLine) SunColors.Accent else SunColors.TextTertiary.copy(alpha = 0.55f)
+    val numberLayout = remember(line, textStyle, numberColor) {
+        runCatching {
+            textMeasurer.measure(
+                text = AnnotatedString((line + 1).toString()),
+                style = textStyle.copy(color = numberColor),
+                softWrap = false,
+                maxLines = 1
+            )
+        }.getOrNull()
+    }
     val liveLayout by rememberUpdatedState(layout)
     val liveLineStart by rememberUpdatedState(lineStart)
     val liveGutterPx by rememberUpdatedState(gutterPx)
@@ -927,8 +958,8 @@ private fun VirtualLineRow(
             // 文本本体
             drawText(l, topLeft = Offset(textOriginX, 0f))
 
-            // 光标：只在折叠选区时显示
-            if (selection.collapsed && selection.caret in lineStart..lineEnd) {
+            // 光标始终显示（包括选区存在时），方便长按后继续移动位置
+            if (selection.caret in lineStart..lineEnd) {
                 val local = (selection.caret - lineStart).coerceIn(0, lineTextLen)
                 val rect = runCatching { l.getCursorRect(local) }.getOrNull()
                 if (rect != null) {
@@ -941,13 +972,12 @@ private fun VirtualLineRow(
             }
         }
 
-        // 行号固定在左侧，不随文本横向滚动
+        // 行号与正文使用同一套 TextLayoutResult 顶部对齐，避免不同字体基线估算出上下偏移
         if (lineNumbers && gutterPx > 0f) {
-            val firstCursor = runCatching { l.getCursorRect(0) }.getOrNull()
-            val baseline = (firstCursor?.top ?: 0f) +
-                (firstCursor?.height ?: l.size.height.toFloat()) * 0.78f
+            val number = numberLayout
+            val numberHeight = number?.size?.height?.toFloat() ?: l.size.height.toFloat()
             if (foldStart) {
-                val midY = baseline - 4.dp.toPx()
+                val midY = numberHeight * 0.55f
                 val leftX = 7.dp.toPx()
                 val rightX = 14.dp.toPx()
                 val arrow = Path().apply {
@@ -964,13 +994,21 @@ private fun VirtualLineRow(
                 }
                 drawPath(arrow, if (line == activeLine) cursorColor else foldArrowColor)
             }
-            numberPaint.color = if (line == activeLine) numberActive else numberNormal
-            drawContext.canvas.nativeCanvas.drawText(
-                (line + 1).toString(),
-                gutterPx - 7.dp.toPx(),
-                baseline,
-                numberPaint
-            )
+            if (number != null) {
+                val numberX = gutterPx - 7.dp.toPx() - number.size.width
+                drawText(number, topLeft = Offset(numberX, 0f))
+            } else {
+                numberPaint.color = if (line == activeLine) numberActive else numberNormal
+                val firstCursor = runCatching { l.getCursorRect(0) }.getOrNull()
+                val baseline = (firstCursor?.top ?: 0f) +
+                    (firstCursor?.height ?: l.size.height.toFloat()) * 0.78f
+                drawContext.canvas.nativeCanvas.drawText(
+                    (line + 1).toString(),
+                    gutterPx - 7.dp.toPx(),
+                    baseline,
+                    numberPaint
+                )
+            }
         }
     }
 }
