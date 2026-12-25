@@ -24,7 +24,10 @@ data class SyntaxPlugin(
     val blockEnd: String?, val caseInsensitive: Boolean,
     val patterns: List<SyntaxPattern> = emptyList(),
     val defines: Map<String, List<SyntaxPattern>> = emptyMap(),
-    val colorMap: Map<String, Int> = emptyMap()
+    val colorMap: Map<String, Int> = emptyMap(),
+    /** 可选插件折叠起止标记（字面量）；为空时编辑器回退到花括号折叠。 */
+    val foldStart: String? = null,
+    val foldEnd: String? = null
 )
 
 data class SyntaxPattern(
@@ -416,7 +419,42 @@ private val syntaxPalette = mapOf(
     "text" to (0xff202733 to 0xffe2e8f0)
 )
 
-private fun styleFor(plugin: SyntaxPlugin, fallback: Map<String, Color>, scope: String): SpanStyle {
+/** 供虚拟化编辑器按行取语法颜色；与旧 VisualTransformation 使用同一套 fallback。 */
+fun syntaxFallbackColors(base: CodeColors): Map<String, Color> = mapOf(
+    "keyword" to base.keyword,
+    "string" to base.string,
+    "comment" to base.comment,
+    "number" to base.number,
+    "constant" to base.number,
+    "annotation" to base.annotation,
+    "meta" to base.annotation,
+    "tag" to base.tag,
+    "meta.tag" to base.tag,
+    "function" to base.function,
+    "support" to base.function,
+    "type" to base.type,
+    "storage" to base.keyword,
+    "property" to base.property,
+    "literal" to base.literal,
+    "operator" to base.operator,
+    "punctuation" to base.punctuation,
+    "variable" to base.variable,
+    "id" to base.variable,
+    "heading" to base.heading,
+    "link" to base.link,
+    "namespace" to base.tag,
+    "package" to base.tag,
+    "module" to base.tag,
+    "entity" to base.tag,
+    "entity.name" to base.tag,
+    "meta.package" to base.tag,
+    "meta.import" to base.tag,
+    "import" to base.keyword,
+    "invalid" to Color(0xFFBE1534),
+    "text" to if (base.keyword.luminance() > 0.5f) Color(0xFFE2E8F0) else Color(0xFF1F2328)
+)
+
+internal fun styleFor(plugin: SyntaxPlugin, fallback: Map<String, Color>, scope: String): SpanStyle {
     val key = scope.lowercase()
     val custom = runCatching { plugin.colorMap[key] ?: plugin.colorMap[scope] }.getOrNull()
     if (custom != null) return runCatching { SpanStyle(color = Color(custom)) }.getOrDefault(SpanStyle())
@@ -823,7 +861,7 @@ class IncrementalSyntaxTransformation(
     }
 }
 
-private object readyTick {
+internal object readyTick {
     val value = mutableStateOf(0L)
     fun onReady() { value.compilerStateUpdate() }
 }
