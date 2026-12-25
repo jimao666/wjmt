@@ -1,0 +1,816 @@
+package com.suibian.sunfile.ui.editor
+
+import android.graphics.Paint
+import android.graphics.Typeface
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.Stable
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.TextMeasurer
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.drawText
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.suibian.sunfile.ui.theme.SunColors
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlin.math.abs
+import kotlin.math.max
+import kotlin.math.min
+
+/** Compose 侧状态包装：文档本身不依赖 Compose，方便做纯 JVM 测试。 */
+@Stable
+class VirtualEditorState(initialText: String = "") {
+    val document = VirtualDocument(initialText)
+
+    var revision by mutableLongStateOf(0L)
+        private set
+
+    var textRevision by mutableLongStateOf(0L)
+        private set
+
+    private fun sync() {
+        revision = document.revision
+        textRevision = document.textRevision
+    }
+
+    fun replaceRange(
+        start: Int,
+        end: Int,
+        insert: String,
+        selectionAfter: VirtualSelection? = null
+    ): Boolean {
+        val changed = document.replaceRange(start, end, insert, selectionAfter)
+        sync()
+        return changed
+    }
+
+    fun replaceSelection(value: String): Boolean {
+        val changed = document.replaceSelection(value)
+        sync()
+        return changed
+    }
+
+    fun insertAtCaret(value: String): Boolean {
+        val changed = document.insertAtCaret(value)
+        sync()
+        return changed
+    }
+
+    fun backspace(): Boolean {
+        val changed = document.backspace()
+        sync()
+        return changed
+    }
+
+    fun deleteForward(): Boolean {
+        val changed = document.deleteForward()
+        sync()
+        return changed
+    }
+
+    fun undo(): Boolean {
+        val changed = document.undo()
+        sync()
+        return changed
+    }
+
+    fun redo(): Boolean {
+        val changed = document.redo()
+        sync()
+        return changed
+    }
+
+    fun setSelection(anchor: Int, caret: Int) {
+        document.setSelection(anchor, caret)
+        sync()
+    }
+
+    fun selectAll() {
+        document.selectAll()
+        sync()
+    }
+
+    fun clearSelection() {
+        document.clearSelection()
+        sync()
+    }
+
+    fun setContent(value: String) {
+        document.setContent(value)
+        sync()
+    }
+
+    fun appendLoaded(extra: String) {
+        document.appendLoaded(extra)
+        sync()
+    }
+}
+
+private data class InputProxy(
+    val start: Int,
+    val text: String,
+    val selection: TextRange
+)
+
+private data class ProxyDiff(val prefix: Int, val suffix: Int)
+
+private fun proxyDiff(old: String, new: String): ProxyDiff {
+    val n = min(old.length, new.length)
+    var prefix = 0
+    while (prefix < n && old[prefix] == new[prefix]) prefix++
+    var suffix = 0
+    while (suffix < old.length - prefix && suffix < new.length - prefix &&
+        old[old.length - 1 - suffix] == new[new.length - 1 - suffix]
+    ) suffix++
+    return ProxyDiff(prefix, suffix)
+}
+
+/** 隐藏输入框只保留光标附近几行，IME 看到的是小窗口，不是整篇文档。 */
+private fun buildProxy(doc: VirtualDocument, caret: Int): InputProxy {
+    val safeCaret = caret.coerceIn(0, doc.length)
+    val line = doc.lineOfOffset(safeCaret)
+    val fromLine = (line - 2).coerceAtLeast(0)
+    val toLine = (line + 2).coerceAtMost(doc.lineCount - 1)
+    val start = doc.lineStart(fromLine)
+    val end = if (toLine + 1 < doc.lineCount) doc.lineStart(toLine + 1) else doc.length
+    val text = doc.substring(start, end)
+    val sel = doc.selection
+    val a = sel.anchor - start
+    val c = sel.caret - start
+    val selection = if (a in 0..text.length && c in 0..text.length) {
+        TextRange(a, c)
+    } else {
+        val local = c.coerceIn(0, text.length)
+        TextRange(local, local)
+    }
+    return InputProxy(start, text, selection)
+}
+
+@Composable
+private fun HiddenEditorInput(
+    state: VirtualEditorState,
+    focusRequester: FocusRequester
+) {
+    var proxy by remember(state) {
+        mutableStateOf(buildProxy(state.document, state.document.selection.caret))
+    }
+
+    // 外部修改（撤销、查找替换、全选、工具栏插入）后，把隐藏窗口重新对齐到光标。
+    // 如果在窗口内部只是打字，这里通常什么都不做，避免打断中文 IME 组合输入。
+    LaunchedEffect(state.revision) {
+        val doc = state.document
+        val sel = doc.selection
+        val cur = proxy
+        val start = cur.start
+        val windowOk = start in 0..doc.length &&
+            start + cur.text.length <= doc.length &&
+            doc.rangeEquals(start, cur.text)
+        val a = sel.anchor - start
+        val c = sel.caret - start
+        val desired = if (a in 0..cur.text.length && c in 0..cur.text.length) {
+            TextRange(a, c)
+        } else {
+            val local = c.coerceIn(0, cur.text.length)
+            TextRange(local, local)
+        }
+        if (!windowOk || cur.selection != desired) {
+            proxy = buildProxy(doc, sel.caret)
+        }
+    }
+
+    fun applyInputChange(nv: TextFieldValue) {
+        val doc = state.document
+        val cur = proxy
+        val start = cur.start
+        if (!doc.rangeEquals(start, cur.text)) {
+            proxy = buildProxy(doc, doc.selection.caret)
+            return
+        }
+        if (nv.text == cur.text) {
+            // 方向键/Shift 选择只改隐藏输入框选区，不产生文档文本变化。
+            val anchor = (start + nv.selection.start).coerceIn(0, doc.length)
+            val caret = (start + nv.selection.end).coerceIn(0, doc.length)
+            state.setSelection(anchor, caret)
+            proxy = cur.copy(selection = TextRange(anchor - start, caret - start))
+            return
+        }
+
+        val diff = proxyDiff(cur.text, nv.text)
+        val oldLen = cur.text.length
+        val newLen = nv.text.length
+        val inserted = nv.text.substring(diff.prefix, newLen - diff.suffix)
+        if (!doc.selection.collapsed) {
+            // 大选区（尤其“全选”）不在隐藏输入框的窗口里：把这次输入当作替换整段选区。
+            state.replaceSelection(inserted)
+            proxy = buildProxy(doc, doc.selection.caret)
+            return
+        }
+        val absStart = start + diff.prefix
+        val absEnd = start + oldLen - diff.suffix
+        val after = VirtualSelection(start + nv.selection.start, start + nv.selection.end)
+        state.replaceRange(absStart, absEnd, inserted, after)
+        // 保留隐藏输入框自己的文本和选区；窗口起点不变时它已经与文档对应，
+        // 这样 IME 组合输入不会因为每次按键重建 widget 而被中断。
+        proxy = InputProxy(start, nv.text, nv.selection)
+    }
+
+    BasicTextField(
+        value = TextFieldValue(proxy.text, proxy.selection),
+        onValueChange = { applyInputChange(it) },
+        textStyle = TextStyle(color = Color.Transparent, fontSize = 1.sp),
+        cursorBrush = SolidColor(Color.Transparent),
+        modifier = Modifier
+            .width(1.dp)
+            .height(1.dp)
+            .alpha(0f)
+            .focusRequester(focusRequester)
+    )
+}
+
+@Composable
+fun VirtualCodeEditor(
+    state: VirtualEditorState,
+    modifier: Modifier = Modifier,
+    textStyle: TextStyle = TextStyle(
+        color = Color.Black,
+        fontSize = 14.sp,
+        lineHeight = (14 * 1.55f).sp,
+        fontFamily = FontFamily.Monospace
+    ),
+    lineNumbers: Boolean = true,
+    wrap: Boolean = true,
+    gutterWidth: Dp = 46.dp,
+    plugin: SyntaxPlugin? = null,
+    codeColors: CodeColors? = null,
+    initialLine: Int = 0,
+    onLongPressOffset: (Int) -> Unit = {},
+    onDragSelectOffset: (Int) -> Unit = {}
+) {
+    val doc = state.document
+    // 读取 revision/textRevision 让组合跟随文档变化；具体文本只在可见行计算。
+    val revision = state.revision
+    val textRevision = state.textRevision
+    val caret = doc.selection.caret
+    val activeLine = doc.lineOfOffset(caret)
+    val lineCount = doc.lineCount
+
+    val listState = rememberLazyListState()
+    val textMeasurer = rememberTextMeasurer(cacheSize = 512)
+    val density = LocalDensity.current
+    val focusRequester = remember { FocusRequester() }
+    val highlighter = remember(plugin) { plugin?.let { IncrementalHighlighter(it) } }
+    val syntaxFallback = remember(codeColors) {
+        codeColors?.let { syntaxFallbackColors(it) } ?: emptyMap()
+    }
+    var syntaxTokens by remember(plugin, codeColors) { mutableStateOf<List<SyntaxToken>>(emptyList()) }
+    var foldRegions by remember(state) { mutableStateOf<List<FoldRegion>>(emptyList()) }
+    var foldedStarts by remember(state) { mutableStateOf<Set<Int>>(emptySet()) }
+    val foldByStart = remember(foldRegions) { foldRegions.associateBy { it.startLine } }
+
+    val gutterPx = with(density) { if (lineNumbers) gutterWidth.toPx() else 0f }
+    val numberPaint = remember(density, lineNumbers) {
+        Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            typeface = Typeface.MONOSPACE
+            textAlign = Paint.Align.RIGHT
+            textSize = with(density) { 9.sp.toPx() }
+        }
+    }
+    val selectionColor = SunColors.Accent.copy(alpha = 0.22f)
+    val activeLineColor = SunColors.Accent.copy(alpha = 0.06f)
+    val cursorColor = SunColors.Accent
+    val gutterBg = Color(0xFFF5F5F5)
+    val numberNormal = SunColors.TextTertiary.copy(alpha = 0.55f).toArgb()
+    val numberActive = SunColors.Accent.toArgb()
+
+    LaunchedEffect(plugin, textRevision) {
+        foldedStarts = emptySet()
+        if (doc.length == 0) {
+            foldRegions = emptyList()
+            return@LaunchedEffect
+        }
+        delay(120)
+        val text = doc.snapshotText()
+        val lineComment = plugin?.lineComment
+        val blockStart = plugin?.blockStart
+        val blockEnd = plugin?.blockEnd
+        val foldStart = plugin?.foldStart
+        val foldEnd = plugin?.foldEnd
+        val next = withContext(Dispatchers.Default) {
+            runCatching {
+                computeFoldRegions(text, lineComment, blockStart, blockEnd, foldStart, foldEnd)
+            }.getOrDefault(emptyList())
+        }
+        foldRegions = next
+    }
+    val displayLines = remember(lineCount, foldRegions, foldedStarts) {
+        val out = ArrayList<Int>(lineCount)
+        var i = 0
+        while (i < lineCount) {
+            out.add(i)
+            val region = foldByStart[i]
+            if (region != null && i in foldedStarts) i = region.endLine + 1 else i++
+        }
+        out
+    }
+    val displayIndexByLine = remember(displayLines, lineCount) {
+        val arr = IntArray(lineCount) { -1 }
+        for (i in displayLines.indices) {
+            val line = displayLines[i]
+            if (line in arr.indices) arr[line] = i
+        }
+        arr
+    }
+    LaunchedEffect(activeLine, foldRegions, foldedStarts) {
+        val hiddenBy = foldRegions.firstOrNull {
+            it.startLine in foldedStarts && activeLine > it.startLine && activeLine <= it.endLine
+        }
+        if (hiddenBy != null) foldedStarts = foldedStarts - hiddenBy.startLine
+    }
+
+    // 只对当前可见行（加少量上下文）做语法分词；文档改动或滚动结束后再刷新。
+    LaunchedEffect(plugin, codeColors, textRevision, foldedStarts) {
+        val engine = highlighter
+        if (engine == null) {
+            syntaxTokens = emptyList()
+            return@LaunchedEffect
+        }
+        snapshotFlow {
+            val info = listState.layoutInfo
+            val firstPos = info.visibleItemsInfo.firstOrNull()?.index ?: 0
+            val lastPos = info.visibleItemsInfo.lastOrNull()?.index ?: firstPos
+            val first = displayLines.getOrElse(firstPos) { 0 }
+            val last = displayLines.getOrElse(lastPos) { first }
+            first to last
+        }.distinctUntilChanged().collectLatest { (firstLine, lastLine) ->
+            delay(30)
+            if (doc.length == 0) {
+                syntaxTokens = emptyList()
+                return@collectLatest
+            }
+            val safeFirst = firstLine.coerceIn(0, (doc.lineCount - 1).coerceAtLeast(0))
+            val safeLast = lastLine.coerceIn(safeFirst, (doc.lineCount - 1).coerceAtLeast(0))
+            val start = doc.lineStart(safeFirst)
+            val end = if (safeLast + 1 < doc.lineCount) doc.lineStart(safeLast + 1) else doc.length
+            val text = doc.snapshotText()
+            val next = withContext(Dispatchers.Default) {
+                runCatching {
+                    engine.tokenizeViewport(text, start..end, CancellationToken())
+                }.getOrNull()
+            }
+            syntaxTokens = next ?: emptyList()
+        }
+    }
+
+    var initialScrollDone by remember(state) { mutableStateOf(false) }
+    LaunchedEffect(lineCount, initialLine) {
+        if (!initialScrollDone && lineCount > 0) {
+            initialScrollDone = true
+            if (initialLine > 0) {
+                val target = displayIndexByLine.getOrElse(initialLine.coerceIn(0, lineCount - 1)) { 0 }
+                listState.scrollToItem(target.coerceAtLeast(0))
+            }
+        }
+    }
+
+    // 光标被外部移动（跳转行、查找、撤销）时把对应行滚入视口。
+    LaunchedEffect(revision) {
+        val visible = listState.layoutInfo.visibleItemsInfo
+        if (visible.isNotEmpty()) {
+            val top = visible.first().index
+            val bottom = visible.last().index
+            val activeDisplay = displayIndexByLine.getOrElse(activeLine.coerceIn(0, (doc.lineCount - 1).coerceAtLeast(0))) { -1 }
+            if (activeDisplay >= 0 && (activeDisplay < top || activeDisplay > bottom)) {
+                listState.scrollToItem(activeDisplay)
+            }
+        }
+    }
+
+    val maxLineChars = remember(textRevision) {
+        var m = 0
+        var i = 0
+        while (i < doc.lineCount) {
+            val len = doc.lineLength(i)
+            if (len > m) m = len
+            i++
+        }
+        m
+    }
+    val sampleCharWidth = remember(textStyle, textMeasurer) {
+        val latin = runCatching { textMeasurer.measure("M", textStyle).size.width }.getOrDefault(8)
+        val wide = runCatching { textMeasurer.measure("中", textStyle).size.width }.getOrDefault(latin)
+        maxOf(latin, wide, 1).toFloat()
+    }
+    var horizontalOffset by remember(state) { mutableFloatStateOf(0f) }
+    var selectionDragging by remember(state) { mutableStateOf(false) }
+    val rowLayouts = remember(state) { HashMap<Int, TextLayoutResult>() }
+
+    BoxWithConstraints(modifier.fillMaxSize().clipToBounds()) {
+        val viewportWidthPx = with(density) { maxWidth.toPx() }
+        val textWidthPx = (viewportWidthPx - gutterPx).coerceAtLeast(1f)
+        val maxHorizontal = if (wrap) 0f else (maxLineChars * sampleCharWidth - textWidthPx).coerceAtLeast(0f)
+        fun hitTestFromRow(rowLine: Int, localX: Float, localY: Float): Int? {
+            val info = listState.layoutInfo
+            val owner = info.visibleItemsInfo.firstOrNull {
+                displayLines.getOrNull(it.index) == rowLine
+            } ?: return null
+            val globalX = localX
+            val globalY = owner.offset + localY
+            val item = info.visibleItemsInfo.firstOrNull {
+                globalY >= it.offset && globalY < it.offset + it.size
+            } ?: return null
+            val targetLine = displayLines.getOrNull(item.index) ?: return null
+            val lineLayout = rowLayouts[targetLine] ?: return null
+            val x = (globalX - gutterPx + horizontalOffset).coerceAtLeast(0f)
+            val y = (globalY - item.offset).coerceIn(
+                0f, (lineLayout.size.height.toFloat() - 0.01f).coerceAtLeast(0f)
+            )
+            val local = runCatching { lineLayout.getOffsetForPosition(Offset(x, y)) }.getOrDefault(0)
+            val lineStart = doc.lineStart(targetLine)
+            val lineLen = doc.lineLength(targetLine)
+            return (lineStart + local.coerceIn(0, lineLen)).coerceIn(0, doc.length)
+        }
+        LaunchedEffect(maxHorizontal) {
+            if (horizontalOffset > maxHorizontal) horizontalOffset = maxHorizontal
+        }
+        Box(
+            Modifier.fillMaxSize().pointerInput(maxHorizontal) {
+                if (maxHorizontal <= 0f) return@pointerInput
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                    var horizontal = false
+                    var totalX = 0f
+                    var totalY = 0f
+                    while (true) {
+                        val event = awaitPointerEvent(PointerEventPass.Initial)
+                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                        if (!change.pressed) break
+                        val delta = change.positionChange()
+                        totalX += delta.x
+                        totalY += delta.y
+                        if (!selectionDragging && !horizontal &&
+                            abs(totalX) > viewConfiguration.touchSlop &&
+                            abs(totalX) > abs(totalY)
+                        ) {
+                            horizontal = true
+                        }
+                        if (horizontal && !selectionDragging) {
+                            horizontalOffset = (horizontalOffset - delta.x).coerceIn(0f, maxHorizontal)
+                            change.consume()
+                        }
+                    }
+                }
+            }
+        ) {
+            LazyColumn(
+                state = listState,
+                modifier = Modifier.fillMaxSize()
+            ) {
+                items(
+                    count = displayLines.size,
+                    key = { displayLines[it] }
+                ) { position ->
+                    val line = displayLines[position]
+                    val foldRegion = foldByStart[line]
+                    VirtualLineRow(
+                        state = state,
+                        line = line,
+                        revision = revision,
+                        textRevision = textRevision,
+                        activeLine = activeLine,
+                        textStyle = textStyle,
+                        textMeasurer = textMeasurer,
+                        lineNumbers = lineNumbers,
+                        wrap = wrap,
+                        gutterPx = gutterPx,
+                        gutterWidthDp = gutterWidth,
+                        textWidthPx = textWidthPx.toInt().coerceAtLeast(1),
+                        numberPaint = numberPaint,
+                        numberNormal = numberNormal,
+                        numberActive = numberActive,
+                        gutterBg = gutterBg,
+                        selectionColor = selectionColor,
+                        activeLineColor = activeLineColor,
+                        cursorColor = cursorColor,
+                        plugin = plugin,
+                        syntaxTokens = syntaxTokens,
+                        syntaxFallback = syntaxFallback,
+                        horizontalOffset = horizontalOffset,
+                        foldStart = foldRegion != null,
+                        foldCollapsed = foldRegion != null && line in foldedStarts,
+                        onToggleFold = {
+                            foldedStarts = if (line in foldedStarts) foldedStarts - line else foldedStarts + line
+                        },
+                        onTapOffset = { offset ->
+                            state.setSelection(offset, offset)
+                            focusRequester.requestFocus()
+                        },
+                        onLongPressOffset = onLongPressOffset,
+                        onDragSelectOffset = onDragSelectOffset,
+                        hitTestFromRow = { rowLine, x, y -> hitTestFromRow(rowLine, x, y) },
+                        onSelectionGesture = { dragging -> selectionDragging = dragging },
+                        onLayoutReady = { rowLine, l -> rowLayouts[rowLine] = l }
+                    )
+                }
+            }
+            HiddenEditorInput(state, focusRequester)
+        }
+    }
+}
+
+@Composable
+private fun VirtualLineRow(
+    state: VirtualEditorState,
+    line: Int,
+    revision: Long,
+    textRevision: Long,
+    activeLine: Int,
+    textStyle: TextStyle,
+    textMeasurer: TextMeasurer,
+    lineNumbers: Boolean,
+    wrap: Boolean,
+    gutterPx: Float,
+    gutterWidthDp: Dp,
+    textWidthPx: Int,
+    numberPaint: Paint,
+    numberNormal: Int,
+    numberActive: Int,
+    gutterBg: Color,
+    selectionColor: Color,
+    activeLineColor: Color,
+    cursorColor: Color,
+    plugin: SyntaxPlugin?,
+    syntaxTokens: List<SyntaxToken>,
+    syntaxFallback: Map<String, Color>,
+    horizontalOffset: Float,
+    foldStart: Boolean,
+    foldCollapsed: Boolean,
+    onToggleFold: () -> Unit,
+    onTapOffset: (Int) -> Unit,
+    onLongPressOffset: (Int) -> Unit,
+    onDragSelectOffset: (Int) -> Unit,
+    hitTestFromRow: (Int, Float, Float) -> Int?,
+    onSelectionGesture: (Boolean) -> Unit,
+    onLayoutReady: (Int, TextLayoutResult) -> Unit
+) {
+    val doc = state.document
+    val lineStart = remember(textRevision, line) { doc.lineStart(line) }
+    val lineText = remember(textRevision, line) { doc.lineText(line) }
+    val lineTextLen = lineText.length
+    val displayText = if (lineText.isEmpty()) " " else lineText
+    val annotatedLine = remember(textRevision, line, lineText, syntaxTokens, plugin, syntaxFallback) {
+        if (plugin == null || syntaxTokens.isEmpty()) {
+            AnnotatedString(displayText)
+        } else {
+            buildAnnotatedString {
+                append(displayText)
+                val lineEnd = lineStart + lineText.length
+                // syntaxTokens 按 start 排序；先跳过结束位置还在本行之前的前缀。
+                var lo = 0
+                var hi = syntaxTokens.size
+                while (lo < hi) {
+                    val mid = (lo + hi) ushr 1
+                    if (syntaxTokens[mid].end <= lineStart) lo = mid + 1 else hi = mid
+                }
+                var i = lo
+                while (i < syntaxTokens.size) {
+                    val token = syntaxTokens[i]
+                    if (token.start >= lineEnd) break
+                    if (token.end > lineStart) {
+                        val a = max(token.start, lineStart) - lineStart
+                        val b = min(token.end, lineEnd) - lineStart
+                        if (a < b) addStyle(styleFor(plugin, syntaxFallback, token.scope), a, b)
+                    }
+                    i++
+                }
+            }
+        }
+    }
+    val constraints = if (wrap) Constraints(maxWidth = textWidthPx) else Constraints(maxWidth = Constraints.Infinity)
+    val layout = remember(textRevision, line, textStyle, textWidthPx, wrap, annotatedLine) {
+        runCatching {
+            textMeasurer.measure(
+                text = annotatedLine,
+                style = textStyle,
+                overflow = TextOverflow.Clip,
+                softWrap = wrap,
+                maxLines = Int.MAX_VALUE,
+                constraints = constraints
+            )
+        }.getOrNull()
+    }
+    val density = LocalDensity.current
+    val heightDp = with(density) { (layout?.size?.height ?: 0).toDp() }
+    val liveLayout by rememberUpdatedState(layout)
+    val liveLineStart by rememberUpdatedState(lineStart)
+    val liveGutterPx by rememberUpdatedState(gutterPx)
+    val liveHorizontalOffset by rememberUpdatedState(horizontalOffset)
+    val liveFoldStart by rememberUpdatedState(foldStart)
+    val liveOnToggleFold by rememberUpdatedState(onToggleFold)
+    val liveOnTap by rememberUpdatedState(onTapOffset)
+    val liveOnLongPress by rememberUpdatedState(onLongPressOffset)
+    val liveOnDragSelect by rememberUpdatedState(onDragSelectOffset)
+    val liveHitTest by rememberUpdatedState(hitTestFromRow)
+    val liveOnSelectionGesture by rememberUpdatedState(onSelectionGesture)
+    val liveOnLayoutReady by rememberUpdatedState(onLayoutReady)
+    val liveLineTextLen by rememberUpdatedState(lineTextLen)
+    layout?.let { l ->
+        androidx.compose.runtime.SideEffect { liveOnLayoutReady(line, l) }
+    }
+
+    Canvas(
+        Modifier
+            .fillMaxWidth()
+            .height(if (heightDp > 0.dp) heightDp else with(density) { 22.sp.toDp() })
+            .pointerInput(Unit) {
+                fun offsetAt(pos: Offset): Int? {
+                    val l = liveLayout ?: return null
+                    val x = (pos.x - liveGutterPx + liveHorizontalOffset).coerceAtLeast(0f)
+                    val y = pos.y.coerceIn(0f, (l.size.height.toFloat() - 0.01f).coerceAtLeast(0f))
+                    val local = runCatching { l.getOffsetForPosition(Offset(x, y)) }.getOrDefault(0)
+                    return (liveLineStart + local.coerceIn(0, liveLineTextLen)).coerceAtLeast(0)
+                }
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    var canceled = false
+                    var upSeen = false
+                    withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) {
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val change = event.changes.firstOrNull { it.id == down.id }
+                                ?: return@withTimeoutOrNull
+                            if (!change.pressed) {
+                                upSeen = true
+                                return@withTimeoutOrNull
+                            }
+                            val dx = change.position.x - down.position.x
+                            val dy = change.position.y - down.position.y
+                            if (dx * dx + dy * dy >
+                                viewConfiguration.touchSlop * viewConfiguration.touchSlop
+                            ) {
+                                canceled = true
+                                return@withTimeoutOrNull
+                            }
+                        }
+                    }
+                    if (canceled) return@awaitEachGesture
+                    if (upSeen) {
+                        if (liveFoldStart && lineNumbers && down.position.x < liveGutterPx) {
+                            liveOnToggleFold()
+                        } else {
+                            offsetAt(down.position)?.let { liveOnTap(it) }
+                        }
+                        return@awaitEachGesture
+                    }
+                    // 长按：先选词，再允许继续拖动跨行扩展选区。
+                    offsetAt(down.position)?.let { liveOnLongPress(it) }
+                    liveOnSelectionGesture(true)
+                    while (true) {
+                        val event = awaitPointerEvent()
+                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                        if (!change.pressed) break
+                        liveHitTest(line, change.position.x, change.position.y)?.let { liveOnDragSelect(it) }
+                        change.consume()
+                    }
+                    liveOnSelectionGesture(false)
+                }
+            }
+    ) {
+        // 活动行和行号栏背景
+        if (line == activeLine) {
+            drawRect(activeLineColor, Offset(0f, 0f), Size(size.width, size.height))
+        }
+        if (lineNumbers && gutterPx > 0f) {
+            drawRect(gutterBg, Offset(0f, 0f), Size(gutterPx, size.height))
+        }
+        val l = layout ?: return@Canvas
+        val docNow = state.document
+        val selection = docNow.selection
+        val lineEnd = lineStart + lineTextLen
+        val lineNlEnd = if (line + 1 < docNow.lineCount) docNow.lineStart(line + 1) else docNow.length
+        val textOriginX = gutterPx - horizontalOffset
+
+        clipRect(left = gutterPx, top = 0f, right = size.width, bottom = size.height) {
+            // 选区：只画落在本行文本范围内的部分；空行/换行选区用一小块矩形提示。
+            if (!selection.collapsed) {
+                val visStart = max(selection.start, lineStart)
+                val visEnd = min(selection.end, lineNlEnd)
+                if (visStart < visEnd) {
+                    val a = (visStart - lineStart).coerceIn(0, lineTextLen)
+                    val b = (visEnd - lineStart).coerceIn(0, lineTextLen)
+                    if (a < b) {
+                        val path = runCatching { l.getPathForRange(a, b) }.getOrNull()
+                        if (path != null) {
+                            translate(left = textOriginX, top = 0f) {
+                                drawPath(path, selectionColor)
+                            }
+                        }
+                    } else {
+                        val x = textOriginX + runCatching { l.getHorizontalPosition(a, true) }.getOrDefault(0f)
+                        drawRect(selectionColor, Offset(x, 0f), Size(8.dp.toPx(), size.height))
+                    }
+                }
+            }
+
+            // 文本本体
+            drawText(l, topLeft = Offset(textOriginX, 0f))
+
+            // 光标：只在折叠选区时显示
+            if (selection.collapsed && selection.caret in lineStart..lineEnd) {
+                val local = (selection.caret - lineStart).coerceIn(0, lineTextLen)
+                val rect = runCatching { l.getCursorRect(local) }.getOrNull()
+                if (rect != null) {
+                    drawRect(
+                        cursorColor,
+                        Offset(textOriginX + rect.left, rect.top),
+                        Size(1.5.dp.toPx(), rect.height.coerceAtLeast(1f))
+                    )
+                }
+            }
+        }
+
+        // 行号固定在左侧，不随文本横向滚动
+        if (lineNumbers && gutterPx > 0f) {
+            val firstCursor = runCatching { l.getCursorRect(0) }.getOrNull()
+            val baseline = (firstCursor?.top ?: 0f) +
+                (firstCursor?.height ?: l.size.height.toFloat()) * 0.78f
+            if (foldStart) {
+                val midY = baseline - 4.dp.toPx()
+                val leftX = 7.dp.toPx()
+                val rightX = 14.dp.toPx()
+                val arrow = Path().apply {
+                    if (foldCollapsed) {
+                        moveTo(leftX, midY - 4.dp.toPx())
+                        lineTo(leftX, midY + 4.dp.toPx())
+                        lineTo(rightX, midY)
+                    } else {
+                        moveTo(leftX, midY - 3.dp.toPx())
+                        lineTo(rightX, midY - 3.dp.toPx())
+                        lineTo((leftX + rightX) / 2f, midY + 4.dp.toPx())
+                    }
+                    close()
+                }
+                drawPath(arrow, if (line == activeLine) cursorColor else SunColors.TextTertiary)
+            }
+            numberPaint.color = if (line == activeLine) numberActive else numberNormal
+            drawContext.canvas.nativeCanvas.drawText(
+                (line + 1).toString(),
+                gutterPx - 7.dp.toPx(),
+                baseline,
+                numberPaint
+            )
+        }
+    }
+}
