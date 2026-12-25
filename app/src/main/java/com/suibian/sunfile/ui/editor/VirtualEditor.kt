@@ -653,6 +653,7 @@ private fun VirtualLineRow(
     }
     val density = LocalDensity.current
     val heightDp = with(density) { (layout?.size?.height ?: 0).toDp() }
+    val foldArrowColor = SunColors.TextTertiary
     val liveLayout by rememberUpdatedState(layout)
     val liveLineStart by rememberUpdatedState(lineStart)
     val liveGutterPx by rememberUpdatedState(gutterPx)
@@ -802,7 +803,7 @@ private fun VirtualLineRow(
                     }
                     close()
                 }
-                drawPath(arrow, if (line == activeLine) cursorColor else SunColors.TextTertiary)
+                drawPath(arrow, if (line == activeLine) cursorColor else foldArrowColor)
             }
             numberPaint.color = if (line == activeLine) numberActive else numberNormal
             drawContext.canvas.nativeCanvas.drawText(
