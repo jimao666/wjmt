@@ -253,6 +253,9 @@ fun EditorOverlay(
     var scrollbarTimer by remember(file) { mutableIntStateOf(0) }
     var fullVersion by remember(file) { mutableIntStateOf(0) }
     var textDirtyVersion by remember(file) { mutableIntStateOf(0) }
+    // Non-zero when a chunk was appended from disk: line numbers must catch up immediately
+    // so the gutter does not stay mapped against the pre-append document.
+    val lineIndexUrgent = remember(file) { intArrayOf(0) }
     var editedDirty by remember(file) { mutableStateOf(false) }
     var pendingPageTarget by remember(file) { mutableIntStateOf(-1) }
     var truncAction by remember(file) { mutableStateOf<(() -> Unit)?>(null) }
@@ -273,7 +276,9 @@ fun EditorOverlay(
         snapshotFlow { textDirtyVersion }.collectLatest { version ->
             // Coalesce line-index rebuilds while typing/deleting. The input remains immediate;
             // line numbers and long-line detection catch up shortly after the last edit.
-            if (version > 0) delay(180)
+            val urgent = lineIndexUrgent[0] != 0
+            lineIndexUrgent[0] = 0
+            if (version > 0 && !urgent) delay(180)
             val snapshot = if (pagedMode) fullSb.toString() else value.text
             val computed = withContext(Dispatchers.Default) {
                 val offsets = IntArray(1 + snapshot.count { it == '\n' })
@@ -438,30 +443,43 @@ fun EditorOverlay(
         return -1
     }
 
-    fun loadPage(targetFullOffset: Int) {
+    fun loadPage(targetFullOffset: Int, exactStart: Boolean = false) {
         if (!pagedMode) return
         val len = fullSb.length
         if (len == 0) return
         val target = targetFullOffset.coerceIn(0, len)
-        val pageIdx = target / PAGE_MAX_CHARS
-        var s = pageIdx * PAGE_MAX_CHARS
-        var e = min(len, s + PAGE_MAX_CHARS)
-        // Adjust to line boundaries without losing target or allowing empty/duplicate spans.
-        // Look only at the 2k-character boundary window instead of scanning from the page
-        // index to the far end of the whole StringBuilder (a single long line made that scan
-        // walk the entire document on every page change).
-        if (s > 0 && s <= target) {
-            val limit = min(len, s + 2000)
-            var i = s
-            var nl = -1
-            while (i < limit) {
-                if (fullSb[i] == '\n') { nl = i; break }
-                i++
+        var s: Int
+        if (exactStart) {
+            // Auto-continue starts exactly at the previous page's line boundary; jumping to
+            // a calculated 60k boundary skipped the text between pages.
+            s = target
+        } else {
+            val pageIdx = target / PAGE_MAX_CHARS
+            s = pageIdx * PAGE_MAX_CHARS
+            // Start at a real logical line start. The old code only moved past a newline
+            // when the newline was before target; at exact page boundaries it left s in the
+            // middle of a line, making the first page line a fragment and shifting gutter
+            // line mapping for everything below it.
+            if (s > 0) {
+                val from = maxOf(0, s - PAGE_MAX_CHARS)
+                var i = s - 1
+                var nl = -1
+                while (i >= from) {
+                    if (fullSb[i] == '\n') { nl = i; break }
+                    i--
+                }
+                if (nl >= 0) {
+                    val candidate = nl + 1
+                    // Keep the caret target inside the bounded window; a single line longer
+                    // than one page cannot be aligned without exceeding the page budget.
+                    if (target < candidate + PAGE_MAX_CHARS) s = candidate
+                }
             }
-            if (nl >= 0 && nl + 1 <= target) s = nl + 1
         }
+        var e = min(len, s + PAGE_MAX_CHARS)
+        // Prefer ending at a line boundary, but never before the target caret.
         if (e < len && e > target) {
-            val from = maxOf(s, e - 2000)
+            val from = maxOf(s, e - PAGE_MAX_CHARS)
             var i = e - 1
             var nl = -1
             while (i >= from) {
@@ -539,6 +557,7 @@ fun EditorOverlay(
             }
             return
         }
+        lineIndexUrgent[0] = 1
         if (pagedMode) {
             val atEnd = pageStart + value.text.length >= fullSb.length
             fullSb.append(chunk)
@@ -1659,13 +1678,17 @@ fun EditorOverlay(
                         if (max <= 0 || vScroll.value < max - lineHpx * 4) return@collect
                         val next = (pageStart + value.text.length).coerceAtMost(fullSb.length)
                         if (next < fullSb.length) {
-                            val before = pageStart
-                            val candidate = ((next / PAGE_MAX_CHARS) + 1).coerceAtLeast((before / PAGE_MAX_CHARS) + 1) * PAGE_MAX_CHARS
-                            if (candidate < fullSb.length) { loadPage(candidate); vScroll.scrollTo(0) }
-                            else { loadPage(next); vScroll.scrollTo(0) }
+                            // Continue at the exact line boundary where the current page ends,
+                            // not at the next 60k multiple (which could skip lines between).
+                            loadPage(next, exactStart = true)
+                            vScroll.scrollTo(0)
                         } else if (state.hasMore && editedLen() < AUTO_DISPLAY_LIMIT) {
                             val anchor = pageStart + value.text.length
-                            vm.loadMore { chunk -> appendChunk(chunk, manual = false); loadPage(anchor) }
+                            vm.loadMore { chunk ->
+                                appendChunk(chunk, manual = false)
+                                loadPage(anchor, exactStart = true)
+                                scope.launch { vScroll.scrollTo(0) }
+                            }
                         }
                     }
                 }
@@ -1674,7 +1697,14 @@ fun EditorOverlay(
             if (state.hasMore && !state.loading) {
                 Row(
                     Modifier.fillMaxWidth().height(28.dp).background(SunColors.Surface1).clickable(enabled = !state.loadingMore) {
-                        vm.loadMore { chunk -> appendChunk(chunk, manual = true) }
+                        val anchor = pageStart + value.text.length
+                        vm.loadMore { chunk ->
+                            appendChunk(chunk, manual = true)
+                            if (pagedMode) {
+                                loadPage(anchor, exactStart = true)
+                                scope.launch { vScroll.scrollTo(0) }
+                            }
+                        }
                     }, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center
                 ) {
                     if (state.loadingMore) {
