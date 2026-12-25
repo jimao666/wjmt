@@ -1,0 +1,1507 @@
+package com.suibian.sunfile.ui
+
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Intent
+import android.widget.Toast
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material.icons.outlined.Folder
+import androidx.compose.material.icons.outlined.FolderOpen
+import androidx.compose.material.icons.outlined.Visibility
+import androidx.compose.material3.*
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.Stable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.suibian.sunfile.data.AppPrefs
+import com.suibian.sunfile.data.FileRepo
+import com.suibian.sunfile.data.HistoryStore
+import com.suibian.sunfile.ui.components.CircularReveal
+import com.suibian.sunfile.ui.components.SunAlertDialog as AlertDialog
+import com.suibian.sunfile.ui.editor.CodeColors
+import com.suibian.sunfile.ui.editor.CompletionEngine
+import com.suibian.sunfile.ui.editor.CompletionItem
+import com.suibian.sunfile.ui.editor.CompletionResult
+import com.suibian.sunfile.ui.editor.Lang
+import com.suibian.sunfile.ui.editor.Syntax
+import com.suibian.sunfile.ui.editor.SyntaxPlugins as EditorSyntaxPlugins
+import com.suibian.sunfile.ui.editor.VirtualCodeEditor
+import com.suibian.sunfile.ui.editor.VirtualEditorState
+import com.suibian.sunfile.ui.editor.VirtualSelection
+import com.suibian.sunfile.ui.theme.*
+import com.suibian.sunfile.vm.EditorViewModel
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.nio.charset.Charset
+
+@Stable
+class VirtualFileSession(initialFile: File) {
+    var file by mutableStateOf(initialFile)
+    val editor = VirtualEditorState("")
+    var encoding by mutableStateOf("UTF-8")
+    var newline by mutableStateOf("LF")
+    var loading by mutableStateOf(true)
+    var saving by mutableStateOf(false)
+    var error by mutableStateOf<String?>(null)
+    var cleanRevision by mutableLongStateOf(0L)
+    var totalBytes by mutableStateOf(0L)
+    var revisionCount by mutableIntStateOf(0)
+    var bookmarks by mutableStateOf(setOf<Int>())
+
+    val dirty: Boolean get() = editor.textRevision != cleanRevision
+    val lang: Lang get() = Syntax.langFor(file.name)
+}
+
+private data class SideTreeItem(
+    val file: File,
+    val depth: Int,
+    val isDir: Boolean,
+    val expanded: Boolean
+)
+
+private data class CrossHit(
+    val session: VirtualFileSession,
+    val offset: Int,
+    val line: Int,
+    val preview: String
+)
+
+internal const val VIRTUAL_EDITOR_LOAD_LIMIT = 32L * 1024 * 1024
+private const val VIRTUAL_EDITOR_CHUNK_BYTES = 1024 * 1024
+
+private fun buildSideTree(root: File, expanded: Set<String>, limit: Int = 3000): List<SideTreeItem> {
+    val out = ArrayList<SideTreeItem>()
+    fun walk(dir: File, depth: Int) {
+        if (out.size >= limit) return
+        val children = runCatching { dir.listFiles() }.getOrNull() ?: return
+        val sorted = children.sortedWith(
+            compareBy<File>({ !it.isDirectory }, { it.name.lowercase() })
+        )
+        for (child in sorted) {
+            if (out.size >= limit) return
+            val isDir = runCatching { child.isDirectory }.getOrDefault(false)
+            val isExpanded = isDir && child.absolutePath in expanded
+            out.add(SideTreeItem(child, depth, isDir, isExpanded))
+            if (isExpanded) walk(child, depth + 1)
+        }
+    }
+    walk(root, 0)
+    return out
+}
+
+/** 多文件版本的高性能编辑器界面；每个标签页拥有独立的全文文档、选区与撤销栈。 */
+@Composable
+fun VirtualEditorWorkspaceOverlay(
+    file: File,
+    origin: Offset,
+    initialLine: Int = 0,
+    vm: EditorViewModel,
+    prefs: AppPrefs,
+    onEditorPrefs: (Int?, Boolean?, Boolean?, Boolean?) -> Unit,
+    onSmoothMode: (Boolean) -> Unit = {},
+    onOpenHex: (File) -> Unit,
+    onCompareRevision: (File, File) -> Unit = { _, _ -> },
+    onClose: () -> Unit
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val history = remember(context) { HistoryStore(context) }
+    val clipboard = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as ClipboardManager
+    val codeColors = remember(SunColors) { CodeColors.of(SunColors) }
+
+    val rootDir = remember(file) { file.parentFile ?: file }
+    val sessions = remember(file) { mutableStateListOf<VirtualFileSession>().apply { add(VirtualFileSession(file)) } }
+    var activeIndex by remember(file) { mutableIntStateOf(0) }
+    val session = sessions.getOrNull(activeIndex) ?: sessions.first()
+    val editor = session.editor
+    val doc = editor.document
+    val currentRevision = editor.revision
+    val currentTextRevision = editor.textRevision
+    val lang = session.lang
+    val dirty = session.dirty
+
+    var visible by remember { mutableStateOf(false) }
+    var sidebarOpen by remember { mutableStateOf(false) }
+    var expandedDirs by remember(file) { mutableStateOf(setOf(rootDir.absolutePath)) }
+    var treeItems by remember(file) { mutableStateOf<List<SideTreeItem>>(emptyList()) }
+    var treeReload by remember { mutableIntStateOf(0) }
+    var fontSize by remember(file) { mutableIntStateOf(prefs.editorFontSize) }
+    var wrap by remember(file) { mutableStateOf(prefs.editorWrap) }
+    var lineNumbers by remember(file) { mutableStateOf(prefs.editorLineNumbers) }
+    var smoothMode by remember(file) { mutableStateOf(prefs.editorSmoothMode) }
+    var showSymbolBar by remember(file) { mutableStateOf(true) }
+    var editToolsOpen by remember { mutableStateOf(false) }
+    var menuOpen by remember { mutableStateOf(false) }
+    var showFind by remember { mutableStateOf(false) }
+    var replaceOpen by remember { mutableStateOf(false) }
+    var findQuery by remember { mutableStateOf("") }
+    var replaceQuery by remember { mutableStateOf("") }
+    var findIndex by remember { mutableIntStateOf(0) }
+    var matches by remember { mutableStateOf<List<Int>>(emptyList()) }
+    var gotoOpen by remember { mutableStateOf(false) }
+    var batchOpen by remember { mutableStateOf(false) }
+    var historyOpen by remember { mutableStateOf(false) }
+    var previewOpen by remember { mutableStateOf(false) }
+    var saveAsOpen by remember { mutableStateOf(false) }
+    var exitConfirm by remember { mutableStateOf(false) }
+    var closeTarget by remember { mutableStateOf<VirtualFileSession?>(null) }
+    var selectionMenu by remember { mutableStateOf(false) }
+    var dragSelectionAnchor by remember { mutableIntStateOf(-1) }
+    var completion by remember(file) { mutableStateOf<CompletionResult?>(null) }
+    var encodingMenu by remember { mutableStateOf(false) }
+    var newFileOpen by remember { mutableStateOf(false) }
+    var newDirOpen by remember { mutableStateOf(false) }
+    var renameOpen by remember { mutableStateOf(false) }
+    var deleteOpen by remember { mutableStateOf(false) }
+    var crossSearchOpen by remember { mutableStateOf(false) }
+    var crossQuery by remember { mutableStateOf("") }
+    var crossResults by remember { mutableStateOf<List<CrossHit>>(emptyList()) }
+    var crossSearching by remember { mutableStateOf(false) }
+
+    val syntaxRevision = EditorSyntaxPlugins.revision
+    val plugin = remember(session.file.name, syntaxRevision) {
+        EditorSyntaxPlugins.specFor(session.file.name)
+    }
+    val effectivePlugin = if (smoothMode) null else plugin
+    val textStyle = remember(fontSize) {
+        TextStyle(
+            color = Color.Black,
+            fontSize = fontSize.sp,
+            lineHeight = (fontSize * 1.55f).sp,
+            fontFamily = FontFamily.Monospace
+        )
+    }
+
+    suspend fun loadSession(s: VirtualFileSession, jumpLine: Int = 0, encodingOverride: String? = null) {
+        if (s.file.length() > VIRTUAL_EDITOR_LOAD_LIMIT) {
+            s.loading = false
+            s.error = "文件超过 32MB，请用旧编辑器或十六进制编辑器打开"
+            return
+        }
+        s.loading = true
+        s.error = null
+        val first = withContext(Dispatchers.IO) {
+            runCatching {
+                val w = FileRepo.readWindow(s.file, 0L, VIRTUAL_EDITOR_CHUNK_BYTES, encodingOverride)
+                val revisions = runCatching { history.revisions(s.file).size }.getOrDefault(0)
+                w to revisions
+            }
+        }
+        val firstResult = first.getOrElse { e ->
+            s.loading = false
+            s.error = e.message ?: "读取失败"
+            return
+        }
+        val (firstWindow, revisions) = firstResult
+        s.encoding = firstWindow.encoding
+        var crlf = firstWindow.text.contains("\r\n")
+        s.totalBytes = firstWindow.totalBytes
+        s.revisionCount = revisions
+        s.editor.setContent(if (crlf) firstWindow.text.replace("\r\n", "\n") else firstWindow.text)
+        var loaded = firstWindow.to
+        var partial = firstWindow.partial
+        var failed = false
+        while (partial && !failed) {
+            val next = withContext(Dispatchers.IO) {
+                runCatching {
+                    FileRepo.readWindow(s.file, loaded, VIRTUAL_EDITOR_CHUNK_BYTES, s.encoding)
+                }
+            }
+            next.onSuccess { w ->
+                if (w.text.isEmpty() || w.to <= loaded) {
+                    partial = false
+                } else {
+                    if (w.text.contains("\r\n")) crlf = true
+                    s.editor.appendLoaded(if (w.text.contains("\r\n")) w.text.replace("\r\n", "\n") else w.text)
+                    loaded = w.to
+                    partial = w.partial
+                }
+            }.onFailure { e ->
+                failed = true
+                s.error = e.message ?: "读取失败"
+            }
+        }
+        s.newline = if (crlf) "CRLF" else "LF"
+        s.cleanRevision = s.editor.textRevision
+        s.loading = false
+        if (jumpLine > 1) {
+            val line = (jumpLine - 1).coerceIn(0, (s.editor.document.lineCount - 1).coerceAtLeast(0))
+            val off = s.editor.document.lineStart(line)
+            s.editor.setSelection(off, off)
+        }
+    }
+
+    fun openFile(f: File) {
+        val existing = sessions.indexOfFirst { it.file.absolutePath == f.absolutePath }
+        if (existing >= 0) {
+            activeIndex = existing
+            sidebarOpen = false
+            return
+        }
+        if (f.length() > VIRTUAL_EDITOR_LOAD_LIMIT) {
+            Toast.makeText(context, "文件超过 32MB，请用旧编辑器或十六进制编辑器打开", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val next = VirtualFileSession(f)
+        sessions.add(next)
+        activeIndex = sessions.lastIndex
+        sidebarOpen = false
+        scope.launch { loadSession(next) }
+    }
+
+    fun closeNow() {
+        scope.launch {
+            visible = false
+            delay(200)
+            vm.reset()
+            onClose()
+        }
+    }
+
+    fun closeTab(s: VirtualFileSession) {
+        val idx = sessions.indexOf(s)
+        if (idx < 0) return
+        sessions.removeAt(idx)
+        if (sessions.isEmpty()) {
+            closeNow()
+            return
+        }
+        if (idx < activeIndex) activeIndex--
+        if (activeIndex > sessions.lastIndex) activeIndex = sessions.lastIndex
+        selectionMenu = false
+    }
+
+    fun requestCloseTab(s: VirtualFileSession) {
+        if (s.dirty) closeTarget = s else closeTab(s)
+    }
+
+    suspend fun saveSession(s: VirtualFileSession, target: File = s.file): Boolean {
+        if (s.saving) return false
+        val rev = s.editor.textRevision
+        val content = s.editor.document.snapshotText()
+        if (target == s.file && rev == s.cleanRevision) {
+            Toast.makeText(context, "内容没有变化", Toast.LENGTH_SHORT).show()
+            return false
+        }
+        s.saving = true
+        val result = withContext(Dispatchers.IO) {
+            runCatching {
+                val cs = runCatching { Charset.forName(s.encoding) }.getOrDefault(Charsets.UTF_8)
+                val payload = if (s.newline == "CRLF") {
+                    content.replace("\r\n", "\n").replace("\n", "\r\n")
+                } else {
+                    content.replace("\r\n", "\n")
+                }
+                if (target.exists() && target.absolutePath != s.file.absolutePath) {
+                    throw java.io.IOException("同名文件已存在")
+                }
+                val previous = runCatching { FileRepo.readText(s.file) }.getOrNull()
+                if (previous != null && previous != content) history.snapshot(s.file, previous)
+                FileRepo.writeText(target, payload, s.encoding)
+                runCatching { history.revisions(target).size }.getOrDefault(0)
+            }
+        }
+        s.saving = false
+        if (result.isSuccess) {
+            val revs = result.getOrDefault(0)
+            s.file = target
+            s.cleanRevision = rev
+            s.revisionCount = revs
+            s.totalBytes = target.length()
+            Toast.makeText(context, "已保存", Toast.LENGTH_SHORT).show()
+            return true
+        }
+        val e = result.exceptionOrNull()
+        Toast.makeText(context, "保存失败：${e?.message ?: "未知错误"}", Toast.LENGTH_SHORT).show()
+        return false
+    }
+
+    fun close() {
+        if (sessions.any { it.dirty }) exitConfirm = true else closeNow()
+    }
+
+    LaunchedEffect(file) {
+        visible = true
+        loadSession(sessions[0], initialLine)
+    }
+
+    LaunchedEffect(rootDir, expandedDirs, treeReload) {
+        treeItems = withContext(Dispatchers.IO) { buildSideTree(rootDir, expandedDirs) }
+    }
+
+    LaunchedEffect(sidebarOpen) {
+        if (sidebarOpen) treeReload++
+    }
+
+    LaunchedEffect(activeIndex) {
+        showFind = false
+        replaceOpen = false
+        findQuery = ""
+        matches = emptyList()
+        replaceQuery = ""
+        completion = null
+        selectionMenu = false
+        editToolsOpen = false
+        menuOpen = false
+    }
+
+    fun snapshot(): String = doc.snapshotText()
+
+    fun selectedText(): String {
+        val sel = doc.selection
+        return if (sel.start < sel.end) doc.substring(sel.start, sel.end) else ""
+    }
+
+    fun copySelection() {
+        val text = selectedText()
+        if (text.isEmpty()) return
+        clipboard.setPrimaryClip(ClipData.newPlainText("text", text))
+        Toast.makeText(context, "已复制", Toast.LENGTH_SHORT).show()
+    }
+
+    fun cutSelection() {
+        val text = selectedText()
+        if (text.isEmpty()) return
+        clipboard.setPrimaryClip(ClipData.newPlainText("text", text))
+        editor.replaceSelection("")
+        Toast.makeText(context, "已剪切", Toast.LENGTH_SHORT).show()
+    }
+
+    fun paste() {
+        val clip = runCatching { clipboard.primaryClip?.getItemAt(0)?.text?.toString() }.getOrNull()
+        if (clip != null) editor.replaceSelection(clip)
+        else Toast.makeText(context, "剪贴板为空", Toast.LENGTH_SHORT).show()
+    }
+
+    fun translateSelection() {
+        val text = selectedText()
+        if (text.isEmpty()) return
+        val send = Intent(Intent.ACTION_PROCESS_TEXT).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_PROCESS_TEXT, text)
+            putExtra(Intent.EXTRA_PROCESS_TEXT_READONLY, false)
+        }
+        runCatching { context.startActivity(Intent.createChooser(send, "翻译")) }
+            .onFailure { Toast.makeText(context, "没有可用的翻译应用", Toast.LENGTH_SHORT).show() }
+        selectionMenu = false
+    }
+
+    fun openXiaoji() {
+        val text = selectedText()
+        if (text.isEmpty()) return
+        selectionMenu = false
+        val handler = XiaojiEntry.onOpen
+        if (handler != null) handler(text)
+        else Toast.makeText(context, "小记助手当前不可用", Toast.LENGTH_SHORT).show()
+    }
+
+    fun selectWordAt(offset: Int) {
+        val line = doc.lineOfOffset(offset)
+        val s = doc.lineStart(line)
+        val e = doc.lineEnd(line)
+        var a = offset.coerceIn(s, e)
+        var b = a
+        while (a > s && isWorkspaceWord(doc.charAt(a - 1))) a--
+        while (b < e && isWorkspaceWord(doc.charAt(b))) b++
+        if (a == b) editor.setSelection(s, e) else editor.setSelection(a, b)
+    }
+
+    fun selectCurrentLine() {
+        val line = doc.lineOfOffset(doc.selection.caret)
+        editor.setSelection(doc.lineStart(line), doc.lineEnd(line))
+    }
+
+    fun copyLine() {
+        val line = doc.lineOfOffset(doc.selection.caret)
+        clipboard.setPrimaryClip(ClipData.newPlainText("line", doc.lineText(line)))
+        Toast.makeText(context, "已复制当前行", Toast.LENGTH_SHORT).show()
+    }
+
+    fun deleteCurrentLine() {
+        val line = doc.lineOfOffset(doc.selection.caret)
+        val start = doc.lineStart(line)
+        val end = if (line + 1 < doc.lineCount) doc.lineStart(line + 1) else doc.length
+        val newLength = doc.length - (end - start)
+        val caret = start.coerceIn(0, newLength)
+        editor.replaceRange(start, end, "", VirtualSelection(caret, caret))
+    }
+
+    fun clearCurrentLine() {
+        val line = doc.lineOfOffset(doc.selection.caret)
+        val start = doc.lineStart(line)
+        editor.replaceRange(start, doc.lineEnd(line), "", VirtualSelection(start, start))
+    }
+
+    fun transformLine(upper: Boolean) {
+        val line = doc.lineOfOffset(doc.selection.caret)
+        val start = doc.lineStart(line)
+        val end = doc.lineEnd(line)
+        val text = doc.substring(start, end)
+        val changed = if (upper) text.uppercase() else text.lowercase()
+        if (changed != text) editor.replaceRange(start, end, changed, VirtualSelection(start + changed.length, start + changed.length))
+    }
+
+    fun toggleCommentLine() {
+        val sel = doc.selection
+        val from = doc.lineOfOffset(sel.start) + 1
+        val to = doc.lineOfOffset((sel.end - 1).coerceAtLeast(sel.start)) + 1
+        val result = toggleComment(snapshot(), from, to, commentPrefix(lang))
+        if (result != null) {
+            val newText = result.first
+            val a = result.second.first.coerceIn(0, newText.length)
+            val b = (if (result.second.last < result.second.first) result.second.first else result.second.last + 1)
+                .coerceIn(a, newText.length)
+            editor.replaceRange(0, doc.length, newText, VirtualSelection(a, b))
+        }
+    }
+
+    fun jumpToMatch(index: Int) {
+        if (matches.isEmpty()) return
+        val safe = ((index % matches.size) + matches.size) % matches.size
+        findIndex = safe
+        val start = matches[safe]
+        editor.setSelection(start, (start + findQuery.length).coerceAtMost(doc.length))
+    }
+
+    fun applyCompletion(item: CompletionItem) {
+        val comp = completion ?: return
+        val start = comp.replaceStart.coerceIn(0, doc.length)
+        val end = comp.replaceEnd.coerceIn(start, doc.length)
+        val body = item.snippetBody
+        if (body != null) {
+            val exp = CompletionEngine.expandSnippet(body)
+            val caret = start + exp.firstCursor
+            editor.replaceRange(start, end, exp.text, VirtualSelection(caret, caret))
+        } else {
+            val caret = start + item.insert.length
+            editor.replaceRange(start, end, item.insert, VirtualSelection(caret, caret))
+        }
+        completion = null
+    }
+
+    fun setSmoothMode(enabled: Boolean) {
+        smoothMode = enabled
+        onSmoothMode(enabled)
+        if (enabled) completion = null
+    }
+
+    LaunchedEffect(showFind, findQuery, currentTextRevision, activeIndex) {
+        if (!showFind || findQuery.isEmpty()) {
+            matches = emptyList()
+            return@LaunchedEffect
+        }
+        delay(if (doc.length > 200_000) 220 else 70)
+        val query = findQuery
+        val text = snapshot()
+        matches = withContext(Dispatchers.Default) {
+            runCatching {
+                val out = ArrayList<Int>()
+                var i = 0
+                while (i <= text.length - query.length) {
+                    val at = text.indexOf(query, i, ignoreCase = true)
+                    if (at < 0) break
+                    out.add(at)
+                    if (out.size >= 5000) break
+                    i = at + query.length.coerceAtLeast(1)
+                }
+                out
+            }.getOrDefault(emptyList())
+        }
+        if (findIndex !in matches.indices) findIndex = 0
+    }
+
+    LaunchedEffect(crossSearchOpen, crossQuery, sessions.size, activeIndex, currentTextRevision) {
+        if (!crossSearchOpen || crossQuery.isEmpty()) {
+            crossResults = emptyList()
+            crossSearching = false
+            return@LaunchedEffect
+        }
+        crossSearching = true
+        delay(80)
+        val query = crossQuery
+        val snapshot = sessions.map { it to it.editor.document.snapshotText() }
+        val hits = withContext(Dispatchers.Default) {
+            runCatching {
+                val out = ArrayList<CrossHit>()
+                for ((s, text) in snapshot) {
+                    var i = 0
+                    var count = 0
+                    while (i <= text.length - query.length && out.size < 500 && count < 120) {
+                        val at = text.indexOf(query, i, ignoreCase = true)
+                        if (at < 0) break
+                        val line = text.substring(0, at).count { it == '\n' }
+                        val lineStart = text.lastIndexOf('\n', (at - 1).coerceAtLeast(0)).let { if (at == 0) 0 else if (it < 0) 0 else it + 1 }
+                        val lineEnd = text.indexOf('\n', at).let { if (it < 0) text.length else it }
+                        val preview = text.substring(
+                            lineStart.coerceAtLeast(0),
+                            lineEnd.coerceAtMost(text.length)
+                        ).trim().take(120)
+                        out.add(CrossHit(s, at, line, preview))
+                        count++
+                        i = at + query.length.coerceAtLeast(1)
+                    }
+                    if (out.size >= 500) break
+                }
+                out
+            }.getOrDefault(emptyList())
+        }
+        crossResults = hits
+        crossSearching = false
+    }
+
+    LaunchedEffect(currentRevision, currentTextRevision, prefs.editorCompletion, smoothMode, session) {
+        if (smoothMode || !prefs.editorCompletion) {
+            completion = null
+            return@LaunchedEffect
+        }
+        val sel = doc.selection
+        if (!sel.collapsed) {
+            completion = null
+            return@LaunchedEffect
+        }
+        delay(90)
+        val revAt = editor.textRevision
+        val caret = sel.caret
+        val text = snapshot()
+        val next = withContext(Dispatchers.Default) {
+            runCatching {
+                CompletionEngine.suggest(
+                    session.lang, text, caret, 12,
+                    baseDir = session.file.parentFile,
+                    manual = false
+                )
+            }.getOrNull()
+        }
+        if (editor.textRevision == revAt && doc.selection.collapsed && doc.selection.caret == caret) {
+            completion = next?.takeIf { it.items.isNotEmpty() }
+        }
+    }
+
+    BackHandler(enabled = true) {
+        when {
+            sidebarOpen -> sidebarOpen = false
+            closeTarget != null -> closeTarget = null
+            exitConfirm -> exitConfirm = false
+            saveAsOpen -> saveAsOpen = false
+            gotoOpen -> gotoOpen = false
+            batchOpen -> batchOpen = false
+            historyOpen -> historyOpen = false
+            previewOpen -> previewOpen = false
+            replaceOpen -> replaceOpen = false
+            showFind -> showFind = false
+            menuOpen -> menuOpen = false
+            editToolsOpen -> editToolsOpen = false
+            else -> close()
+        }
+    }
+
+    CircularReveal(origin = origin, visible = visible, modifier = Modifier.fillMaxSize()) {
+        Box(Modifier.fillMaxSize()) {
+            Column(Modifier.fillMaxSize().background(Color.White).navigationBarsPadding().imePadding()) {
+                Column(Modifier.fillMaxWidth().background(SunColors.Surface1).statusBarsPadding()) {
+                    Row(
+                        Modifier.fillMaxWidth().height(Mt.BarHeight).padding(horizontal = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        EditorIcon(Icons.AutoMirrored.Filled.ArrowBack, "侧边栏") { sidebarOpen = !sidebarOpen }
+                        Column(Modifier.weight(1f)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(
+                                    session.file.name,
+                                    color = SunColors.TextPrimary,
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                if (dirty) {
+                                    Spacer(Modifier.width(5.dp))
+                                    Box(Modifier.size(5.dp).clip(CircleShape).background(SunColors.Warning))
+                                }
+                            }
+                            Text(
+                                session.file.parent ?: "",
+                                color = SunColors.TextTertiary,
+                                fontSize = 9.5.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        if (lang == Lang.HTML || lang == Lang.MARKDOWN) {
+                            EditorIcon(Icons.Outlined.Visibility, "预览") { previewOpen = true }
+                        }
+                        EditorIcon(Icons.Default.Undo, "撤销", enabled = remember(currentRevision) { doc.canUndo }) { editor.undo() }
+                        EditorIcon(Icons.Default.Redo, "重做", enabled = remember(currentRevision) { doc.canRedo }) { editor.redo() }
+                        SaveButton(
+                            saving = session.saving,
+                            enabled = !session.loading,
+                            burstKey = 0,
+                            onSave = { scope.launch { saveSession(session) } }
+                        )
+                        Box {
+                            IconButton(onClick = { editToolsOpen = true }, modifier = Modifier.size(38.dp)) {
+                                Icon(Icons.Default.Edit, "编辑工具", tint = SunColors.TextSecondary, modifier = Modifier.size(18.dp))
+                            }
+                            DropdownMenu(
+                                expanded = editToolsOpen,
+                                onDismissRequest = { editToolsOpen = false },
+                                modifier = Modifier.background(SunColors.Surface4, SunShapes.Medium)
+                            ) {
+                                EditorMenu("批量行操作", Icons.Default.FormatListBulleted) { editToolsOpen = false; batchOpen = true }
+                                EditorMenu("跳转到行", Icons.Default.FormatLineSpacing) { editToolsOpen = false; gotoOpen = true }
+                                EditorMenu("字号 +", Icons.Default.Add) { editToolsOpen = false; fontSize = (fontSize + 1).coerceAtMost(28); onEditorPrefs(fontSize, null, null, null) }
+                                EditorMenu("字号 −", Icons.Default.Remove) { editToolsOpen = false; fontSize = (fontSize - 1).coerceAtLeast(6); onEditorPrefs(fontSize, null, null, null) }
+                                EditorMenu("选中当前行", Icons.Default.FormatLineSpacing) { editToolsOpen = false; selectCurrentLine() }
+                                EditorMenu("复制行", Icons.Default.ContentCopy) { editToolsOpen = false; copyLine() }
+                                EditorMenu("删除行", Icons.Default.Delete) { editToolsOpen = false; deleteCurrentLine() }
+                                EditorMenu("清空行", Icons.Default.Clear) { editToolsOpen = false; clearCurrentLine() }
+                                EditorMenu("转换为大写", Icons.Default.TextFields) { editToolsOpen = false; transformLine(true) }
+                                EditorMenu("转换为小写", Icons.Default.TextFields) { editToolsOpen = false; transformLine(false) }
+                                EditorMenu("切换注释", Icons.Default.Code) { editToolsOpen = false; toggleCommentLine() }
+                                EditorMenu("复制文件路径", Icons.Default.ContentCopy) {
+                                    editToolsOpen = false
+                                    clipboard.setPrimaryClip(ClipData.newPlainText("path", session.file.absolutePath))
+                                    Toast.makeText(context, "路径已复制", Toast.LENGTH_SHORT).show()
+                                }
+                            }
+                        }
+                        Box {
+                            IconButton(onClick = { menuOpen = true }, modifier = Modifier.size(38.dp)) {
+                                Icon(Icons.Default.MoreVert, "更多", tint = SunColors.TextSecondary, modifier = Modifier.size(19.dp))
+                            }
+                            DropdownMenu(
+                                expanded = menuOpen,
+                                onDismissRequest = { menuOpen = false },
+                                modifier = Modifier.background(SunColors.Surface4, SunShapes.Medium)
+                            ) {
+                                EditorMenu("查找/替换", Icons.Default.FindReplace) { menuOpen = false; showFind = true }
+                                EditorMenu("全选", Icons.Default.SelectAll) { menuOpen = false; editor.selectAll() }
+                                EditorMenu("复制选区", Icons.Default.ContentCopy) { menuOpen = false; copySelection() }
+                                EditorMenu("剪切选区", Icons.Default.ContentCut) { menuOpen = false; cutSelection() }
+                                EditorMenu("粘贴", Icons.Default.ContentPaste) { menuOpen = false; paste() }
+                                EditorMenu("自动换行", Icons.Default.WrapText, trailing = {
+                                    EditorSwitch(wrap) { menuOpen = false; wrap = !wrap; onEditorPrefs(null, wrap, null, null) }
+                                }) { menuOpen = false; wrap = !wrap; onEditorPrefs(null, wrap, null, null) }
+                                EditorMenu("显示行号", Icons.Default.FormatLineSpacing, trailing = {
+                                    EditorSwitch(lineNumbers) { menuOpen = false; lineNumbers = !lineNumbers; onEditorPrefs(null, null, lineNumbers, null) }
+                                }) { menuOpen = false; lineNumbers = !lineNumbers; onEditorPrefs(null, null, lineNumbers, null) }
+                                EditorMenu("切换书签", Icons.Default.Bookmark) {
+                                    menuOpen = false
+                                    val line = doc.lineOfOffset(doc.selection.caret)
+                                    val marked = line in session.bookmarks
+                                    session.bookmarks = if (marked) session.bookmarks - line else session.bookmarks + line
+                                    Toast.makeText(context, "已${if (marked) "移除" else "添加"}第${line + 1}行书签", Toast.LENGTH_SHORT).show()
+                                }
+                                EditorMenu("跨文件搜索", Icons.Default.Search) { menuOpen = false; crossSearchOpen = true }
+                                EditorMenu("历史版本", Icons.Default.History) { menuOpen = false; historyOpen = true }
+                                EditorMenu("另存为…", Icons.Default.Save) { menuOpen = false; saveAsOpen = true }
+                                EditorMenu("显示符号栏", Icons.Default.Code, trailing = {
+                                    EditorSwitch(showSymbolBar) { menuOpen = false; showSymbolBar = !showSymbolBar }
+                                }) { menuOpen = false; showSymbolBar = !showSymbolBar }
+                                EditorMenu("重新载入", Icons.Default.Refresh) {
+                                    menuOpen = false
+                                    scope.launch { loadSession(session) }
+                                }
+                                EditorMenu("换行符：${session.newline}", Icons.Default.FormatLineSpacing) {
+                                    menuOpen = false
+                                    session.newline = if (session.newline == "LF") "CRLF" else "LF"
+                                    Toast.makeText(context, "保存时将使用 ${session.newline}", Toast.LENGTH_SHORT).show()
+                                }
+                                EditorMenu("流畅模式", Icons.Default.Bolt, trailing = {
+                                    EditorSwitch(smoothMode) { menuOpen = false; setSmoothMode(!smoothMode) }
+                                }) { menuOpen = false; setSmoothMode(!smoothMode) }
+                                EditorMenu("十六进制编辑器", Icons.Default.FormatLineSpacing) {
+                                    menuOpen = false
+                                    onOpenHex(session.file)
+                                }
+                                EditorMenu("格式化文档", Icons.Default.Code) {
+                                    menuOpen = false
+                                    val formatted = when (lang) {
+                                        Lang.JSON -> Syntax.formatJson(snapshot())
+                                        Lang.XML, Lang.HTML -> Syntax.formatXml(snapshot())
+                                        else -> null
+                                    }
+                                    if (formatted != null) editor.replaceRange(0, doc.length, formatted, VirtualSelection(0, 0))
+                                    else Toast.makeText(context, "不支持格式化", Toast.LENGTH_SHORT).show()
+                                }
+                            }
+                        }
+                    }
+
+                    // 多文件标签栏：横向滚动，当前文件高亮，未保存有圆点；点击标签关闭文件。
+                    LazyRow(
+                        Modifier.fillMaxWidth().height(30.dp).background(SunColors.Surface1),
+                        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        items(count = sessions.size, key = { sessions[it].file.absolutePath }) { i ->
+                            val s = sessions[i]
+                            val active = i == activeIndex
+                            val tabDirty = s.dirty
+                            Row(
+                                Modifier.fillMaxHeight()
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(if (active) SunColors.AccentSoft else Color.Transparent)
+                                    .clickable { requestCloseTab(s) }
+                                    .padding(horizontal = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    s.file.name,
+                                    color = if (active) SunColors.Accent else SunColors.TextSecondary,
+                                    fontSize = 11.5.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.widthIn(max = 150.dp)
+                                )
+                                if (tabDirty) {
+                                    Spacer(Modifier.width(4.dp))
+                                    Box(Modifier.size(4.dp).clip(CircleShape).background(SunColors.Warning))
+                                }
+                            }
+                        }
+                    }
+
+                    Row(
+                        Modifier.fillMaxWidth().height(24.dp).background(SunColors.Surface1).padding(horizontal = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        val sel = doc.selection
+                        val caretLine = doc.lineOfOffset(sel.caret) + 1
+                        val caretColumn = sel.caret - doc.lineStart(caretLine - 1) + 1
+                        Text(
+                            "$caretLine:$caretColumn   ${doc.lineCount} 行   ${session.newline}   ${doc.length} 字符",
+                            color = SunColors.TextTertiary,
+                            style = NumberStyle
+                        )
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            if (dirty) {
+                                Text("未保存", color = SunColors.Warning, fontSize = 9.sp)
+                                Spacer(Modifier.width(8.dp))
+                            }
+                            Box {
+                                Text(
+                                    session.encoding,
+                                    color = SunColors.TextTertiary,
+                                    fontSize = 9.sp,
+                                    modifier = Modifier.clip(SunShapes.Small).clickable { encodingMenu = true }
+                                        .padding(horizontal = 5.dp, vertical = 2.dp)
+                                )
+                                DropdownMenu(
+                                    expanded = encodingMenu,
+                                    onDismissRequest = { encodingMenu = false },
+                                    modifier = Modifier.background(SunColors.Surface4, SunShapes.Medium)
+                                ) {
+                                    FileRepo.ENCODINGS.forEach { name ->
+                                        DropdownMenuItem(
+                                            text = {
+                                                Text(
+                                                    name,
+                                                    color = if (name == session.encoding) SunColors.Accent else SunColors.TextPrimary,
+                                                    fontSize = 12.sp
+                                                )
+                                            },
+                                            onClick = {
+                                                encodingMenu = false
+                                                scope.launch { loadSession(session, encodingOverride = name) }
+                                            }
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (showFind) {
+                    Column(Modifier.fillMaxWidth().background(Color.White).padding(horizontal = 6.dp, vertical = 4.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Box(
+                                Modifier.weight(1f).background(Color(0xFFF5F5F5), RoundedCornerShape(4.dp))
+                                    .padding(horizontal = 8.dp, vertical = 6.dp)
+                            ) {
+                                if (findQuery.isEmpty()) Text("查找", color = Color.Gray, fontSize = 13.sp)
+                                BasicTextField(
+                                    value = findQuery,
+                                    onValueChange = { findQuery = it; findIndex = 0 },
+                                    textStyle = TextStyle(fontSize = 13.sp, color = Color.Black),
+                                    singleLine = true,
+                                    cursorBrush = SolidColor(SunColors.Accent),
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            }
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                if (matches.isEmpty()) "0/0" else "${findIndex.coerceIn(matches.indices) + 1}/${matches.size}",
+                                color = Color.Gray, fontSize = 11.sp
+                            )
+                            IconButton(onClick = { if (matches.isNotEmpty()) jumpToMatch(findIndex - 1) }, modifier = Modifier.size(28.dp)) {
+                                Icon(Icons.Default.KeyboardArrowUp, "上一个", tint = Color.DarkGray, modifier = Modifier.size(18.dp))
+                            }
+                            IconButton(onClick = { if (matches.isNotEmpty()) jumpToMatch(findIndex + 1) }, modifier = Modifier.size(28.dp)) {
+                                Icon(Icons.Default.KeyboardArrowDown, "下一个", tint = Color.DarkGray, modifier = Modifier.size(18.dp))
+                            }
+                            IconButton(onClick = { replaceOpen = !replaceOpen }, modifier = Modifier.size(28.dp)) {
+                                Icon(Icons.Default.FindReplace, "替换", tint = if (replaceOpen) SunColors.Accent else Color.DarkGray, modifier = Modifier.size(18.dp))
+                            }
+                            IconButton(onClick = { showFind = false; replaceOpen = false }, modifier = Modifier.size(28.dp)) {
+                                Icon(Icons.Default.Close, "关闭", tint = Color.Gray, modifier = Modifier.size(18.dp))
+                            }
+                        }
+                        if (replaceOpen) {
+                            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 4.dp)) {
+                                Box(
+                                    Modifier.weight(1f).background(Color(0xFFF5F5F5), RoundedCornerShape(4.dp))
+                                        .padding(horizontal = 8.dp, vertical = 6.dp)
+                                ) {
+                                    if (replaceQuery.isEmpty()) Text("替换为", color = Color.Gray, fontSize = 13.sp)
+                                    BasicTextField(
+                                        value = replaceQuery,
+                                        onValueChange = { replaceQuery = it },
+                                        textStyle = TextStyle(fontSize = 13.sp, color = Color.Black),
+                                        singleLine = true,
+                                        cursorBrush = SolidColor(SunColors.Accent),
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                }
+                                Spacer(Modifier.width(6.dp))
+                                TextButton(onClick = {
+                                    if (findQuery.isNotEmpty() && matches.isNotEmpty() && findIndex in matches.indices) {
+                                        val start = matches[findIndex]
+                                        if (start >= 0 && start + findQuery.length <= doc.length) {
+                                            editor.replaceRange(
+                                                start, start + findQuery.length, replaceQuery,
+                                                VirtualSelection(start + replaceQuery.length, start + replaceQuery.length)
+                                            )
+                                            findIndex = (findIndex + 1).coerceAtMost((matches.size - 1).coerceAtLeast(0))
+                                        }
+                                    }
+                                }) { Text("替换", color = SunColors.Accent, fontSize = 12.sp) }
+                                TextButton(onClick = {
+                                    if (findQuery.isNotEmpty()) {
+                                        val query = findQuery
+                                        val replacement = replaceQuery
+                                        val oldText = snapshot()
+                                        val sb = StringBuilder()
+                                        var i = 0
+                                        var count = 0
+                                        while (i <= oldText.length - query.length) {
+                                            val at = oldText.indexOf(query, i, ignoreCase = true)
+                                            if (at < 0) break
+                                            sb.append(oldText, i, at).append(replacement)
+                                            i = at + query.length
+                                            count++
+                                        }
+                                        if (count > 0) {
+                                            sb.append(oldText, i, oldText.length)
+                                            editor.replaceRange(0, doc.length, sb.toString(), VirtualSelection(0, 0))
+                                            Toast.makeText(context, "已替换 $count 处", Toast.LENGTH_SHORT).show()
+                                        }
+                                    }
+                                }) { Text("全部替换", color = SunColors.Accent, fontSize = 12.sp) }
+                            }
+                        }
+                    }
+                }
+
+                Box(Modifier.weight(1f).fillMaxWidth().background(Color.White)) {
+                    if (session.loading) {
+                        CircularProgressIndicator(Modifier.align(Alignment.Center).size(22.dp), color = SunColors.Accent, strokeWidth = 2.dp)
+                    } else if (session.error != null) {
+                        Text(session.error ?: "读取失败", color = SunColors.TextSecondary, fontSize = 13.sp, modifier = Modifier.align(Alignment.Center))
+                    } else {
+                        VirtualCodeEditor(
+                            state = editor,
+                            modifier = Modifier.fillMaxSize(),
+                            textStyle = textStyle,
+                            lineNumbers = lineNumbers,
+                            wrap = wrap,
+                            plugin = effectivePlugin,
+                            codeColors = codeColors,
+                            initialLine = if (session === sessions.first()) (initialLine - 1).coerceAtLeast(0) else 0,
+                            onLongPressOffset = { offset ->
+                                selectWordAt(offset)
+                                dragSelectionAnchor = doc.selection.start
+                                selectionMenu = true
+                            },
+                            onDragSelectOffset = { offset ->
+                                val anchor = dragSelectionAnchor
+                                if (anchor >= 0) {
+                                    selectionMenu = true
+                                    editor.setSelection(anchor, offset)
+                                }
+                            }
+                        )
+                    }
+                    val comp = completion
+                    if (!session.loading && comp != null && comp.items.isNotEmpty() && !smoothMode) {
+                        Column(
+                            Modifier.align(Alignment.BottomCenter)
+                                .padding(horizontal = 8.dp, vertical = 6.dp)
+                                .widthIn(max = 520.dp)
+                                .heightIn(max = 210.dp)
+                                .shadow(8.dp, RoundedCornerShape(12.dp))
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(SunColors.Surface4)
+                        ) {
+                            LazyColumn(Modifier.heightIn(max = 150.dp)) {
+                                items(count = comp.items.size) { i ->
+                                    CompletionRow(comp.items[i], i == 0) { applyCompletion(comp.items[i]) }
+                                }
+                            }
+                            CompletionDoc(comp.items.firstOrNull())
+                        }
+                    }
+                    if (selectionMenu && !doc.selection.collapsed) {
+                        Row(
+                            Modifier.align(Alignment.BottomCenter)
+                                .padding(horizontal = 8.dp, vertical = 8.dp)
+                                .shadow(8.dp, RoundedCornerShape(12.dp))
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(SunColors.Surface4)
+                        ) {
+                            TextButton(onClick = { editor.selectAll(); selectionMenu = false }) { Text("全选", fontSize = 12.sp) }
+                            TextButton(onClick = { copySelection(); selectionMenu = false }) { Text("复制", fontSize = 12.sp) }
+                            TextButton(onClick = { cutSelection(); selectionMenu = false }) { Text("剪切", fontSize = 12.sp) }
+                            TextButton(onClick = { paste(); selectionMenu = false }) { Text("粘贴", fontSize = 12.sp) }
+                            TextButton(onClick = { translateSelection() }) { Text("翻译", fontSize = 12.sp) }
+                            TextButton(onClick = { openXiaoji() }) { Text("小记助手", fontSize = 12.sp) }
+                            TextButton(onClick = { selectionMenu = false }) { Text("关闭", fontSize = 12.sp) }
+                        }
+                    }
+                }
+
+                val bookmarkLines = session.bookmarks.sorted()
+                if (bookmarkLines.isNotEmpty()) {
+                    LazyRow(
+                        Modifier.fillMaxWidth().height(26.dp).background(SunColors.Surface1),
+                        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        items(count = bookmarkLines.size) { i ->
+                            val line = bookmarkLines[i]
+                            Row(
+                                Modifier.clip(RoundedCornerShape(5.dp)).background(SunColors.AccentSoft)
+                                    .clickable {
+                                        val safeLine = line.coerceIn(0, (doc.lineCount - 1).coerceAtLeast(0))
+                                        val off = doc.lineStart(safeLine)
+                                        editor.setSelection(off, off)
+                                    }
+                                    .padding(horizontal = 7.dp, vertical = 3.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(Icons.Default.Bookmark, null, tint = SunColors.Warning, modifier = Modifier.size(11.dp))
+                                Spacer(Modifier.width(3.dp))
+                                Text("行 ${line + 1}", color = SunColors.TextSecondary, fontSize = 10.sp)
+                            }
+                        }
+                    }
+                }
+
+                if (showSymbolBar) {
+                    val symbols = listOf("{", "}", "[", "]", "(", ")", "<", ">", "=", "\"", "'", ";", ":", ".", ",", "+", "-", "*", "/", "|", "&", "_", "!", "?")
+                    LazyRow(
+                        modifier = Modifier.fillMaxWidth().background(Color.White).padding(vertical = 2.dp),
+                        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        items(count = symbols.size) { i ->
+                            val symbol = symbols[i]
+                            Box(
+                                modifier = Modifier.size(width = 32.dp, height = 24.dp)
+                                    .clip(RoundedCornerShape(4.dp))
+                                    .background(Color(0xFFF5F5F5))
+                                    .clickable { editor.replaceSelection(symbol) },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(symbol, color = Color.Black, fontSize = 13.sp, fontFamily = FontFamily.Monospace)
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (sidebarOpen) {
+                Box(Modifier.matchParentSize().background(Color(0x55000000)).clickable { sidebarOpen = false })
+                Row(Modifier.fillMaxSize()) {
+                    Column(
+                        Modifier.width(292.dp).fillMaxHeight().background(SunColors.Surface1)
+                            .statusBarsPadding().navigationBarsPadding().clickable { }
+                            .padding(vertical = 6.dp)
+                    ) {
+                        Row(
+                            Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text("文件", color = SunColors.TextPrimary, fontSize = 17.sp, fontWeight = FontWeight.Medium)
+                                Text(rootDir.absolutePath, color = SunColors.TextTertiary, fontSize = 9.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                            IconButton(onClick = { sidebarOpen = false }, modifier = Modifier.size(34.dp)) {
+                                Icon(Icons.Default.Close, "关闭侧边栏", tint = SunColors.TextSecondary, modifier = Modifier.size(18.dp))
+                            }
+                        }
+                        Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp)) {
+                            TextButton(onClick = { newFileOpen = true }, contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 6.dp)) {
+                                Text("+ 文件", color = SunColors.Accent, fontSize = 11.sp)
+                            }
+                            TextButton(onClick = { newDirOpen = true }, contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 6.dp)) {
+                                Text("+ 文件夹", color = SunColors.Accent, fontSize = 11.sp)
+                            }
+                        }
+                        Text("已打开", color = SunColors.TextTertiary, fontSize = 10.sp, modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp))
+                        LazyRow(
+                            Modifier.fillMaxWidth().padding(bottom = 4.dp),
+                            contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 10.dp),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            items(count = sessions.size, key = { sessions[it].file.absolutePath }) { i ->
+                                val s = sessions[i]
+                                val active = i == activeIndex
+                                Row(
+                                    Modifier.clip(RoundedCornerShape(6.dp))
+                                        .background(if (active) SunColors.AccentSoft else Color.Transparent)
+                                        .clickable { activeIndex = i; sidebarOpen = false }
+                                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        s.file.name,
+                                        color = if (active) SunColors.Accent else SunColors.TextSecondary,
+                                        fontSize = 11.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.widthIn(max = 120.dp)
+                                    )
+                                    if (s.dirty) {
+                                        Spacer(Modifier.width(4.dp))
+                                        Box(Modifier.size(4.dp).clip(CircleShape).background(SunColors.Warning))
+                                    }
+                                }
+                            }
+                        }
+                        HorizontalDivider(color = SunColors.TextTertiary.copy(alpha = 0.2f))
+                        Text("文件树", color = SunColors.TextTertiary, fontSize = 10.sp, modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp))
+                        LazyColumn(Modifier.weight(1f).fillMaxWidth()) {
+                            items(count = treeItems.size, key = { treeItems[it].file.absolutePath }) { i ->
+                                val item = treeItems[i]
+                                Row(
+                                    Modifier.fillMaxWidth().clickable {
+                                        if (item.isDir) {
+                                            expandedDirs = if (item.file.absolutePath in expandedDirs) {
+                                                expandedDirs - item.file.absolutePath
+                                            } else {
+                                                expandedDirs + item.file.absolutePath
+                                            }
+                                        } else {
+                                            openFile(item.file)
+                                        }
+                                    }.padding(start = (10 + item.depth * 14).dp, top = 5.dp, bottom = 5.dp, end = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(
+                                        if (item.isDir) {
+                                            if (item.expanded) Icons.Outlined.FolderOpen else Icons.Outlined.Folder
+                                        } else {
+                                            Icons.Default.InsertDriveFile
+                                        },
+                                        null,
+                                        tint = if (item.isDir) SunColors.Folder else SunColors.TextTertiary,
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(
+                                        item.file.name,
+                                        color = if (item.file.absolutePath == session.file.absolutePath) SunColors.Accent else SunColors.TextPrimary,
+                                        fontSize = 11.5.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
+                        HorizontalDivider(color = SunColors.TextTertiary.copy(alpha = 0.2f))
+                        Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp)) {
+                            TextButton(onClick = { renameOpen = true }, modifier = Modifier.weight(1f)) {
+                                Text("重命名", color = SunColors.TextSecondary, fontSize = 11.sp)
+                            }
+                            TextButton(onClick = { deleteOpen = true }, modifier = Modifier.weight(1f)) {
+                                Text("删除", color = SunColors.Danger, fontSize = 11.sp)
+                            }
+                        }
+                        TextButton(onClick = { close() }, modifier = Modifier.fillMaxWidth()) {
+                            Text("关闭编辑器", color = SunColors.Danger, fontSize = 12.sp)
+                        }
+                    }
+                    Box(Modifier.weight(1f).fillMaxHeight().clickable { sidebarOpen = false })
+                }
+            }
+        }
+    }
+
+    if (saveAsOpen) {
+        InputDialog(
+            title = "另存为", label = "文件名", initial = session.file.name, confirmText = "保存",
+            onDismiss = { saveAsOpen = false },
+            onConfirm = { name ->
+                saveAsOpen = false
+                val target = File(session.file.parentFile, name)
+                scope.launch { saveSession(session, target) }
+            }
+        )
+    }
+
+    if (gotoOpen) {
+        InputDialog(
+            title = "跳转到行", label = "行号（1 - ${doc.lineCount}）", initial = "", confirmText = "跳转",
+            onDismiss = { gotoOpen = false },
+            onConfirm = { text ->
+                val line = text.trim().toIntOrNull()
+                if (line == null || line !in 1..doc.lineCount) {
+                    Toast.makeText(context, "请输入有效行号：1–${doc.lineCount}", Toast.LENGTH_SHORT).show()
+                } else {
+                    gotoOpen = false
+                    val off = doc.lineStart(line - 1)
+                    editor.setSelection(off, off)
+                }
+            }
+        )
+    }
+
+    if (batchOpen) {
+        val total = doc.lineCount
+        val sel = doc.selection
+        val selectedRange = if (sel.collapsed) 0..(total - 1).coerceAtLeast(0)
+        else doc.lineOfOffset(sel.start)..doc.lineOfOffset(sel.end)
+        BatchOperationDialog(
+            totalLines = total,
+            selectedRange = selectedRange,
+            onConfirm = { op, scopeIndex ->
+                batchOpen = false
+                val oldText = snapshot()
+                val lines = oldText.split('\n').toMutableList()
+                if (lines.isNotEmpty()) {
+                    val from = if (scopeIndex == 0) 0 else selectedRange.first.coerceIn(0, lines.lastIndex)
+                    val to = if (scopeIndex == 0) lines.lastIndex else selectedRange.last.coerceIn(from, lines.lastIndex)
+                    when (op) {
+                        0 -> for (i in from..to) if (lines[i].isNotBlank()) lines[i] = "// " + lines[i]
+                        1 -> for (i in from..to) lines[i] = lines[i] + ";"
+                        2 -> {
+                            val part = lines.subList(from, to + 1).sorted()
+                            for (i in part.indices) lines[from + i] = part[i]
+                        }
+                        3 -> {
+                            val seen = mutableSetOf<String>()
+                            val newPart = lines.subList(from, to + 1).filter { seen.add(it) }
+                            for (i in newPart.indices) lines[from + i] = newPart[i]
+                            lines.subList(from + newPart.size, to + 1).clear()
+                        }
+                    }
+                    val newText = lines.joinToString("\n")
+                    if (newText != oldText) editor.replaceRange(0, doc.length, newText, VirtualSelection(0, 0))
+                }
+            },
+            onDismiss = { batchOpen = false }
+        )
+    }
+
+    if (historyOpen) {
+        HistorySheet(
+            revisions = remember(historyOpen, session.file) { runCatching { history.revisions(session.file) }.getOrDefault(emptyList()) },
+            revisionCount = session.revisionCount,
+            onPreview = { rev -> history.read(rev) },
+            onRestore = { rev ->
+                editor.setContent(history.read(rev))
+                historyOpen = false
+            },
+            onCompare = { rev -> historyOpen = false; onCompareRevision(rev.snapshot, session.file) },
+            onClear = { history.clear(session.file); session.revisionCount = 0; historyOpen = false },
+            onDismiss = { historyOpen = false }
+        )
+    }
+
+    if (previewOpen) {
+        val content = snapshot()
+        PreviewOverlay(
+            file = session.file,
+            content = content,
+            markdown = lang == Lang.MARKDOWN,
+            onClose = { previewOpen = false }
+        )
+    }
+
+    if (crossSearchOpen) {
+        AlertDialog(
+            onDismissRequest = { crossSearchOpen = false },
+            containerColor = SunColors.Surface4,
+            shape = SunShapes.Dialog,
+            title = { Text("跨文件搜索（已打开文件）", color = SunColors.TextPrimary, fontSize = 16.sp) },
+            text = {
+                Column(Modifier.fillMaxWidth()) {
+                    Box(
+                        Modifier.fillMaxWidth().background(Color(0xFFF5F5F5), RoundedCornerShape(6.dp))
+                            .padding(horizontal = 8.dp, vertical = 6.dp)
+                    ) {
+                        if (crossQuery.isEmpty()) Text("搜索内容", color = SunColors.TextTertiary, fontSize = 12.sp)
+                        BasicTextField(
+                            value = crossQuery,
+                            onValueChange = { crossQuery = it },
+                            singleLine = true,
+                            textStyle = TextStyle(fontSize = 12.5.sp, color = Color.Black),
+                            cursorBrush = SolidColor(SunColors.Accent),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    if (crossSearching) {
+                        Text("搜索中…", color = SunColors.TextTertiary, fontSize = 11.sp)
+                    } else if (crossQuery.isNotEmpty() && crossResults.isEmpty()) {
+                        Text("没有匹配结果", color = SunColors.TextTertiary, fontSize = 11.sp)
+                    }
+                    LazyColumn(Modifier.fillMaxWidth().heightIn(max = 300.dp)) {
+                        items(count = crossResults.size) { i ->
+                            val hit = crossResults[i]
+                            Column(
+                                Modifier.fillMaxWidth().clickable {
+                                    val idx = sessions.indexOf(hit.session)
+                                    if (idx >= 0) {
+                                        activeIndex = idx
+                                        val target = hit.session.editor
+                                        target.setSelection(
+                                            hit.offset.coerceIn(0, target.document.length),
+                                            (hit.offset + crossQuery.length).coerceIn(0, target.document.length)
+                                        )
+                                        crossSearchOpen = false
+                                    }
+                                }.padding(vertical = 6.dp, horizontal = 4.dp)
+                            ) {
+                                Text(
+                                    "${hit.session.file.name} : 第 ${hit.line + 1} 行",
+                                    color = SunColors.Accent,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Medium
+                                )
+                                Text(hit.preview, color = SunColors.TextSecondary, fontSize = 10.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                            HorizontalDivider(color = SunColors.TextTertiary.copy(alpha = 0.15f))
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { crossSearchOpen = false }) { Text("关闭", color = SunColors.TextSecondary, fontSize = 13.sp) }
+            }
+        )
+    }
+
+    if (newFileOpen) {
+        InputDialog(
+            title = "新建文件", label = "文件名", initial = "", confirmText = "创建",
+            onDismiss = { newFileOpen = false },
+            onConfirm = { name ->
+                newFileOpen = false
+                scope.launch {
+                    val created = withContext(Dispatchers.IO) {
+                        runCatching { FileRepo.createFile(rootDir, name) }
+                    }
+                    created.onSuccess { f ->
+                        treeReload++
+                        expandedDirs = expandedDirs + rootDir.absolutePath
+                        openFile(f)
+                    }.onFailure { e ->
+                        Toast.makeText(context, e.message ?: "创建失败", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            }
+        )
+    }
+
+    if (newDirOpen) {
+        InputDialog(
+            title = "新建文件夹", label = "文件夹名", initial = "", confirmText = "创建",
+            onDismiss = { newDirOpen = false },
+            onConfirm = { name ->
+                newDirOpen = false
+                scope.launch {
+                    val created = withContext(Dispatchers.IO) {
+                        runCatching { FileRepo.createDir(rootDir, name) }
+                    }
+                    created.onSuccess {
+                        treeReload++
+                        expandedDirs = expandedDirs + rootDir.absolutePath + created.getOrThrow().absolutePath
+                    }.onFailure { e ->
+                        Toast.makeText(context, e.message ?: "创建失败", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            }
+        )
+    }
+
+    if (renameOpen) {
+        InputDialog(
+            title = "重命名文件", label = "新名称", initial = session.file.name, confirmText = "重命名",
+            onDismiss = { renameOpen = false },
+            onConfirm = { name ->
+                renameOpen = false
+                val old = session.file
+                scope.launch {
+                    val renamed = withContext(Dispatchers.IO) {
+                        runCatching { FileRepo.rename(old, name) }
+                    }
+                    renamed.onSuccess { target ->
+                        session.file = target
+                        treeReload++
+                        Toast.makeText(context, "已重命名", Toast.LENGTH_SHORT).show()
+                    }.onFailure { e ->
+                        Toast.makeText(context, e.message ?: "重命名失败", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            }
+        )
+    }
+
+    if (deleteOpen) {
+        AlertDialog(
+            onDismissRequest = { deleteOpen = false },
+            containerColor = SunColors.Surface4,
+            shape = SunShapes.Dialog,
+            title = { Text("删除文件？", color = SunColors.TextPrimary, fontSize = 16.sp) },
+            text = { Text("确认删除 ${session.file.name}？此操作不可撤销。", color = SunColors.TextSecondary, fontSize = 13.sp) },
+            confirmButton = {
+                TextButton(onClick = {
+                    deleteOpen = false
+                    val target = session
+                    scope.launch {
+                        val ok = withContext(Dispatchers.IO) {
+                            runCatching { FileRepo.delete(target.file) }.isSuccess
+                        }
+                        if (ok) {
+                            treeReload++
+                            closeTab(target)
+                            Toast.makeText(context, "已删除", Toast.LENGTH_SHORT).show()
+                        } else {
+                            Toast.makeText(context, "删除失败", Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                }) { Text("删除", color = SunColors.Danger, fontSize = 13.sp) }
+            },
+            dismissButton = {
+                TextButton(onClick = { deleteOpen = false }) { Text("取消", color = SunColors.TextSecondary, fontSize = 13.sp) }
+            }
+        )
+    }
+
+    closeTarget?.let { target ->
+        AlertDialog(
+            onDismissRequest = { closeTarget = null },
+            containerColor = SunColors.Surface4,
+            shape = SunShapes.Dialog,
+            title = { Text("关闭 ${target.file.name}？", color = SunColors.TextPrimary, fontSize = 16.sp) },
+            text = { Text("这个文件还有未保存的修改。", color = SunColors.TextSecondary, fontSize = 13.sp) },
+            confirmButton = {
+                TextButton(onClick = {
+                    scope.launch {
+                        if (saveSession(target)) {
+                            closeTarget = null
+                            closeTab(target)
+                        }
+                    }
+                }) { Text("保存并关闭", color = SunColors.Accent, fontSize = 13.sp) }
+            },
+            dismissButton = {
+                Row {
+                    TextButton(onClick = { closeTarget = null; closeTab(target) }) { Text("不保存", color = SunColors.Danger, fontSize = 13.sp) }
+                    TextButton(onClick = { closeTarget = null }) { Text("取消", color = SunColors.TextSecondary, fontSize = 13.sp) }
+                }
+            }
+        )
+    }
+
+    if (exitConfirm) {
+        AlertDialog(
+            onDismissRequest = { exitConfirm = false },
+            containerColor = SunColors.Surface4,
+            shape = SunShapes.Dialog,
+            title = { Text("还有未保存的修改", color = SunColors.TextPrimary, fontSize = 16.sp) },
+            text = { Text("关闭前要保存所有已修改的文件吗？", color = SunColors.TextSecondary, fontSize = 13.sp) },
+            confirmButton = {
+                TextButton(onClick = {
+                    scope.launch {
+                        var ok = true
+                        for (s in sessions.toList()) {
+                            if (s.dirty && !saveSession(s)) {
+                                ok = false
+                                break
+                            }
+                        }
+                        if (ok) {
+                            exitConfirm = false
+                            closeNow()
+                        }
+                    }
+                }) { Text("保存并退出", color = SunColors.Accent, fontSize = 13.sp) }
+            },
+            dismissButton = {
+                Row {
+                    TextButton(onClick = { exitConfirm = false; closeNow() }) { Text("直接退出", color = SunColors.Danger, fontSize = 13.sp) }
+                    TextButton(onClick = { exitConfirm = false }) { Text("取消", color = SunColors.TextSecondary, fontSize = 13.sp) }
+                }
+            }
+        )
+    }
+}
+
+private fun isWorkspaceWord(c: Char): Boolean = c.isLetterOrDigit() || c == '_' || c == '$'
