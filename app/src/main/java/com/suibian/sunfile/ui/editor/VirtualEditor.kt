@@ -5,14 +5,18 @@ import android.graphics.Typeface
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.runtime.Composable
@@ -26,11 +30,13 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
@@ -44,6 +50,7 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextMeasurer
@@ -199,11 +206,13 @@ private fun buildProxy(doc: VirtualDocument, caret: Int): InputProxy {
     return InputProxy(start, text, selection)
 }
 
+@OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
 @Composable
 private fun HiddenEditorInput(
     state: VirtualEditorState,
     focusRequester: FocusRequester
 ) {
+    val keyboardController = LocalSoftwareKeyboardController.current
     var proxy by remember(state) {
         mutableStateOf(buildProxy(state.document, state.document.selection.caret))
     }
@@ -275,11 +284,12 @@ private fun HiddenEditorInput(
         modifier = Modifier
             .width(1.dp)
             .height(1.dp)
-            .alpha(0f)
             .focusRequester(focusRequester)
+            .onFocusChanged { if (it.isFocused) keyboardController?.show() }
     )
 }
 
+@OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
 @Composable
 fun VirtualCodeEditor(
     state: VirtualEditorState,
@@ -297,7 +307,9 @@ fun VirtualCodeEditor(
     codeColors: CodeColors? = null,
     initialLine: Int = 0,
     onLongPressOffset: (Int) -> Unit = {},
-    onDragSelectOffset: (Int) -> Unit = {}
+    onDragSelectOffset: (Int) -> Unit = {},
+    onCursorAnchor: (Offset) -> Unit = {},
+    toggleFoldRequest: Int = 0
 ) {
     val doc = state.document
     // 读取 revision/textRevision 让组合跟随文档变化；具体文本只在可见行计算。
@@ -311,6 +323,14 @@ fun VirtualCodeEditor(
     val textMeasurer = rememberTextMeasurer(cacheSize = 512)
     val density = LocalDensity.current
     val focusRequester = remember { FocusRequester() }
+    val keyboardController = LocalSoftwareKeyboardController.current
+    var focusRequestTick by remember { mutableStateOf(0) }
+    LaunchedEffect(focusRequestTick) {
+        if (focusRequestTick <= 0) return@LaunchedEffect
+        focusRequester.requestFocus()
+        delay(30)
+        keyboardController?.show()
+    }
     val highlighter = remember(plugin) { plugin?.let { IncrementalHighlighter(it) } }
     val syntaxFallback = remember(codeColors) {
         codeColors?.let { syntaxFallbackColors(it) } ?: emptyMap()
@@ -378,6 +398,21 @@ fun VirtualCodeEditor(
             it.startLine in foldedStarts && activeLine > it.startLine && activeLine <= it.endLine
         }
         if (hiddenBy != null) foldedStarts = foldedStarts - hiddenBy.startLine
+    }
+    LaunchedEffect(toggleFoldRequest) {
+        if (toggleFoldRequest <= 0) return@LaunchedEffect
+        val line = doc.lineOfOffset(doc.selection.caret)
+        val region = foldByStart[line] ?: foldRegions.firstOrNull {
+            doc.selection.caret > doc.lineStart(it.startLine) &&
+                doc.selection.caret <= doc.lineEnd(it.endLine)
+        }
+        if (region != null) {
+            foldedStarts = if (region.startLine in foldedStarts) {
+                foldedStarts - region.startLine
+            } else {
+                foldedStarts + region.startLine
+            }
+        }
     }
 
     // 只对当前可见行（加少量上下文）做语法分词；文档改动或滚动结束后再刷新。
@@ -548,6 +583,7 @@ fun VirtualCodeEditor(
                         syntaxTokens = syntaxTokens,
                         syntaxFallback = syntaxFallback,
                         horizontalOffset = horizontalOffset,
+                        charWidthPx = sampleCharWidth,
                         foldStart = foldRegion != null,
                         foldCollapsed = foldRegion != null && line in foldedStarts,
                         onToggleFold = {
@@ -555,18 +591,104 @@ fun VirtualCodeEditor(
                         },
                         onTapOffset = { offset ->
                             state.setSelection(offset, offset)
+                            focusRequestTick++
                             focusRequester.requestFocus()
+                            keyboardController?.show()
                         },
                         onLongPressOffset = onLongPressOffset,
                         onDragSelectOffset = onDragSelectOffset,
                         hitTestFromRow = { rowLine, x, y -> hitTestFromRow(rowLine, x, y) },
                         onSelectionGesture = { dragging -> selectionDragging = dragging },
-                        onLayoutReady = { rowLine, l -> rowLayouts[rowLine] = l }
+                        onLayoutReady = { rowLine, l -> rowLayouts[rowLine] = l },
+                        onCursorAnchor = onCursorAnchor,
+                        rowOffsetYProvider = { rowLine ->
+                            listState.layoutInfo.visibleItemsInfo.firstOrNull {
+                                displayLines.getOrNull(it.index) == rowLine
+                            }?.offset ?: 0
+                        }
                     )
                 }
             }
+            if (displayLines.size > 1) {
+                VirtualVerticalScrollbar(
+                    listState = listState,
+                    modifier = Modifier.align(Alignment.CenterEnd).fillMaxHeight().width(8.dp)
+                        .padding(top = 4.dp, bottom = 4.dp)
+                )
+            }
+            if (!wrap && maxHorizontal > 0f) {
+                VirtualHorizontalScrollbar(
+                    offset = horizontalOffset,
+                    maxOffset = maxHorizontal,
+                    onDelta = { delta ->
+                        horizontalOffset = (horizontalOffset + delta).coerceIn(0f, maxHorizontal)
+                    },
+                    modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(8.dp)
+                        .padding(start = if (lineNumbers) 50.dp else 0.dp, end = 10.dp)
+                )
+            }
             HiddenEditorInput(state, focusRequester)
         }
+    }
+}
+
+@Composable
+private fun VirtualVerticalScrollbar(
+    listState: LazyListState,
+    modifier: Modifier = Modifier
+) {
+    Canvas(modifier.pointerInput(Unit) {
+        detectVerticalDragGestures { change, drag ->
+            change.consume()
+            val info = listState.layoutInfo
+            val total = info.totalItemsCount.coerceAtLeast(1)
+            val avg = info.visibleItemsInfo.map { it.size }.average().let {
+                if (it.isNaN() || it <= 0.0) 1f else it.toFloat()
+            }
+            listState.dispatchRawDelta(drag / size.height.coerceAtLeast(1) * (total * avg))
+        }
+    }) {
+        val info = listState.layoutInfo
+        val total = info.totalItemsCount
+        if (total <= 1) return@Canvas
+        val first = info.visibleItemsInfo.firstOrNull()?.index ?: 0
+        val visible = info.visibleItemsInfo.size.coerceAtLeast(1)
+        val thumbH = size.height * (visible / total.toFloat()).coerceIn(0.06f, 1f)
+        val maxFirst = (total - visible).coerceAtLeast(1)
+        val y = (size.height - thumbH) * (first / maxFirst.toFloat()).coerceIn(0f, 1f)
+        drawRoundRect(
+            color = Color(0x66000000),
+            topLeft = Offset(0f, y),
+            size = Size(size.width, thumbH),
+            cornerRadius = CornerRadius(size.width / 2f)
+        )
+    }
+}
+
+@Composable
+private fun VirtualHorizontalScrollbar(
+    offset: Float,
+    maxOffset: Float,
+    onDelta: (Float) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Canvas(modifier.pointerInput(maxOffset) {
+        detectHorizontalDragGestures { change, drag ->
+            change.consume()
+            onDelta(drag / size.width.coerceAtLeast(1) * maxOffset)
+        }
+    }) {
+        if (maxOffset <= 0f) return@Canvas
+        val fraction = (offset / maxOffset).coerceIn(0f, 1f)
+        val visibleFraction = (size.width / (size.width + maxOffset)).coerceIn(0.08f, 1f)
+        val thumbW = size.width * visibleFraction
+        val x = (size.width - thumbW) * fraction
+        drawRoundRect(
+            color = Color(0x66000000),
+            topLeft = Offset(x, 0f),
+            size = Size(thumbW, size.height),
+            cornerRadius = CornerRadius(size.height / 2f)
+        )
     }
 }
 
@@ -595,6 +717,7 @@ private fun VirtualLineRow(
     syntaxTokens: List<SyntaxToken>,
     syntaxFallback: Map<String, Color>,
     horizontalOffset: Float,
+    charWidthPx: Float,
     foldStart: Boolean,
     foldCollapsed: Boolean,
     onToggleFold: () -> Unit,
@@ -603,7 +726,9 @@ private fun VirtualLineRow(
     onDragSelectOffset: (Int) -> Unit,
     hitTestFromRow: (Int, Float, Float) -> Int?,
     onSelectionGesture: (Boolean) -> Unit,
-    onLayoutReady: (Int, TextLayoutResult) -> Unit
+    onLayoutReady: (Int, TextLayoutResult) -> Unit,
+    onCursorAnchor: (Offset) -> Unit,
+    rowOffsetYProvider: (Int) -> Int
 ) {
     val doc = state.document
     val lineStart = remember(textRevision, line) { doc.lineStart(line) }
@@ -654,6 +779,7 @@ private fun VirtualLineRow(
     val density = LocalDensity.current
     val heightDp = with(density) { (layout?.size?.height ?: 0).toDp() }
     val foldArrowColor = SunColors.TextTertiary
+    val guideColor = SunColors.TextTertiary.copy(alpha = 0.14f)
     val liveLayout by rememberUpdatedState(layout)
     val liveLineStart by rememberUpdatedState(lineStart)
     val liveGutterPx by rememberUpdatedState(gutterPx)
@@ -666,9 +792,27 @@ private fun VirtualLineRow(
     val liveHitTest by rememberUpdatedState(hitTestFromRow)
     val liveOnSelectionGesture by rememberUpdatedState(onSelectionGesture)
     val liveOnLayoutReady by rememberUpdatedState(onLayoutReady)
+    val liveOnCursorAnchor by rememberUpdatedState(onCursorAnchor)
+    val liveRowOffsetYProvider by rememberUpdatedState(rowOffsetYProvider)
     val liveLineTextLen by rememberUpdatedState(lineTextLen)
     layout?.let { l ->
-        androidx.compose.runtime.SideEffect { liveOnLayoutReady(line, l) }
+        androidx.compose.runtime.SideEffect {
+            liveOnLayoutReady(line, l)
+            val sel = state.document.selection
+            val lineEnd = liveLineStart + liveLineTextLen
+            if (sel.caret in liveLineStart..lineEnd) {
+                val local = (sel.caret - liveLineStart).coerceIn(0, liveLineTextLen)
+                val rect = runCatching { l.getCursorRect(local) }.getOrNull()
+                if (rect != null) {
+                    liveOnCursorAnchor(
+                        Offset(
+                            liveGutterPx - liveHorizontalOffset + rect.left,
+                            liveRowOffsetYProvider(line) + rect.top
+                        )
+                    )
+                }
+            }
+        }
     }
 
     Canvas(
@@ -742,6 +886,21 @@ private fun VirtualLineRow(
         val lineEnd = lineStart + lineTextLen
         val lineNlEnd = if (line + 1 < docNow.lineCount) docNow.lineStart(line + 1) else docNow.length
         val textOriginX = gutterPx - horizontalOffset
+        // 缩进参考线：每 4 个空格/制表符一条淡竖线
+        var indentWidth = 0
+        var indentEnd = 0
+        while (indentEnd < lineText.length && (lineText[indentEnd] == ' ' || lineText[indentEnd] == '\t')) {
+            indentWidth += if (lineText[indentEnd] == '\t') 4 else 1
+            indentEnd++
+        }
+        var guideColumn = 4
+        while (guideColumn <= indentWidth) {
+            val gx = textOriginX + guideColumn * charWidthPx
+            if (gx >= gutterPx && gx <= size.width) {
+                drawRect(guideColor, Offset(gx, 0f), Size(1f, size.height))
+            }
+            guideColumn += 4
+        }
 
         clipRect(left = gutterPx, top = 0f, right = size.width, bottom = size.height) {
             // 选区：只画落在本行文本范围内的部分；空行/换行选区用一小块矩形提示。
