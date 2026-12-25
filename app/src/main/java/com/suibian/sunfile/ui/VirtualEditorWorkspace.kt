@@ -5,10 +5,19 @@ import android.content.ClipboardManager
 import android.content.Intent
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -19,6 +28,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -54,11 +64,15 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.suibian.sunfile.data.AppPrefs
@@ -82,6 +96,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlin.math.roundToInt
 import java.io.File
 import java.nio.charset.Charset
 
@@ -98,6 +113,8 @@ class VirtualFileSession(initialFile: File) {
     var totalBytes by mutableStateOf(0L)
     var revisionCount by mutableIntStateOf(0)
     var bookmarks by mutableStateOf(setOf<Int>())
+    val cursorHistory = mutableStateListOf<Int>()
+    var cursorHistoryIndex by mutableIntStateOf(-1)
 
     val dirty: Boolean get() = editor.textRevision != cleanRevision
     val lang: Lang get() = Syntax.langFor(file.name)
@@ -152,6 +169,7 @@ fun VirtualEditorWorkspaceOverlay(
     onSmoothMode: (Boolean) -> Unit = {},
     onOpenHex: (File) -> Unit,
     onCompareRevision: (File, File) -> Unit = { _, _ -> },
+    onOpenLegacy: () -> Unit = {},
     onClose: () -> Unit
 ) {
     val context = LocalContext.current
@@ -161,10 +179,10 @@ fun VirtualEditorWorkspaceOverlay(
     val palette = SunColors
     val codeColors = remember(palette) { CodeColors.of(palette) }
 
-    val rootDir = remember(file) { file.parentFile ?: file }
+    var rootDir by remember(file) { mutableStateOf(file.parentFile ?: file) }
     val sessions = remember(file) { mutableStateListOf<VirtualFileSession>().apply { add(VirtualFileSession(file)) } }
     var activeIndex by remember(file) { mutableIntStateOf(0) }
-    val session = sessions.getOrNull(activeIndex) ?: sessions.first()
+    val session = sessions.getOrNull(activeIndex) ?: sessions.firstOrNull() ?: VirtualFileSession(file)
     val editor = session.editor
     val doc = editor.document
     val currentRevision = editor.revision
@@ -209,6 +227,19 @@ fun VirtualEditorWorkspaceOverlay(
     var crossQuery by remember { mutableStateOf("") }
     var crossResults by remember { mutableStateOf<List<CrossHit>>(emptyList()) }
     var crossSearching by remember { mutableStateOf(false) }
+    var chooseDirOpen by remember { mutableStateOf(false) }
+    var cursorAnchor by remember { mutableStateOf<Offset?>(null) }
+    var selectionMoreOpen by remember { mutableStateOf(false) }
+    var foldToggleRequest by remember { mutableIntStateOf(0) }
+    var compPanelSize by remember { mutableStateOf(IntSize.Zero) }
+    var selectionMenuSize by remember { mutableStateOf(IntSize.Zero) }
+    val density = LocalDensity.current
+    val dirtyPulse by rememberInfiniteTransition(label = "dirtyPulse").animateFloat(
+        initialValue = 0.25f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(tween(650), RepeatMode.Reverse),
+        label = "dirtyAlpha"
+    )
 
     val syntaxRevision = EditorSyntaxPlugins.revision
     val plugin = remember(session.file.name, syntaxRevision) {
@@ -313,11 +344,14 @@ fun VirtualEditorWorkspaceOverlay(
     fun closeTab(s: VirtualFileSession) {
         val idx = sessions.indexOf(s)
         if (idx < 0) return
-        sessions.removeAt(idx)
-        if (sessions.isEmpty()) {
+        // 最后一个标签关闭时不要先把 sessions 清空：组合会短暂在空列表上重组，
+        // 旧实现因此触发崩溃并直接退掉整个软件。保留最后一个会话直到关闭动画完成。
+        if (sessions.size <= 1) {
+            selectionMenu = false
             closeNow()
             return
         }
+        sessions.removeAt(idx)
         if (idx < activeIndex) activeIndex--
         if (activeIndex > sessions.lastIndex) activeIndex = sessions.lastIndex
         selectionMenu = false
@@ -370,6 +404,10 @@ fun VirtualEditorWorkspaceOverlay(
 
     fun close() {
         if (sessions.any { it.dirty }) exitConfirm = true else closeNow()
+    }
+
+    LaunchedEffect(context) {
+        EditorSyntaxPlugins.ensureLoaded(context)
     }
 
     LaunchedEffect(file) {
@@ -537,6 +575,34 @@ fun VirtualEditorWorkspaceOverlay(
         if (enabled) completion = null
     }
 
+    fun jumpHistory(delta: Int) {
+        val historyList = session.cursorHistory
+        if (historyList.isEmpty()) return
+        val current = if (session.cursorHistoryIndex < 0) historyList.lastIndex else session.cursorHistoryIndex
+        val n = (current + delta).coerceIn(0, historyList.lastIndex)
+        if (n == current) {
+            Toast.makeText(context, if (delta < 0) "已是最早位置" else "已是最新位置", Toast.LENGTH_SHORT).show()
+            return
+        }
+        session.cursorHistoryIndex = n
+        val target = historyList[n].coerceIn(0, doc.length)
+        editor.setSelection(target, target)
+    }
+
+    LaunchedEffect(session, currentRevision) {
+        val off = doc.selection.caret
+        val idx = session.cursorHistoryIndex
+        if (idx >= 0 && session.cursorHistory.getOrNull(idx) == off) return@LaunchedEffect
+        val prev = session.cursorHistory.lastOrNull()
+        if (prev != null && kotlin.math.abs(off - prev) <= 1 && doc.selection.collapsed) return@LaunchedEffect
+        if (idx in 0 until session.cursorHistory.lastIndex) {
+            while (session.cursorHistory.size > idx + 1) session.cursorHistory.removeAt(session.cursorHistory.lastIndex)
+        }
+        session.cursorHistory.add(off)
+        if (session.cursorHistory.size > 100) session.cursorHistory.removeAt(0)
+        session.cursorHistoryIndex = session.cursorHistory.lastIndex
+    }
+
     LaunchedEffect(showFind, findQuery, currentTextRevision, activeIndex) {
         if (!showFind || findQuery.isEmpty()) {
             matches = emptyList()
@@ -649,13 +715,13 @@ fun VirtualEditorWorkspaceOverlay(
 
     CircularReveal(origin = origin, visible = visible, modifier = Modifier.fillMaxSize()) {
         Box(Modifier.fillMaxSize()) {
-            Column(Modifier.fillMaxSize().background(Color.White).navigationBarsPadding().imePadding()) {
-                Column(Modifier.fillMaxWidth().background(SunColors.Surface1).statusBarsPadding()) {
+            Column(Modifier.fillMaxSize().pageBackground().navigationBarsPadding().imePadding()) {
+                Column(Modifier.fillMaxWidth().topBarBackground().statusBarsPadding()) {
                     Row(
                         Modifier.fillMaxWidth().height(Mt.BarHeight).padding(horizontal = 2.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        EditorIcon(Icons.AutoMirrored.Filled.ArrowBack, "侧边栏") { sidebarOpen = !sidebarOpen }
+                        EditorIcon(Icons.Default.Menu, "侧边栏目录") { sidebarOpen = !sidebarOpen }
                         Column(Modifier.weight(1f)) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Text(
@@ -703,6 +769,12 @@ fun VirtualEditorWorkspaceOverlay(
                                 EditorMenu("跳转到行", Icons.Default.FormatLineSpacing) { editToolsOpen = false; gotoOpen = true }
                                 EditorMenu("字号 +", Icons.Default.Add) { editToolsOpen = false; fontSize = (fontSize + 1).coerceAtMost(28); onEditorPrefs(fontSize, null, null, null) }
                                 EditorMenu("字号 −", Icons.Default.Remove) { editToolsOpen = false; fontSize = (fontSize - 1).coerceAtLeast(6); onEditorPrefs(fontSize, null, null, null) }
+                                EditorMenu("上一个位置", Icons.Default.Undo, enabled = session.cursorHistoryIndex > 0) {
+                                    editToolsOpen = false; jumpHistory(-1)
+                                }
+                                EditorMenu("下一个位置", Icons.Default.Redo, enabled = session.cursorHistoryIndex in 0 until session.cursorHistory.lastIndex) {
+                                    editToolsOpen = false; jumpHistory(1)
+                                }
                                 EditorMenu("选中当前行", Icons.Default.FormatLineSpacing) { editToolsOpen = false; selectCurrentLine() }
                                 EditorMenu("复制行", Icons.Default.ContentCopy) { editToolsOpen = false; copyLine() }
                                 EditorMenu("删除行", Icons.Default.Delete) { editToolsOpen = false; deleteCurrentLine() }
@@ -766,6 +838,10 @@ fun VirtualEditorWorkspaceOverlay(
                                     menuOpen = false
                                     onOpenHex(session.file)
                                 }
+                                EditorMenu("旧编辑器", Icons.Default.History) {
+                                    menuOpen = false
+                                    onOpenLegacy()
+                                }
                                 EditorMenu("格式化文档", Icons.Default.Code) {
                                     menuOpen = false
                                     val formatted = when (lang) {
@@ -780,36 +856,53 @@ fun VirtualEditorWorkspaceOverlay(
                         }
                     }
 
-                    // 多文件标签栏：横向滚动，当前文件高亮，未保存有圆点；点击标签关闭文件。
+                    // 多文件标签栏：文件名无底色；点击文件名切换，× 关闭；
+                    // 未保存动态圆点在名称前，当前文件用下方强调线标记。
                     LazyRow(
-                        Modifier.fillMaxWidth().height(30.dp).background(SunColors.Surface1),
+                        Modifier.fillMaxWidth().height(32.dp).background(SunColors.Surface1),
                         contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 6.dp),
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        horizontalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
                         items(count = sessions.size, key = { sessions[it].file.absolutePath }) { i ->
                             val s = sessions[i]
                             val active = i == activeIndex
                             val tabDirty = s.dirty
-                            Row(
-                                Modifier.fillMaxHeight()
-                                    .clip(RoundedCornerShape(6.dp))
-                                    .background(if (active) SunColors.AccentSoft else Color.Transparent)
-                                    .clickable { requestCloseTab(s) }
-                                    .padding(horizontal = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    s.file.name,
-                                    color = if (active) SunColors.Accent else SunColors.TextSecondary,
-                                    fontSize = 11.5.sp,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.widthIn(max = 150.dp)
-                                )
-                                if (tabDirty) {
-                                    Spacer(Modifier.width(4.dp))
-                                    Box(Modifier.size(4.dp).clip(CircleShape).background(SunColors.Warning))
+                            Column(Modifier.fillMaxHeight(), horizontalAlignment = Alignment.CenterHorizontally) {
+                                Row(
+                                    Modifier.weight(1f).fillMaxHeight().clickable { activeIndex = i }
+                                        .padding(start = 7.dp, end = 2.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    if (tabDirty) {
+                                        Box(
+                                            Modifier.size(6.dp).clip(CircleShape)
+                                                .background(SunColors.Warning.copy(alpha = dirtyPulse))
+                                        )
+                                        Spacer(Modifier.width(4.dp))
+                                    }
+                                    Text(
+                                        s.file.name,
+                                        color = if (active) SunColors.Accent else SunColors.TextSecondary,
+                                        fontWeight = if (active) FontWeight.Medium else FontWeight.Normal,
+                                        fontSize = 11.5.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.widthIn(max = 145.dp)
+                                    )
+                                    Text(
+                                        "×",
+                                        color = SunColors.TextTertiary,
+                                        fontSize = 15.sp,
+                                        modifier = Modifier.clip(CircleShape).clickable {
+                                            if (activeIndex != i) activeIndex = i
+                                            requestCloseTab(s)
+                                        }.padding(horizontal = 5.dp, vertical = 1.dp)
+                                    )
                                 }
+                                Box(
+                                    Modifier.fillMaxWidth().height(2.dp)
+                                        .background(if (active) SunColors.Accent else Color.Transparent)
+                                )
                             }
                         }
                     }
@@ -957,7 +1050,11 @@ fun VirtualEditorWorkspaceOverlay(
                     }
                 }
 
-                Box(Modifier.weight(1f).fillMaxWidth().background(Color.White)) {
+                BoxWithConstraints(Modifier.weight(1f).fillMaxWidth().background(Color.White)) {
+                    val paneW = with(density) { maxWidth.toPx() }
+                    val paneH = with(density) { maxHeight.toPx() }
+                    val gap = with(density) { 8.dp.toPx() }
+                    val linePx = with(density) { (fontSize * 1.55f).sp.toPx() }
                     if (session.loading) {
                         CircularProgressIndicator(Modifier.align(Alignment.Center).size(22.dp), color = SunColors.Accent, strokeWidth = 2.dp)
                     } else if (session.error != null) {
@@ -983,21 +1080,35 @@ fun VirtualEditorWorkspaceOverlay(
                                     selectionMenu = true
                                     editor.setSelection(anchor, offset)
                                 }
-                            }
+                            },
+                            onCursorAnchor = { cursorAnchor = it },
+                            toggleFoldRequest = foldToggleRequest
                         )
                     }
+                    val anchor = cursorAnchor
                     val comp = completion
-                    if (!session.loading && comp != null && comp.items.isNotEmpty() && !smoothMode) {
+                    if (!session.loading && anchor != null && comp != null && comp.items.isNotEmpty() && !smoothMode) {
                         Column(
-                            Modifier.align(Alignment.BottomCenter)
-                                .padding(horizontal = 8.dp, vertical = 6.dp)
-                                .widthIn(max = 520.dp)
-                                .heightIn(max = 210.dp)
+                            Modifier.align(Alignment.TopStart)
+                                .onSizeChanged { compPanelSize = it }
+                                .offset {
+                                    val w = compPanelSize.width.toFloat()
+                                    val h = compPanelSize.height.toFloat()
+                                    var x = anchor.x
+                                    if (x + w > paneW - gap) x = paneW - w - gap
+                                    x = x.coerceAtLeast(gap)
+                                    var y = anchor.y + linePx
+                                    if (y + h > paneH - gap) y = anchor.y - h - gap
+                                    y = y.coerceAtLeast(gap)
+                                    IntOffset(x.roundToInt(), y.roundToInt())
+                                }
+                                .widthIn(max = 360.dp)
+                                .heightIn(max = 190.dp)
                                 .shadow(8.dp, RoundedCornerShape(12.dp))
                                 .clip(RoundedCornerShape(12.dp))
                                 .background(SunColors.Surface4)
                         ) {
-                            LazyColumn(Modifier.heightIn(max = 150.dp)) {
+                            LazyColumn(Modifier.heightIn(max = 135.dp)) {
                                 items(count = comp.items.size) { i ->
                                     CompletionRow(comp.items[i], i == 0) { applyCompletion(comp.items[i]) }
                                 }
@@ -1005,21 +1116,61 @@ fun VirtualEditorWorkspaceOverlay(
                             CompletionDoc(comp.items.firstOrNull())
                         }
                     }
-                    if (selectionMenu && !doc.selection.collapsed) {
+                    if (selectionMenu && anchor != null && !doc.selection.collapsed) {
                         Row(
-                            Modifier.align(Alignment.BottomCenter)
-                                .padding(horizontal = 8.dp, vertical = 8.dp)
+                            Modifier.align(Alignment.TopStart)
+                                .onSizeChanged { selectionMenuSize = it }
+                                .offset {
+                                    val w = selectionMenuSize.width.toFloat()
+                                    val h = selectionMenuSize.height.toFloat()
+                                    var x = anchor.x - w / 2f
+                                    if (x + w > paneW - gap) x = paneW - w - gap
+                                    x = x.coerceAtLeast(gap)
+                                    var y = anchor.y - h - gap
+                                    if (y < gap) y = anchor.y + linePx
+                                    y = y.coerceAtLeast(gap)
+                                    IntOffset(x.roundToInt(), y.roundToInt())
+                                }
                                 .shadow(8.dp, RoundedCornerShape(12.dp))
                                 .clip(RoundedCornerShape(12.dp))
                                 .background(SunColors.Surface4)
+                                .horizontalScroll(rememberScrollState())
                         ) {
                             TextButton(onClick = { editor.selectAll(); selectionMenu = false }) { Text("全选", fontSize = 12.sp) }
                             TextButton(onClick = { copySelection(); selectionMenu = false }) { Text("复制", fontSize = 12.sp) }
                             TextButton(onClick = { cutSelection(); selectionMenu = false }) { Text("剪切", fontSize = 12.sp) }
                             TextButton(onClick = { paste(); selectionMenu = false }) { Text("粘贴", fontSize = 12.sp) }
+                            TextButton(onClick = {
+                                findQuery = selectedText()
+                                replaceOpen = false
+                                showFind = true
+                                selectionMenu = false
+                            }) { Text("搜索", fontSize = 12.sp) }
                             TextButton(onClick = { translateSelection() }) { Text("翻译", fontSize = 12.sp) }
                             TextButton(onClick = { openXiaoji() }) { Text("小记助手", fontSize = 12.sp) }
-                            TextButton(onClick = { selectionMenu = false }) { Text("关闭", fontSize = 12.sp) }
+                            TextButton(onClick = { foldToggleRequest++; selectionMenu = false }) { Text("折叠", fontSize = 12.sp) }
+                            Box {
+                                IconButton(onClick = { selectionMoreOpen = true }, modifier = Modifier.size(34.dp)) {
+                                    Icon(Icons.Default.MoreVert, "更多选区操作", tint = SunColors.TextSecondary, modifier = Modifier.size(16.dp))
+                                }
+                                DropdownMenu(
+                                    expanded = selectionMoreOpen,
+                                    onDismissRequest = { selectionMoreOpen = false },
+                                    modifier = Modifier.background(SunColors.Surface4, SunShapes.Medium)
+                                ) {
+                                    DropdownMenuItem(text = { Text("全选", fontSize = 12.sp) }, onClick = { selectionMoreOpen = false; editor.selectAll() })
+                                    DropdownMenuItem(text = { Text("搜索", fontSize = 12.sp) }, onClick = {
+                                        selectionMoreOpen = false
+                                        findQuery = selectedText()
+                                        replaceOpen = false
+                                        showFind = true
+                                        selectionMenu = false
+                                    })
+                                    DropdownMenuItem(text = { Text("翻译", fontSize = 12.sp) }, onClick = { selectionMoreOpen = false; translateSelection() })
+                                    DropdownMenuItem(text = { Text("小记助手", fontSize = 12.sp) }, onClick = { selectionMoreOpen = false; openXiaoji() })
+                                    DropdownMenuItem(text = { Text("关闭菜单", fontSize = 12.sp) }, onClick = { selectionMoreOpen = false; selectionMenu = false })
+                                }
+                            }
                         }
                     }
                 }
@@ -1053,7 +1204,7 @@ fun VirtualEditorWorkspaceOverlay(
                 }
 
                 if (showSymbolBar) {
-                    val symbols = listOf("{", "}", "[", "]", "(", ")", "<", ">", "=", "\"", "'", ";", ":", ".", ",", "+", "-", "*", "/", "|", "&", "_", "!", "?")
+                    val symbols = listOf("{", "}", "[", "]", "(", ")", "<", ">", "=", "\"", "'", ";", ":", ".", ",", "+", "-", "*", "/", "|", "&", "_", "!", "?", "\n")
                     LazyRow(
                         modifier = Modifier.fillMaxWidth().background(Color.White).padding(vertical = 2.dp),
                         contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 4.dp),
@@ -1062,13 +1213,13 @@ fun VirtualEditorWorkspaceOverlay(
                         items(count = symbols.size) { i ->
                             val symbol = symbols[i]
                             Box(
-                                modifier = Modifier.size(width = 32.dp, height = 24.dp)
+                                modifier = Modifier.size(width = 34.dp, height = 24.dp)
                                     .clip(RoundedCornerShape(4.dp))
                                     .background(Color(0xFFF5F5F5))
-                                    .clickable { editor.replaceSelection(symbol) },
+                                    .clickable { editor.replaceSelection(if (symbol == "\n") "\n" else symbol) },
                                 contentAlignment = Alignment.Center
                             ) {
-                                Text(symbol, color = Color.Black, fontSize = 13.sp, fontFamily = FontFamily.Monospace)
+                                Text(if (symbol == "\n") "↵" else symbol, color = Color.Black, fontSize = 13.sp, fontFamily = FontFamily.Monospace)
                             }
                         }
                     }
@@ -1087,7 +1238,7 @@ fun VirtualEditorWorkspaceOverlay(
                             Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Column(Modifier.weight(1f)) {
+                            Column(Modifier.weight(1f).clickable { chooseDirOpen = true }) {
                                 Text("文件", color = SunColors.TextPrimary, fontSize = 17.sp, fontWeight = FontWeight.Medium)
                                 Text(rootDir.absolutePath, color = SunColors.TextTertiary, fontSize = 9.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
@@ -1191,6 +1342,24 @@ fun VirtualEditorWorkspaceOverlay(
                 }
             }
         }
+    }
+
+    if (chooseDirOpen) {
+        InputDialog(
+            title = "选择目录", label = "目录路径", initial = rootDir.absolutePath, confirmText = "打开",
+            onDismiss = { chooseDirOpen = false },
+            onConfirm = { path ->
+                chooseDirOpen = false
+                val dir = File(path.trim())
+                if (dir.isDirectory) {
+                    rootDir = dir
+                    expandedDirs = setOf(dir.absolutePath)
+                    treeReload++
+                } else {
+                    Toast.makeText(context, "目录不存在", Toast.LENGTH_SHORT).show()
+                }
+            }
+        )
     }
 
     if (saveAsOpen) {
