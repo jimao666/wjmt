@@ -166,14 +166,14 @@ private fun offsetOfLine(text: String, line: Int): Int {
     return text.length
 }
 
-private fun commentPrefix(lang: Lang): String = when (lang) {
+internal fun commentPrefix(lang: Lang): String = when (lang) {
     Lang.PYTHON, Lang.SHELL, Lang.YAML, Lang.PROPERTIES, Lang.INI, Lang.RUBY, Lang.DOCKER -> "# "
     Lang.SQL, Lang.LUA -> "-- "
     Lang.HTML, Lang.XML, Lang.MARKDOWN, Lang.JSON, Lang.CSS -> ""
     else -> "// "
 }
 
-private fun toggleComment(text: String, fromLine: Int, toLine: Int, prefix: String): Pair<String, IntRange>? {
+internal fun toggleComment(text: String, fromLine: Int, toLine: Int, prefix: String): Pair<String, IntRange>? {
     if (prefix.isBlank()) return null
     val lines = text.split('\n').toMutableList()
     if (lines.isEmpty()) return null
@@ -210,7 +210,7 @@ private val KeepViewportResponder = object : BringIntoViewResponder {
 
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
-fun EditorOverlay(
+internal fun LegacyEditorOverlay(
     file: File,
     origin: Offset,
     initialLine: Int = 0,
@@ -1342,6 +1342,17 @@ fun EditorOverlay(
                         }
                         
                         Box(Modifier.weight(1f).fillMaxHeight()) {
+                            // 高亮 worker 完成后会递增 readyTick。改变传给 BasicTextField 的
+                            // VisualTransformation 身份，让它重新执行 filter 取到新结果；
+                            // 否则滚动/空闲时不会自动刷新，必须点一下文本才显示新区域高亮。
+                            val highlightTick = readyTick.value
+                            val renderHighlight = remember(highlight, highlightTick) {
+                                if (highlight is IncrementalSyntaxTransformation) {
+                                    object : androidx.compose.ui.text.input.VisualTransformation {
+                                        override fun filter(text: AnnotatedString) = highlight.filter(text)
+                                    }
+                                } else highlight
+                            }
                             CompositionLocalProvider(LocalTextToolbar provides toolbar) {
                             BasicTextField(
                                 value = value,
@@ -1358,7 +1369,7 @@ fun EditorOverlay(
                                 },
                                 textStyle = textStyle,
                                 cursorBrush = SolidColor(SunColors.Accent),
-                                visualTransformation = highlight,
+                                visualTransformation = renderHighlight,
                                 onTextLayout = {
                                     // Selection-only relayouts produce a new layout object.
                                     // Keep the previous one when text, size and style are
@@ -2151,7 +2162,7 @@ fun EditorOverlay(
 }
 
 @Composable
-private fun BatchOperationDialog(
+internal fun BatchOperationDialog(
     totalLines: Int,
     selectedRange: IntRange,
     onConfirm: (opIndex: Int, scope: Int) -> Unit,
@@ -2381,7 +2392,7 @@ private fun LineGutter(
 }
 
 @Composable
-private fun EditorIcon(
+internal fun EditorIcon(
     icon: androidx.compose.ui.graphics.vector.ImageVector,
     label: String,
     enabled: Boolean = true,
@@ -2397,7 +2408,7 @@ private fun EditorIcon(
 }
 
 @Composable
-private fun EditorMenu(
+internal fun EditorMenu(
     label: String,
     icon: androidx.compose.ui.graphics.vector.ImageVector,
     enabled: Boolean = true,
@@ -2416,7 +2427,7 @@ private fun EditorMenu(
 }
 
 @Composable
-private fun EditorSwitch(checked: Boolean, onCheckedChange: () -> Unit) {
+internal fun EditorSwitch(checked: Boolean, onCheckedChange: () -> Unit) {
     Switch(
         checked = checked,
         onCheckedChange = { onCheckedChange() },
@@ -2431,7 +2442,7 @@ private fun EditorSwitch(checked: Boolean, onCheckedChange: () -> Unit) {
 }
 
 @Composable
-private fun SaveButton(saving: Boolean, enabled: Boolean, burstKey: Int, onSave: () -> Unit) {
+internal fun SaveButton(saving: Boolean, enabled: Boolean, burstKey: Int, onSave: () -> Unit) {
     val progress = remember { Animatable(0f) }
     LaunchedEffect(burstKey) {
         if (burstKey > 0) { progress.snapTo(0f); progress.animateTo(1f, tween(700, easing = LinearOutSlowInEasing)) }
@@ -2450,7 +2461,7 @@ private fun SaveButton(saving: Boolean, enabled: Boolean, burstKey: Int, onSave:
 }
 
 @Composable
-private fun Burst(progress: Float, color: Color, modifier: Modifier = Modifier) {
+internal fun Burst(progress: Float, color: Color, modifier: Modifier = Modifier) {
     if (progress <= 0f || progress >= 1f) return
     Canvas(modifier) {
         val center = Offset(size.width / 2f, size.height / 2f)
@@ -2466,7 +2477,7 @@ private fun Burst(progress: Float, color: Color, modifier: Modifier = Modifier) 
 
 @OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
 @Composable
-private fun HistorySheet(
+internal fun HistorySheet(
     revisions: List<Revision>, revisionCount: Int,
     onPreview: (Revision) -> String, onRestore: (Revision) -> Unit,
     onCompare: (Revision) -> Unit, onClear: () -> Unit, onDismiss: () -> Unit
@@ -2512,7 +2523,7 @@ private fun HistorySheet(
 }
 
 @Composable
-private fun CompletionRow(item: CompletionItem, active: Boolean, onClick: () -> Unit) {
+internal fun CompletionRow(item: CompletionItem, active: Boolean, onClick: () -> Unit) {
     val bg = if (active) SunColors.AccentSoft else Color.Transparent
     val badge = when (item.kind) {
         CompletionKind.KEYWORD -> SunColors.Accent
@@ -2543,7 +2554,7 @@ private fun CompletionRow(item: CompletionItem, active: Boolean, onClick: () -> 
 }
 
 @Composable
-private fun CompletionDoc(item: CompletionItem?) {
+internal fun CompletionDoc(item: CompletionItem?) {
     if (item == null || item.documentation.isEmpty()) return
     Column(Modifier.fillMaxWidth().background(SunColors.Surface3).padding(horizontal = 10.dp, vertical = 6.dp)) {
         Text(item.kind.label + " · " + item.detail, color = SunColors.TextTertiary, fontSize = 8.5.sp, maxLines = 1)
@@ -2553,7 +2564,7 @@ private fun CompletionDoc(item: CompletionItem?) {
 }
 
 @Composable
-private fun CommandPalette(commands: List<Pair<String, () -> Unit>>, onDismiss: () -> Unit) {
+internal fun CommandPalette(commands: List<Pair<String, () -> Unit>>, onDismiss: () -> Unit) {
     var query by remember { mutableStateOf("") }
     val filtered = remember(query) {
         if (query.isBlank()) commands
