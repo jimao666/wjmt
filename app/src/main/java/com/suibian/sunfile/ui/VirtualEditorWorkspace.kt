@@ -158,7 +158,8 @@ fun VirtualEditorWorkspaceOverlay(
     val scope = rememberCoroutineScope()
     val history = remember(context) { HistoryStore(context) }
     val clipboard = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as ClipboardManager
-    val codeColors = remember(SunColors) { CodeColors.of(SunColors) }
+    val palette = SunColors
+    val codeColors = remember(palette) { CodeColors.of(palette) }
 
     val rootDir = remember(file) { file.parentFile ?: file }
     val sessions = remember(file) { mutableStateListOf<VirtualFileSession>().apply { add(VirtualFileSession(file)) } }
