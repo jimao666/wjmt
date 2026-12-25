@@ -14,6 +14,9 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Box
@@ -63,6 +66,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
@@ -216,6 +222,7 @@ fun VirtualEditorWorkspaceOverlay(
     var exitConfirm by remember { mutableStateOf(false) }
     var closeTarget by remember { mutableStateOf<VirtualFileSession?>(null) }
     var selectionMenu by remember { mutableStateOf(false) }
+    var xiaojiFull by remember { mutableStateOf<String?>(null) }
     var dragSelectionAnchor by remember { mutableIntStateOf(-1) }
     var completion by remember(file) { mutableStateOf<CompletionResult?>(null) }
     var encodingMenu by remember { mutableStateOf(false) }
@@ -231,9 +238,11 @@ fun VirtualEditorWorkspaceOverlay(
     var cursorAnchor by remember { mutableStateOf<Offset?>(null) }
     var selectionMoreOpen by remember { mutableStateOf(false) }
     var foldToggleRequest by remember { mutableIntStateOf(0) }
+    var syntaxInfoOpen by remember { mutableStateOf(false) }
     var compPanelSize by remember { mutableStateOf(IntSize.Zero) }
     var selectionMenuSize by remember { mutableStateOf(IntSize.Zero) }
     val density = LocalDensity.current
+    var zoomPreview by remember { mutableStateOf(1f) }
     val dirtyPulse by rememberInfiniteTransition(label = "dirtyPulse").animateFloat(
         initialValue = 0.25f,
         targetValue = 1f,
@@ -480,9 +489,7 @@ fun VirtualEditorWorkspaceOverlay(
         val text = selectedText()
         if (text.isEmpty()) return
         selectionMenu = false
-        val handler = XiaojiEntry.onOpen
-        if (handler != null) handler(text)
-        else Toast.makeText(context, "小记助手当前不可用", Toast.LENGTH_SHORT).show()
+        xiaojiFull = text
     }
 
     fun selectWordAt(offset: Int) {
@@ -697,6 +704,7 @@ fun VirtualEditorWorkspaceOverlay(
 
     BackHandler(enabled = true) {
         when {
+            xiaojiFull != null -> xiaojiFull = null
             sidebarOpen -> sidebarOpen = false
             closeTarget != null -> closeTarget = null
             exitConfirm -> exitConfirm = false
@@ -809,6 +817,12 @@ fun VirtualEditorWorkspaceOverlay(
                                 EditorMenu("显示行号", Icons.Default.FormatLineSpacing, trailing = {
                                     EditorSwitch(lineNumbers) { menuOpen = false; lineNumbers = !lineNumbers; onEditorPrefs(null, null, lineNumbers, null) }
                                 }) { menuOpen = false; lineNumbers = !lineNumbers; onEditorPrefs(null, null, lineNumbers, null) }
+                                EditorMenu("显示符号栏", Icons.Default.Code, trailing = {
+                                    EditorSwitch(showSymbolBar) { menuOpen = false; showSymbolBar = !showSymbolBar }
+                                }) { menuOpen = false; showSymbolBar = !showSymbolBar }
+                                EditorMenu("流畅模式", Icons.Default.Bolt, trailing = {
+                                    EditorSwitch(smoothMode) { menuOpen = false; setSmoothMode(!smoothMode) }
+                                }) { menuOpen = false; setSmoothMode(!smoothMode) }
                                 EditorMenu("切换书签", Icons.Default.Bookmark) {
                                     menuOpen = false
                                     val line = doc.lineOfOffset(doc.selection.caret)
@@ -819,9 +833,6 @@ fun VirtualEditorWorkspaceOverlay(
                                 EditorMenu("跨文件搜索", Icons.Default.Search) { menuOpen = false; crossSearchOpen = true }
                                 EditorMenu("历史版本", Icons.Default.History) { menuOpen = false; historyOpen = true }
                                 EditorMenu("另存为…", Icons.Default.Save) { menuOpen = false; saveAsOpen = true }
-                                EditorMenu("显示符号栏", Icons.Default.Code, trailing = {
-                                    EditorSwitch(showSymbolBar) { menuOpen = false; showSymbolBar = !showSymbolBar }
-                                }) { menuOpen = false; showSymbolBar = !showSymbolBar }
                                 EditorMenu("重新载入", Icons.Default.Refresh) {
                                     menuOpen = false
                                     scope.launch { loadSession(session) }
@@ -831,9 +842,6 @@ fun VirtualEditorWorkspaceOverlay(
                                     session.newline = if (session.newline == "LF") "CRLF" else "LF"
                                     Toast.makeText(context, "保存时将使用 ${session.newline}", Toast.LENGTH_SHORT).show()
                                 }
-                                EditorMenu("流畅模式", Icons.Default.Bolt, trailing = {
-                                    EditorSwitch(smoothMode) { menuOpen = false; setSmoothMode(!smoothMode) }
-                                }) { menuOpen = false; setSmoothMode(!smoothMode) }
                                 EditorMenu("十六进制编辑器", Icons.Default.FormatLineSpacing) {
                                     menuOpen = false
                                     onOpenHex(session.file)
@@ -852,6 +860,7 @@ fun VirtualEditorWorkspaceOverlay(
                                     if (formatted != null) editor.replaceRange(0, doc.length, formatted, VirtualSelection(0, 0))
                                     else Toast.makeText(context, "不支持格式化", Toast.LENGTH_SHORT).show()
                                 }
+                                EditorMenu("语法…", Icons.Default.Code) { menuOpen = false; syntaxInfoOpen = true }
                             }
                         }
                     }
@@ -859,7 +868,7 @@ fun VirtualEditorWorkspaceOverlay(
                     // 多文件标签栏：文件名无底色；点击文件名切换，× 关闭；
                     // 未保存动态圆点在名称前，当前文件用下方强调线标记。
                     LazyRow(
-                        Modifier.fillMaxWidth().height(32.dp).background(SunColors.Surface1),
+                        Modifier.fillMaxWidth().height(32.dp).topBarBackground(),
                         contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 6.dp),
                         horizontalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
@@ -959,6 +968,156 @@ fun VirtualEditorWorkspaceOverlay(
                     }
                 }
 
+                BoxWithConstraints(
+                    Modifier.weight(1f).fillMaxWidth().background(Color.White)
+                        .graphicsLayer { scaleX = zoomPreview; scaleY = zoomPreview }
+                        .pointerInput(fontSize) {
+                            awaitEachGesture {
+                                awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                                var acc = 1f
+                                while (true) {
+                                    val event = awaitPointerEvent(PointerEventPass.Initial)
+                                    if (event.changes.size >= 2) {
+                                        val z = event.calculateZoom()
+                                        if (z != 1f && z > 0f) {
+                                            acc = (acc * z).coerceIn(0.2f, 3f)
+                                            zoomPreview = acc
+                                            event.changes.forEach { it.consume() }
+                                        }
+                                    }
+                                    if (event.changes.none { it.pressed }) break
+                                }
+                                zoomPreview = 1f
+                                val next = (fontSize * acc).roundToInt().coerceIn(6, 30)
+                                if (next != fontSize) {
+                                    fontSize = next
+                                    onEditorPrefs(next, null, null, null)
+                                }
+                            }
+                        }
+                ) {
+                    val paneW = with(density) { maxWidth.toPx() }
+                    val paneH = with(density) { maxHeight.toPx() }
+                    val gap = with(density) { 8.dp.toPx() }
+                    val linePx = with(density) { (fontSize * 1.55f).sp.toPx() }
+                    if (session.loading) {
+                        CircularProgressIndicator(Modifier.align(Alignment.Center).size(22.dp), color = SunColors.Accent, strokeWidth = 2.dp)
+                    } else if (session.error != null) {
+                        Text(session.error ?: "读取失败", color = SunColors.TextSecondary, fontSize = 13.sp, modifier = Modifier.align(Alignment.Center))
+                    } else {
+                        VirtualCodeEditor(
+                            state = editor,
+                            modifier = Modifier.fillMaxSize(),
+                            textStyle = textStyle,
+                            lineNumbers = lineNumbers,
+                            wrap = wrap,
+                            plugin = effectivePlugin,
+                            codeColors = codeColors,
+                            initialLine = if (session === sessions.first()) (initialLine - 1).coerceAtLeast(0) else 0,
+                            onLongPressOffset = { offset ->
+                                selectWordAt(offset)
+                                dragSelectionAnchor = doc.selection.start
+                                selectionMenu = true
+                            },
+                            onDragSelectOffset = { offset ->
+                                val anchor = dragSelectionAnchor
+                                if (anchor >= 0) {
+                                    selectionMenu = true
+                                    editor.setSelection(anchor, offset)
+                                }
+                            },
+                            onCursorAnchor = { cursorAnchor = it },
+                            toggleFoldRequest = foldToggleRequest
+                        )
+                    }
+                    val anchor = cursorAnchor
+                    val comp = completion
+                    if (!session.loading && anchor != null && comp != null && comp.items.isNotEmpty() && !smoothMode) {
+                        Column(
+                            Modifier.align(Alignment.TopStart)
+                                .onSizeChanged { compPanelSize = it }
+                                .offset {
+                                    val w = compPanelSize.width.toFloat()
+                                    val h = compPanelSize.height.toFloat()
+                                    var x = anchor.x
+                                    if (x + w > paneW - gap) x = paneW - w - gap
+                                    x = x.coerceAtLeast(gap)
+                                    var y = anchor.y + linePx
+                                    if (y + h > paneH - gap) y = anchor.y - h - gap
+                                    y = y.coerceAtLeast(gap)
+                                    IntOffset(x.roundToInt(), y.roundToInt())
+                                }
+                                .widthIn(max = 280.dp)
+                                .heightIn(max = 142.dp)
+                                .shadow(6.dp, RoundedCornerShape(10.dp))
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(SunColors.Surface4)
+                        ) {
+                            LazyColumn(Modifier.heightIn(max = 96.dp)) {
+                                items(count = comp.items.size) { i ->
+                                    CompletionRow(comp.items[i], i == 0) { applyCompletion(comp.items[i]) }
+                                }
+                            }
+                            CompletionDoc(comp.items.firstOrNull())
+                        }
+                    }
+                    if (selectionMenu && anchor != null && !doc.selection.collapsed) {
+                        Row(
+                            Modifier.align(Alignment.TopStart)
+                                .onSizeChanged { selectionMenuSize = it }
+                                .offset {
+                                    val w = selectionMenuSize.width.toFloat()
+                                    val h = selectionMenuSize.height.toFloat()
+                                    var x = anchor.x - w / 2f
+                                    if (x + w > paneW - gap) x = paneW - w - gap
+                                    x = x.coerceAtLeast(gap)
+                                    var y = anchor.y - h - gap
+                                    if (y < gap) y = anchor.y + linePx
+                                    y = y.coerceAtLeast(gap)
+                                    IntOffset(x.roundToInt(), y.roundToInt())
+                                }
+                                .shadow(8.dp, RoundedCornerShape(16.dp))
+                                .background(SunColors.Surface4, RoundedCornerShape(16.dp))
+                                .horizontalScroll(rememberScrollState())
+                                .padding(horizontal = 4.dp, vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            SelectionMenuItem("全选", SunColors.TextPrimary) { editor.selectAll() }
+                            SelectionMenuItem("复制", SunColors.TextPrimary) { copySelection(); selectionMenu = false }
+                            SelectionMenuItem("剪切", SunColors.TextPrimary) { cutSelection(); selectionMenu = false }
+                            SelectionMenuItem("粘贴", SunColors.TextPrimary) { paste(); selectionMenu = false }
+                            SelectionMenuItem("搜索", SunColors.Accent) {
+                                findQuery = selectedText()
+                                replaceOpen = false
+                                showFind = true
+                                selectionMenu = false
+                            }
+                            SelectionMenuItem("翻译", SunColors.Accent) { translateSelection() }
+                            SelectionMenuItem("小记助手", SunColors.Accent) { openXiaoji() }
+                            Box(contentAlignment = Alignment.Center) {
+                                SelectionMenuItem("⋮", SunColors.Accent) { selectionMoreOpen = true }
+                                DropdownMenu(
+                                    expanded = selectionMoreOpen,
+                                    onDismissRequest = { selectionMoreOpen = false },
+                                    modifier = Modifier.background(SunColors.Surface4, SunShapes.Medium)
+                                ) {
+                                    DropdownMenuItem(text = { Text("全选", fontSize = 12.sp) }, onClick = { selectionMoreOpen = false; editor.selectAll() })
+                                    DropdownMenuItem(text = { Text("搜索", fontSize = 12.sp) }, onClick = {
+                                        selectionMoreOpen = false
+                                        findQuery = selectedText()
+                                        replaceOpen = false
+                                        showFind = true
+                                        selectionMenu = false
+                                    })
+                                    DropdownMenuItem(text = { Text("翻译", fontSize = 12.sp) }, onClick = { selectionMoreOpen = false; translateSelection() })
+                                    DropdownMenuItem(text = { Text("小记助手", fontSize = 12.sp) }, onClick = { selectionMoreOpen = false; openXiaoji() })
+                                    DropdownMenuItem(text = { Text("关闭菜单", fontSize = 12.sp) }, onClick = { selectionMoreOpen = false; selectionMenu = false })
+                                }
+                            }
+                        }
+                    }
+                }
+
                 if (showFind) {
                     Column(Modifier.fillMaxWidth().background(Color.White).padding(horizontal = 6.dp, vertical = 4.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1045,131 +1204,6 @@ fun VirtualEditorWorkspaceOverlay(
                                         }
                                     }
                                 }) { Text("全部替换", color = SunColors.Accent, fontSize = 12.sp) }
-                            }
-                        }
-                    }
-                }
-
-                BoxWithConstraints(Modifier.weight(1f).fillMaxWidth().background(Color.White)) {
-                    val paneW = with(density) { maxWidth.toPx() }
-                    val paneH = with(density) { maxHeight.toPx() }
-                    val gap = with(density) { 8.dp.toPx() }
-                    val linePx = with(density) { (fontSize * 1.55f).sp.toPx() }
-                    if (session.loading) {
-                        CircularProgressIndicator(Modifier.align(Alignment.Center).size(22.dp), color = SunColors.Accent, strokeWidth = 2.dp)
-                    } else if (session.error != null) {
-                        Text(session.error ?: "读取失败", color = SunColors.TextSecondary, fontSize = 13.sp, modifier = Modifier.align(Alignment.Center))
-                    } else {
-                        VirtualCodeEditor(
-                            state = editor,
-                            modifier = Modifier.fillMaxSize(),
-                            textStyle = textStyle,
-                            lineNumbers = lineNumbers,
-                            wrap = wrap,
-                            plugin = effectivePlugin,
-                            codeColors = codeColors,
-                            initialLine = if (session === sessions.first()) (initialLine - 1).coerceAtLeast(0) else 0,
-                            onLongPressOffset = { offset ->
-                                selectWordAt(offset)
-                                dragSelectionAnchor = doc.selection.start
-                                selectionMenu = true
-                            },
-                            onDragSelectOffset = { offset ->
-                                val anchor = dragSelectionAnchor
-                                if (anchor >= 0) {
-                                    selectionMenu = true
-                                    editor.setSelection(anchor, offset)
-                                }
-                            },
-                            onCursorAnchor = { cursorAnchor = it },
-                            toggleFoldRequest = foldToggleRequest
-                        )
-                    }
-                    val anchor = cursorAnchor
-                    val comp = completion
-                    if (!session.loading && anchor != null && comp != null && comp.items.isNotEmpty() && !smoothMode) {
-                        Column(
-                            Modifier.align(Alignment.TopStart)
-                                .onSizeChanged { compPanelSize = it }
-                                .offset {
-                                    val w = compPanelSize.width.toFloat()
-                                    val h = compPanelSize.height.toFloat()
-                                    var x = anchor.x
-                                    if (x + w > paneW - gap) x = paneW - w - gap
-                                    x = x.coerceAtLeast(gap)
-                                    var y = anchor.y + linePx
-                                    if (y + h > paneH - gap) y = anchor.y - h - gap
-                                    y = y.coerceAtLeast(gap)
-                                    IntOffset(x.roundToInt(), y.roundToInt())
-                                }
-                                .widthIn(max = 360.dp)
-                                .heightIn(max = 190.dp)
-                                .shadow(8.dp, RoundedCornerShape(12.dp))
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(SunColors.Surface4)
-                        ) {
-                            LazyColumn(Modifier.heightIn(max = 135.dp)) {
-                                items(count = comp.items.size) { i ->
-                                    CompletionRow(comp.items[i], i == 0) { applyCompletion(comp.items[i]) }
-                                }
-                            }
-                            CompletionDoc(comp.items.firstOrNull())
-                        }
-                    }
-                    if (selectionMenu && anchor != null && !doc.selection.collapsed) {
-                        Row(
-                            Modifier.align(Alignment.TopStart)
-                                .onSizeChanged { selectionMenuSize = it }
-                                .offset {
-                                    val w = selectionMenuSize.width.toFloat()
-                                    val h = selectionMenuSize.height.toFloat()
-                                    var x = anchor.x - w / 2f
-                                    if (x + w > paneW - gap) x = paneW - w - gap
-                                    x = x.coerceAtLeast(gap)
-                                    var y = anchor.y - h - gap
-                                    if (y < gap) y = anchor.y + linePx
-                                    y = y.coerceAtLeast(gap)
-                                    IntOffset(x.roundToInt(), y.roundToInt())
-                                }
-                                .shadow(8.dp, RoundedCornerShape(12.dp))
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(SunColors.Surface4)
-                                .horizontalScroll(rememberScrollState())
-                        ) {
-                            TextButton(onClick = { editor.selectAll(); selectionMenu = false }) { Text("全选", fontSize = 12.sp) }
-                            TextButton(onClick = { copySelection(); selectionMenu = false }) { Text("复制", fontSize = 12.sp) }
-                            TextButton(onClick = { cutSelection(); selectionMenu = false }) { Text("剪切", fontSize = 12.sp) }
-                            TextButton(onClick = { paste(); selectionMenu = false }) { Text("粘贴", fontSize = 12.sp) }
-                            TextButton(onClick = {
-                                findQuery = selectedText()
-                                replaceOpen = false
-                                showFind = true
-                                selectionMenu = false
-                            }) { Text("搜索", fontSize = 12.sp) }
-                            TextButton(onClick = { translateSelection() }) { Text("翻译", fontSize = 12.sp) }
-                            TextButton(onClick = { openXiaoji() }) { Text("小记助手", fontSize = 12.sp) }
-                            TextButton(onClick = { foldToggleRequest++; selectionMenu = false }) { Text("折叠", fontSize = 12.sp) }
-                            Box {
-                                IconButton(onClick = { selectionMoreOpen = true }, modifier = Modifier.size(34.dp)) {
-                                    Icon(Icons.Default.MoreVert, "更多选区操作", tint = SunColors.TextSecondary, modifier = Modifier.size(16.dp))
-                                }
-                                DropdownMenu(
-                                    expanded = selectionMoreOpen,
-                                    onDismissRequest = { selectionMoreOpen = false },
-                                    modifier = Modifier.background(SunColors.Surface4, SunShapes.Medium)
-                                ) {
-                                    DropdownMenuItem(text = { Text("全选", fontSize = 12.sp) }, onClick = { selectionMoreOpen = false; editor.selectAll() })
-                                    DropdownMenuItem(text = { Text("搜索", fontSize = 12.sp) }, onClick = {
-                                        selectionMoreOpen = false
-                                        findQuery = selectedText()
-                                        replaceOpen = false
-                                        showFind = true
-                                        selectionMenu = false
-                                    })
-                                    DropdownMenuItem(text = { Text("翻译", fontSize = 12.sp) }, onClick = { selectionMoreOpen = false; translateSelection() })
-                                    DropdownMenuItem(text = { Text("小记助手", fontSize = 12.sp) }, onClick = { selectionMoreOpen = false; openXiaoji() })
-                                    DropdownMenuItem(text = { Text("关闭菜单", fontSize = 12.sp) }, onClick = { selectionMoreOpen = false; selectionMenu = false })
-                                }
                             }
                         }
                     }
@@ -1342,6 +1376,48 @@ fun VirtualEditorWorkspaceOverlay(
                 }
             }
         }
+    }
+
+    if (syntaxInfoOpen) {
+        val plugins = EditorSyntaxPlugins.all()
+        AlertDialog(
+            onDismissRequest = { syntaxInfoOpen = false },
+            containerColor = SunColors.Surface4,
+            shape = SunShapes.Dialog,
+            title = { Text("语法", color = SunColors.TextPrimary, fontSize = 16.sp) },
+            text = {
+                Column(Modifier.heightIn(max = 360.dp)) {
+                    Text(
+                        "当前：${plugin?.name ?: lang.label}",
+                        color = SunColors.Accent,
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Text("已加载插件：${plugins.size} 个", color = SunColors.TextTertiary, fontSize = 10.5.sp)
+                    LazyColumn(Modifier.weight(1f, fill = false).heightIn(max = 260.dp)) {
+                        items(count = plugins.size) { i ->
+                            val p = plugins[i]
+                            Text(
+                                p.name,
+                                color = SunColors.TextSecondary,
+                                fontSize = 11.5.sp,
+                                modifier = Modifier.padding(vertical = 4.dp)
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    EditorSyntaxPlugins.reload(context)
+                    Toast.makeText(context, "正在重新加载语法插件", Toast.LENGTH_SHORT).show()
+                }) { Text("重新加载", color = SunColors.Accent, fontSize = 13.sp) }
+            },
+            dismissButton = {
+                TextButton(onClick = { syntaxInfoOpen = false }) { Text("关闭", color = SunColors.TextSecondary, fontSize = 13.sp) }
+            }
+        )
     }
 
     if (chooseDirOpen) {
@@ -1672,6 +1748,26 @@ fun VirtualEditorWorkspaceOverlay(
             }
         )
     }
+
+    xiaojiFull?.let { text ->
+        BackHandler { xiaojiFull = null }
+        XiaojiAiPage(
+            onBack = { xiaojiFull = null },
+            initialText = text,
+            requestKey = text.hashCode()
+        )
+    }
 }
 
 private fun isWorkspaceWord(c: Char): Boolean = c.isLetterOrDigit() || c == '_' || c == '$'
+
+@Composable
+private fun SelectionMenuItem(label: String, color: Color, onClick: () -> Unit) {
+    Text(
+        label,
+        fontSize = 12.5.sp,
+        color = color,
+        modifier = Modifier.clip(RoundedCornerShape(12.dp)).clickable { onClick() }
+            .padding(horizontal = 9.dp, vertical = 7.dp)
+    )
+}
