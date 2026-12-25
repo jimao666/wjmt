@@ -128,9 +128,9 @@ private const val AUTO_GROW_LIMIT = 256_000L
 private const val GIANT_LINE_LIMIT = 8_000
 private const val AUTO_DISPLAY_LIMIT = 64_000_000
 private const val MANUAL_DISPLAY_LIMIT = 128_000_000
-// Editing always works on a bounded window. This keeps Compose's text layout cost
-// proportional to the visible window even for multi-hundred-KB source files.
-private const val PAGE_MODE_THRESHOLD = 30_000
+// 旧编辑器保留为超大文件回退。不要再用字符数触发分页：分页模式下
+// 输入框只能看到一页，滚动条也只能滚这一页。常规文件由新虚拟化编辑器处理。
+private const val PAGE_MODE_THRESHOLD = Int.MAX_VALUE
 private const val PAGE_MAX_CHARS = 60_000
 private const val PAGE_OVERFLOW_CHARS = 20_000
 private const val BINARY_SNIFF_BYTES = 8_192
