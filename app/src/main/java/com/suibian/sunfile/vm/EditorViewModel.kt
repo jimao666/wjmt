@@ -144,14 +144,17 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
                 return@launch
             }
             val cur = _state.value
-            val nextText = cur.text + w.text
+            val (nextText, nextBaseline, nextLineCount) = withContext(Dispatchers.Default) {
+                val text = cur.text + w.text
+                Triple(text, cur.baseline + w.text, text.count { it == '\n' } + 1)
+            }
             _state.value = cur.copy(
                 text = nextText,
-                baseline = cur.baseline + w.text,
+                baseline = nextBaseline,
                 loadedBytes = w.to,
                 partial = w.partial,
                 loadingMore = false,
-                lineCount = nextText.count { it == '\n' } + 1
+                lineCount = nextLineCount
             )
             onAppend(w.text)
         }
