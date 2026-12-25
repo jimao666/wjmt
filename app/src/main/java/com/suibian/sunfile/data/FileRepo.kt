@@ -54,7 +54,7 @@ data class TextWindow(
 object FileRepo {
 
     const val TEXT_EDIT_LIMIT = 8L * 1024 * 1024
-    const val EDITOR_WINDOW = 64 * 1024
+    const val EDITOR_WINDOW = 256 * 1024
     const val TEXT_PREVIEW_BYTES = TEXT_EDIT_LIMIT
     const val MAX_TEXT_BYTES = TEXT_EDIT_LIMIT
 
