@@ -102,10 +102,11 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.first
 import androidx.compose.runtime.snapshotFlow
 import java.io.File
@@ -129,12 +130,9 @@ private const val AUTO_DISPLAY_LIMIT = 64_000_000
 private const val MANUAL_DISPLAY_LIMIT = 128_000_000
 // Editing always works on a bounded window. This keeps Compose's text layout cost
 // proportional to the visible window even for multi-hundred-KB source files.
-// A 1000-line source file is small in bytes but still produces one very tall TextLayout
-// per keystroke, so both byte size and line count can trigger paged editing.
 private const val PAGE_MODE_THRESHOLD = 30_000
-private const val PAGE_MODE_LINE_THRESHOLD = 400
-private const val PAGE_MAX_CHARS = 10_000
-private const val PAGE_OVERFLOW_CHARS = PAGE_MAX_CHARS / 2
+private const val PAGE_MAX_CHARS = 60_000
+private const val PAGE_OVERFLOW_CHARS = 20_000
 private const val BINARY_SNIFF_BYTES = 8_192
 private const val INDEX_CHUNK_CHARS = 128_000
 
@@ -303,14 +301,14 @@ fun EditorOverlay(
             }
         }
     }
-    val lineStarts = lineInfo.offsets
-    val totalLines = lineStarts.size
     fun lineOfOffset(off: Int): Int {
         val arr = lineInfo.offsets
         var lo = 0; var hi = arr.size - 1
         while (lo < hi) { val mid = (lo + hi + 1) ushr 1; if (arr[mid] <= off) lo = mid else hi = mid - 1 }
         return lo + 1
     }
+    fun totalLinesNow(): Int = lineInfo.offsets.size
+    fun pageStartLineNow(): Int = lineOfOffset(pageStart)
     // These are functions (not composition-phase vals) so changing the caret does not read
     // `value` in the editor's outer scope. UI children call them where they actually need
     // the caret line/column, which confines recomposition on typing to those small scopes.
@@ -325,7 +323,6 @@ fun EditorOverlay(
         val line = arr.binarySearch(caret).let { if (it < 0) -it - 1 else it + 1 }
         return caret - arr[line - 1] + 1
     }
-    val pageStartLine = lineOfOffset(pageStart)
     fun pageLineCountNow(): Int {
         val ps = pageStart
         val startLine = lineOfOffset(ps)
@@ -697,11 +694,12 @@ fun EditorOverlay(
     }
 
     fun selectLines(line: Int) {
-        if (line !in 1..totalLines) return
+        val total = totalLinesNow()
+        if (line !in 1..total) return
         showFloatMenu = true
         val t = value.text
-        val base = pageStartLine
-        val pageLocalTotal = totalLines - base + 1
+        val base = pageStartLineNow()
+        val pageLocalTotal = total - base + 1
         val pl = line - base + 1
         if (pl !in 1..pageLocalTotal) return
         val anchorFull = lineAnchor
@@ -726,11 +724,12 @@ fun EditorOverlay(
         }
     }
 
-    LaunchedEffect(lineInfo, pagedMode, pendingPageTarget) {
+    LaunchedEffect(pagedMode, pendingPageTarget) {
         val pend = pendingPageTarget
         if (pend < 0) return@LaunchedEffect
         if (!pagedMode) { pendingPageTarget = -1; return@LaunchedEffect }
-        if (lineStarts.size <= 1 && fullSb.length > 1) return@LaunchedEffect
+        // loadPage() works from the character buffer, not the line index. Waiting for the
+        // index made single-line paged files hang here forever, so position immediately.
         pendingPageTarget = -1
         loadPage(pend)
         reveal = (pend - pageStart).coerceIn(0, value.text.length)
@@ -764,8 +763,7 @@ fun EditorOverlay(
             val text = incoming
             val target = if (first) offsetOfLine(text, initialLine)
                 else (pageStart + value.selection.end).coerceIn(0, text.length)
-            if (text.length > PAGE_MODE_THRESHOLD || state.totalBytes > PAGE_MODE_THRESHOLD ||
-                state.lineCount > PAGE_MODE_LINE_THRESHOLD) {
+            if (text.length > PAGE_MODE_THRESHOLD || state.totalBytes > PAGE_MODE_THRESHOLD) {
                 pagedMode = true
                 fullSb.setLength(0)
                 fullSb.append(text)
@@ -911,7 +909,9 @@ fun EditorOverlay(
         completion = null
     }
 
-    val giantLine = lineInfo.maxLine > GIANT_LINE_LIMIT
+    // Derived so line-index rebuilds that do not cross the giant-line threshold do not
+    // invalidate the editor's outer composition scope.
+    val giantLine by remember(file) { derivedStateOf { lineInfo.maxLine > GIANT_LINE_LIMIT } }
     // 分页模式限制了可见编辑片段；超长行仍使用语法高亮，仅保留自动换行的安全策略。
     val heavyMode = false
     val wrapMode = wrap || giantLine
@@ -1179,12 +1179,12 @@ fun EditorOverlay(
                     }
                 }
                 
-val displayTotal = totalLines
                 Row(
                     Modifier.fillMaxWidth().height(24.dp).background(SunColors.Surface1).padding(horizontal = 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
+                    val displayTotal = totalLinesNow()
                     Text("${caretLineNow()}:${caretColumnNow()}   $displayTotal 行   ${state.newline}   ${editedLen()} 字符" + if (pagedMode) "  ·  已分页" else "", color = SunColors.TextTertiary, style = NumberStyle)
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         if (editedDirty) {
@@ -1284,25 +1284,21 @@ val displayTotal = totalLines
                             // Return the latest layout through a lambda so reading it in the
                             // Canvas draw lambda or the long-press handler never registers a
                             // composition-phase snapshot read here.
-                            val liveLayoutProvider by rememberUpdatedState<() -> TextLayoutResult?> { { layout } }
-                            val liveTotalLines by rememberUpdatedState(totalLines)
+                            val liveLayoutProvider by rememberUpdatedState<() -> TextLayoutResult?>({ layout })
                             val livePageStart by rememberUpdatedState(pageStart)
-                            val livePageStartLine by rememberUpdatedState(pageStartLine)
-                            val liveLineStarts by rememberUpdatedState(lineStarts)
                             val liveLineHpx by rememberUpdatedState(lineHpx)
                             val liveTopPadPx by rememberUpdatedState(topPadPx)
                             val liveWrapMode by rememberUpdatedState(wrapMode)
                             LineGutter(
                                 scrollState = vScroll, lineHeightPx = lineHpx, topPaddingPx = topPadPx, baselinePx = baselinePx,
-                                totalLines = totalLines,
                                 activeLineProvider = { activeCaretLine },
                                 layoutProvider = liveLayoutProvider,
-                                pageStartLine = pageStartLine,
+                                pageStartLineProvider = { pageStartLineNow() },
                                 pageVisualStart = pageVisualStart,
                                 pageLineCountProvider = { pageLineCountState },
-                                lineStartList = lineStarts, pageStart = pageStart,
+                                lineStartListProvider = { lineInfo.offsets }, pageStart = pageStart,
                                 bookmarks = bookmarks,
-                                onLongPressLine = { line -> if (line in 1..totalLines) selectLines(line) },
+                                onLongPressLine = { line -> if (line in 1..totalLinesNow()) selectLines(line) },
                                 // Keep the gesture detector alive across edits. Re-keying it on
                                 // `layout` cancelled and restarted it on every keystroke.
                                 modifier = Modifier.width(42.dp).fillMaxHeight().background(gutterBgColor).pointerInput(Unit) {
@@ -1310,15 +1306,16 @@ val displayTotal = totalLines
                                         if (liveLineHpx > 0f) {
                                             val l = liveLayoutProvider()
                                             val ps = livePageStart
+                                            val starts = lineInfo.offsets
                                             val line = if (liveWrapMode && l != null) {
                                                 val row = l.getLineForVerticalPosition((pos.y + vScroll.value - liveTopPadPx).coerceAtLeast(0f))
-                                                lineStartsForGutter(ps + l.getLineStart(row), liveLineStarts) + 1
+                                                lineStartsForGutter(ps + l.getLineStart(row), starts) + 1
                                             } else {
                                                 val row = l?.getLineForVerticalPosition((pos.y + vScroll.value - liveTopPadPx).coerceAtLeast(0f))
                                                     ?: ((pos.y + vScroll.value - liveTopPadPx) / liveLineHpx).toInt().coerceAtLeast(0)
-                                                livePageStartLine + row
+                                                pageStartLineNow() + row
                                             }
-                                            if (line in 1..liveTotalLines) selectLines(line)
+                                            if (line in 1..lineInfo.offsets.size) selectLines(line)
                                         }
                                     })
                                 }
@@ -1953,10 +1950,11 @@ val displayTotal = totalLines
     }
 
     if (batchOpOpen) {
+        val total = totalLinesNow()
         BatchOperationDialog(
-            totalLines = totalLines,
+            totalLines = total,
             selectedRange = value.selection.let { sel ->
-                if (sel.collapsed) 0..totalLines else lineIndexOf(value.text, sel.min)..lineIndexOf(value.text, sel.max)
+                if (sel.collapsed) 0..total else lineIndexOf(value.text, sel.min)..lineIndexOf(value.text, sel.max)
             },
             onConfirm = { op, scope ->
                 batchOpOpen = false
@@ -2001,14 +1999,15 @@ val displayTotal = totalLines
     }
 
     if (gotoOpen) {
-        InputDialog(title = "跳转到行", label = "行号（1 - $totalLines）", initial = "", confirmText = "跳转", onDismiss = { gotoOpen = false }, onConfirm = { text ->
+        InputDialog(title = "跳转到行", label = "行号（1 - ${totalLinesNow()}）", initial = "", confirmText = "跳转", onDismiss = { gotoOpen = false }, onConfirm = { text ->
             val line = text.trim().toIntOrNull()
-            if (line == null || line !in 1..totalLines) {
-                Toast.makeText(context, "请输入已加载范围内的行号：1–$totalLines", Toast.LENGTH_SHORT).show()
+            val total = totalLinesNow()
+            if (line == null || line !in 1..total) {
+                Toast.makeText(context, "请输入已加载范围内的行号：1–$total", Toast.LENGTH_SHORT).show()
                 return@InputDialog
             }
             gotoOpen = false
-            val offset = lineStarts[line - 1]
+            val offset = lineInfo.offsets[line - 1]
             showFloatMenu = false
             completion = null
             if (pagedMode) {
@@ -2275,13 +2274,12 @@ private fun LineGutter(
     lineHeightPx: Float,
     topPaddingPx: Float,
     baselinePx: Float,
-    totalLines: Int,
     activeLineProvider: () -> Int = { -1 },
     layoutProvider: () -> TextLayoutResult? = { null },
-    pageStartLine: Int = 1,
+    pageStartLineProvider: () -> Int = { 1 },
     pageVisualStart: Int = 0,
     pageLineCountProvider: () -> Int = { 1 },
-    lineStartList: IntArray = intArrayOf(0),
+    lineStartListProvider: () -> IntArray = { intArrayOf(0) },
     pageStart: Int = 0,
     bookmarks: Set<Int> = emptySet(),
     onLongPressLine: (Int) -> Unit = {},
@@ -2301,15 +2299,17 @@ private fun LineGutter(
             textAlign = Paint.Align.RIGHT
         }
     }
-    val pageBaseLine = remember(pageStart, lineStartList) {
-        lineStartsForGutter(pageStart, lineStartList)
-    }
     Canvas(modifier) {
         if (lineHeightPx <= 0f) return@Canvas
         val scroll = scrollState.value
         val x = size.width - 7.dp.toPx()
         val layout = layoutProvider()
         val activeLine = activeLineProvider()
+        // Read line-index data in the draw phase: a new line index redraws the gutter
+        // without recomposing the editor row around it.
+        val lineStartList = lineStartListProvider()
+        val pageStartLine = pageStartLineProvider()
+        val pageBaseLine = lineStartsForGutter(pageStart, lineStartList)
         if (layout == null) {
             val first = ((scroll - topPaddingPx) / lineHeightPx).toInt().coerceAtLeast(0)
             val visible = (size.height / lineHeightPx).toInt() + 2
