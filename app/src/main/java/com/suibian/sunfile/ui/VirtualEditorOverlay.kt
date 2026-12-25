@@ -98,13 +98,14 @@ fun EditorOverlay(
     onCompareRevision: (File, File) -> Unit = { _, _ -> },
     onClose: () -> Unit
 ) {
-    // 8MB 以内统一使用全文虚拟化编辑器；旧分页编辑器仅作为超大文件回退。
-    // 这样旧回退模式也不会再把“只能浏览一页/滚动条只滚一页”暴露给常规文件。
-    if (file.length() <= VIRTUAL_EDITOR_LOAD_LIMIT) {
+    var legacy by remember(file) { mutableStateOf(false) }
+    // 32MB 以内默认使用全文虚拟化编辑器；菜单可切到旧编辑器，超大文件回退旧编辑器。
+    if (!legacy && file.length() <= VIRTUAL_EDITOR_LOAD_LIMIT) {
         VirtualEditorWorkspaceOverlay(
             file = file, origin = origin, initialLine = initialLine, vm = vm, prefs = prefs,
             onEditorPrefs = onEditorPrefs, onSmoothMode = onSmoothMode,
-            onOpenHex = onOpenHex, onCompareRevision = onCompareRevision, onClose = onClose
+            onOpenHex = onOpenHex, onCompareRevision = onCompareRevision,
+            onOpenLegacy = { legacy = true }, onClose = onClose
         )
     } else {
         LegacyEditorOverlay(
