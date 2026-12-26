@@ -1247,6 +1247,7 @@ fun InputDialog(
     label: String,
     initial: String,
     confirmText: String = "确定",
+    allowPath: Boolean = false,
     onConfirm: (String) -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -1263,10 +1264,12 @@ fun InputDialog(
                     onValueChange = { value = it },
                     label = label,
                     modifier = Modifier.fillMaxWidth(),
-                    onDone = { if (value.isNotBlank()) onConfirm(value.trim()) }
+                    onDone = {
+                        if (value.isNotBlank() && (allowPath || !value.contains("/"))) onConfirm(value.trim())
+                    }
                 )
                 Text(
-                    "名称不能为空，且不能包含 /",
+                    if (allowPath) "请输入完整目录路径" else "名称不能为空，且不能包含 /",
                     color = SunColors.TextTertiary,
                     fontSize = 11.sp,
                     modifier = Modifier.padding(top = 8.dp, start = 4.dp)
@@ -1274,7 +1277,9 @@ fun InputDialog(
             }
         },
         confirmButton = {
-            TextButton(onClick = { if (value.isNotBlank() && !value.contains("/")) onConfirm(value.trim()) }) {
+            TextButton(onClick = {
+                if (value.isNotBlank() && (allowPath || !value.contains("/"))) onConfirm(value.trim())
+            }) {
                 Text(confirmText, color = SunColors.Accent, fontSize = 13.sp)
             }
         },
