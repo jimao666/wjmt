@@ -5,18 +5,23 @@ import android.graphics.Paint
 import android.graphics.Typeface
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.viewinterop.AndroidView
+import io.github.rosemoe.sora.lang.styling.Styles
 import io.github.rosemoe.sora.event.SelectionChangeEvent
 import io.github.rosemoe.sora.event.SubscriptionReceipt
 import io.github.rosemoe.sora.text.Content
 import io.github.rosemoe.sora.text.ContentListener
 import io.github.rosemoe.sora.widget.CodeEditor
 import io.github.rosemoe.sora.widget.schemes.EditorColorScheme
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 
 /**
  * 官方 Sora Editor（LGPL-2.1）的 Android View。
@@ -70,6 +75,7 @@ fun SoraCodeEditorView(
     focusRequest: Int = 0,
     plugin: SyntaxPlugin? = null,
     codeColors: CodeColors? = null,
+    lang: Lang = Lang.PLAIN,
     onScrollEdge: (Int) -> Unit = {}
 ) {
     // 读取文档版本，驱动 AndroidView 的 update 在每次文本/选区变化后执行
@@ -81,6 +87,21 @@ fun SoraCodeEditorView(
 
     DisposableEffect(binding) {
         onDispose { binding.dispose() }
+    }
+
+    LaunchedEffect(state, textRevision, plugin?.id) {
+        val p = plugin ?: return@LaunchedEffect
+        val doc = state.document
+        if (doc.length > 600_000) {
+            binding.applyStyles(Styles())
+            return@LaunchedEffect
+        }
+        delay(80)
+        val raw = doc.snapshotText()
+        val styles = withContext(Dispatchers.Default) {
+            runCatching { buildMtSoraStyles(raw, p) }.getOrDefault(Styles())
+        }
+        binding.applyStyles(styles)
     }
 
     AndroidView(
@@ -102,7 +123,8 @@ fun SoraCodeEditorView(
                 focusRequest = focusRequest,
                 textRevision = textRevision,
                 plugin = plugin,
-                codeColors = codeColors
+                codeColors = codeColors,
+                lang = lang
             )
             view.onScrollEdge = { dir -> onScrollEdge(dir) }
         }
@@ -173,6 +195,7 @@ private class SoraBinding {
         v.setHighlightCurrentLine(true)
         v.setHighlightCurrentBlock(true)
         v.setLigatureEnabled(false)
+        v.setHighlightBracketPair(true)
         v.setSoftKeyboardEnabled(true)
         selectionReceipt?.unsubscribe()
         selectionReceipt = v.subscribeEvent(SelectionChangeEvent::class.java) { event, _ ->
@@ -215,7 +238,8 @@ private class SoraBinding {
         focusRequest: Int,
         textRevision: Long,
         plugin: SyntaxPlugin?,
-        codeColors: CodeColors?
+        codeColors: CodeColors?,
+        lang: Lang
     ) {
         val stateChanged = this.state !== state
         this.state = state
@@ -227,7 +251,7 @@ private class SoraBinding {
             currentPluginKey = pluginKey
             if (plugin != null) {
                 colorScheme?.let { MtSoraLanguage.installColors(it, plugin, fallback) }
-                view.setEditorLanguage(MtSoraLanguage(plugin, fallback))
+                view.setEditorLanguage(MtSoraLanguage(plugin, fallback, lang))
             } else {
                 view.setEditorLanguage(null)
             }
@@ -239,7 +263,7 @@ private class SoraBinding {
         val px = fontSizeSp * view.resources.displayMetrics.scaledDensity
         if (view.textSizePx != px) view.textSizePx = px
         if (lastWrap != wrap) {
-            view.setWordwrap(wrap, true)
+            view.setWordwrap(wrap, false)
             lastWrap = wrap
         }
         if (lastLineNumbers != lineNumbers) {
@@ -317,6 +341,17 @@ private class SoraBinding {
     private fun offsetFor(doc: VirtualDocument, line: Int, column: Int): Int {
         val safeLine = line.coerceIn(0, (doc.lineCount - 1).coerceAtLeast(0))
         return (doc.lineStart(safeLine) + column).coerceIn(0, doc.length)
+    }
+
+    fun applyStyles(styles: Styles) {
+        val v = view ?: return
+        runCatching {
+            if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
+                v.setStyles(styles)
+            } else {
+                v.post { runCatching { v.setStyles(styles) } }
+            }
+        }
     }
 
     fun dispose() {
