@@ -1162,8 +1162,18 @@ fun VirtualEditorWorkspaceOverlay(
                             ) {
                                 EditorMenu("批量行操作", Icons.Default.FormatListBulleted) { editToolsOpen = false; batchOpen = true }
                                 EditorMenu("跳转到行", Icons.Default.FormatLineSpacing) { editToolsOpen = false; gotoOpen = true }
-                                EditorMenu("字号 +", Icons.Default.Add) { editToolsOpen = false; fontSize = (fontSize + 1).coerceAtMost(28); onEditorPrefs(fontSize, null, null, null) }
-                                EditorMenu("字号 −", Icons.Default.Remove) { editToolsOpen = false; fontSize = (fontSize - 1).coerceAtLeast(6); onEditorPrefs(fontSize, null, null, null) }
+                                EditorMenu("字号 +", Icons.Default.Add) {
+                                    editToolsOpen = false
+                                    val next = (fontSize + 1).coerceAtMost(28)
+                                    fontSize = next
+                                    onEditorPrefs(next, null, null, null)
+                                }
+                                EditorMenu("字号 −", Icons.Default.Remove) {
+                                    editToolsOpen = false
+                                    val next = (fontSize - 1).coerceAtLeast(6)
+                                    fontSize = next
+                                    onEditorPrefs(next, null, null, null)
+                                }
                                 EditorMenu("上一个位置", Icons.Default.Undo, enabled = session.cursorHistoryIndex > 0) {
                                     editToolsOpen = false; jumpHistory(-1)
                                 }
@@ -1412,6 +1422,7 @@ fun VirtualEditorWorkspaceOverlay(
                             focusRequest = session.focusRequestTick,
                             plugin = effectivePlugin,
                             codeColors = codeColors,
+                            lang = lang,
                             onScrollEdge = { direction ->
                                 val s = session
                                 if (s.paged != null && !s.pageTurning) scope.launch { turnPage(s, direction) }
