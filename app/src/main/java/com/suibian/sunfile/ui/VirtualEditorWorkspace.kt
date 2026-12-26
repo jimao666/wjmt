@@ -95,8 +95,8 @@ import com.suibian.sunfile.ui.editor.CompletionResult
 import com.suibian.sunfile.ui.editor.Lang
 import com.suibian.sunfile.ui.editor.PagedTextStore
 import com.suibian.sunfile.ui.editor.Syntax
+import com.suibian.sunfile.ui.editor.SoraCodeEditorView
 import com.suibian.sunfile.ui.editor.SyntaxPlugins as EditorSyntaxPlugins
-import com.suibian.sunfile.ui.editor.VirtualCodeEditor
 import com.suibian.sunfile.ui.editor.VirtualEditorState
 import com.suibian.sunfile.ui.editor.VirtualSelection
 import com.suibian.sunfile.ui.theme.*
@@ -1423,64 +1423,24 @@ fun VirtualEditorWorkspaceOverlay(
                         } else {
                             emptyList()
                         }
-                        VirtualCodeEditor(
+                        SoraCodeEditorView(
                             state = editor,
                             modifier = Modifier.fillMaxSize(),
-                            textStyle = textStyle,
+                            fontSizeSp = fontSize,
+                            wrap = true,
                             lineNumbers = lineNumbers,
-                            wrap = wrap,
-                            plugin = effectivePlugin,
-                            codeColors = codeColors,
                             initialLine = if (session.paged != null) {
                                 doc.lineOfOffset(doc.selection.caret)
                             } else if (session === sessions.first()) {
                                 (initialLine - 1).coerceAtLeast(0)
                             } else 0,
-                            lineNumberOffset = if (session.paged != null) session.pageStartLine else 0,
-                            onLongPressOffset = { offset ->
-                                selectWordAt(offset)
-                                dragSelectionAnchor = doc.selection.start
-                                selectionMenu = true
-                            },
-                            onDragSelectOffset = { offset ->
-                                val anchor = dragSelectionAnchor
-                                if (anchor >= 0) {
-                                    selectionMenu = true
-                                    editor.setSelection(anchor, offset)
-                                }
-                            },
-                            onCursorAnchor = { cursorAnchor = it },
-                            toggleFoldRequest = foldToggleRequest,
-                            onContentTap = { selectionMenu = false },
-                            onTapInsideSelection = { selectionMenu = true },
-                            onSelectionGesture = { dragging ->
-                                selectionDragging = dragging
-                                if (!dragging) dragSelectionAnchor = -1
-                            },
-                            onHandleDragStart = { handle ->
-                                val sel = doc.selection
-                                handleDragAnchor = when {
-                                    handle == 2 -> -1
-                                    handle == 0 -> sel.end
-                                    else -> sel.start
-                                }
-                                selectionMenu = false
-                            },
-                            onHandleDrag = { offset ->
-                                val anchor = handleDragAnchor
-                                if (anchor == -1) {
-                                    editor.setSelection(offset, offset)
-                                } else if (anchor != null) {
-                                    editor.setSelection(anchor, offset)
-                                }
-                            },
-                            onHandleDragEnd = { handleDragAnchor = null },
+                            focusRequest = session.focusRequestTick,
+                            plugin = effectivePlugin,
+                            codeColors = codeColors,
                             onScrollEdge = { direction ->
                                 val s = session
                                 if (s.paged != null && !s.pageTurning) scope.launch { turnPage(s, direction) }
-                            },
-                            focusRequest = session.focusRequestTick,
-                            searchMatches = searchRanges
+                            }
                         )
                     }
                     val anchor = cursorAnchor
