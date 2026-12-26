@@ -13,6 +13,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -126,6 +127,8 @@ class VirtualFileSession(initialFile: File) {
     var pageStartLine by mutableIntStateOf(0)
     var pagedDirty by mutableStateOf(false)
     var pageTurning by mutableStateOf(false)
+    var focusRequestTick by mutableIntStateOf(0)
+    var syntaxPluginId by mutableStateOf<String?>(null)
     var bookmarks by mutableStateOf(setOf<Int>())
     val cursorHistory = mutableStateListOf<Int>()
     var cursorHistoryIndex by mutableIntStateOf(-1)
@@ -141,8 +144,15 @@ private data class SideTreeItem(
     val expanded: Boolean
 )
 
+private data class SearchHit(
+    val page: Int,
+    val start: Int,
+    val end: Int
+)
+
 private data class CrossHit(
     val session: VirtualFileSession,
+    val page: Int,
     val offset: Int,
     val line: Int,
     val preview: String
@@ -223,7 +233,8 @@ fun VirtualEditorWorkspaceOverlay(
     var findQuery by remember { mutableStateOf("") }
     var replaceQuery by remember { mutableStateOf("") }
     var findIndex by remember { mutableIntStateOf(0) }
-    var matches by remember { mutableStateOf<List<Int>>(emptyList()) }
+    var matches by remember { mutableStateOf<List<SearchHit>>(emptyList()) }
+    var searchEpoch by remember { mutableIntStateOf(0) }
     var gotoOpen by remember { mutableStateOf(false) }
     var batchOpen by remember { mutableStateOf(false) }
     var historyOpen by remember { mutableStateOf(false) }
@@ -264,8 +275,12 @@ fun VirtualEditorWorkspaceOverlay(
     )
 
     val syntaxRevision = EditorSyntaxPlugins.revision
-    val plugin = remember(session.file.name, syntaxRevision) {
-        EditorSyntaxPlugins.specFor(session.file.name)
+    val plugin = remember(session.file.name, session.syntaxPluginId, syntaxRevision) {
+        if (!session.syntaxPluginId.isNullOrEmpty()) {
+            EditorSyntaxPlugins.byId(session.syntaxPluginId!!)
+        } else {
+            EditorSyntaxPlugins.specFor(session.file.name)
+        }
     }
     val effectivePlugin = if (smoothMode) null else plugin
     val textStyle = remember(fontSize) {
@@ -425,7 +440,10 @@ fun VirtualEditorWorkspaceOverlay(
         scope.launch {
             visible = false
             delay(200)
-            sessions.forEach { it.paged?.close(); it.paged = null }
+            sessions.forEach {
+                it.paged?.close(discardSession = it.dirty)
+                it.paged = null
+            }
             vm.reset()
             onClose()
         }
@@ -441,7 +459,7 @@ fun VirtualEditorWorkspaceOverlay(
             closeNow()
             return
         }
-        s.paged?.close()
+        s.paged?.close(discardSession = s.dirty)
         s.paged = null
         sessions.removeAt(idx)
         if (idx < activeIndex) activeIndex--
@@ -508,15 +526,10 @@ fun VirtualEditorWorkspaceOverlay(
         return false
     }
 
-    suspend fun turnPage(s: VirtualFileSession, delta: Int) {
+    suspend fun switchToPage(s: VirtualFileSession, target: Int, anchorBottom: Boolean = false) {
         val store = s.paged ?: return
-        if (s.pageTurning) return
-        if (s.saving) return
-        val target = s.pagedPage + delta
-        if (target !in 0 until store.pageCount) {
-            Toast.makeText(context, if (delta > 0) "这是最后一页" else "这是第一页", Toast.LENGTH_SHORT).show()
-            return
-        }
+        if (s.pageTurning || s.saving) return
+        if (target !in 0 until store.pageCount || target == s.pagedPage) return
         s.pageTurning = true
         try {
             val rev = s.editor.textRevision
@@ -532,8 +545,9 @@ fun VirtualEditorWorkspaceOverlay(
             s.editor.setContent(text)
             s.cleanRevision = s.editor.textRevision
             val docNow = s.editor.document
-            val off = if (delta > 0) 0 else docNow.length
+            val off = if (anchorBottom) docNow.length else 0
             s.editor.setSelection(off, off)
+            s.focusRequestTick++
             selectionMenu = false
             completion = null
             scope.launch {
@@ -545,6 +559,17 @@ fun VirtualEditorWorkspaceOverlay(
         } finally {
             s.pageTurning = false
         }
+    }
+
+    suspend fun turnPage(s: VirtualFileSession, delta: Int) {
+        val store = s.paged ?: return
+        if (s.pageTurning) return
+        val target = s.pagedPage + delta
+        if (target !in 0 until store.pageCount) {
+            Toast.makeText(context, if (delta > 0) "这是最后一页" else "这是第一页", Toast.LENGTH_SHORT).show()
+            return
+        }
+        switchToPage(s, target, anchorBottom = delta < 0)
     }
 
     suspend fun saveSession(s: VirtualFileSession, target: File = s.file): Boolean {
@@ -756,8 +781,118 @@ fun VirtualEditorWorkspaceOverlay(
         if (matches.isEmpty()) return
         val safe = ((index % matches.size) + matches.size) % matches.size
         findIndex = safe
-        val start = matches[safe]
-        editor.setSelection(start, (start + findQuery.length).coerceAtMost(doc.length))
+        val hit = matches[safe]
+        val store = session.paged
+        if (store != null && hit.page != session.pagedPage) {
+            scope.launch {
+                switchToPage(session, hit.page)
+                val length = editor.document.length
+                editor.setSelection(hit.start.coerceIn(0, length), hit.end.coerceIn(0, length))
+                session.focusRequestTick++
+            }
+        } else {
+            val length = editor.document.length
+            editor.setSelection(hit.start.coerceIn(0, length), hit.end.coerceIn(0, length))
+            session.focusRequestTick++
+        }
+    }
+
+    fun replaceCurrentMatch() {
+        if (findQuery.isEmpty() || matches.isEmpty() || findIndex !in matches.indices) return
+        val hit = matches[findIndex]
+        val replacement = replaceQuery
+        fun apply() {
+            val length = editor.document.length
+            val start = hit.start.coerceIn(0, length)
+            val end = hit.end.coerceIn(start, length)
+            editor.replaceRange(
+                start, end, replacement,
+                VirtualSelection(start + replacement.length, start + replacement.length)
+            )
+            findIndex = (findIndex + 1).coerceAtMost((matches.size - 1).coerceAtLeast(0))
+            session.focusRequestTick++
+            searchEpoch++
+        }
+        val store = session.paged
+        if (store != null && hit.page != session.pagedPage) {
+            scope.launch {
+                switchToPage(session, hit.page)
+                apply()
+            }
+        } else {
+            apply()
+        }
+    }
+
+    fun replaceAllMatches() {
+        val query = findQuery
+        if (query.isEmpty()) return
+        val replacement = replaceQuery
+        val store = session.paged
+        if (store == null) {
+            val oldText = snapshot()
+            val sb = StringBuilder()
+            var i = 0
+            var count = 0
+            while (i <= oldText.length - query.length) {
+                val at = oldText.indexOf(query, i, ignoreCase = true)
+                if (at < 0) break
+                sb.append(oldText, i, at).append(replacement)
+                i = at + query.length
+                count++
+            }
+            if (count > 0) {
+                sb.append(oldText, i, oldText.length)
+                editor.replaceRange(0, editor.document.length, sb.toString(), VirtualSelection(0, 0))
+                searchEpoch++
+                Toast.makeText(context, "已替换 $count 处", Toast.LENGTH_SHORT).show()
+            } else {
+                Toast.makeText(context, "没有找到匹配内容", Toast.LENGTH_SHORT).show()
+            }
+            return
+        }
+        val currentPage = session.pagedPage
+        val currentLive = snapshot()
+        scope.launch {
+            val result = withContext(Dispatchers.IO) {
+                var total = 0
+                var newCurrent: String? = null
+                for (page in 0 until store.pageCount) {
+                    val text = if (page == currentPage) currentLive else store.readPage(page)
+                    val sb = StringBuilder()
+                    var i = 0
+                    var count = 0
+                    while (i <= text.length - query.length) {
+                        val at = text.indexOf(query, i, ignoreCase = true)
+                        if (at < 0) break
+                        sb.append(text, i, at).append(replacement)
+                        i = at + query.length
+                        count++
+                    }
+                    if (count > 0) {
+                        sb.append(text, i, text.length)
+                        val newText = sb.toString()
+                        total += count
+                        if (page == currentPage) newCurrent = newText else store.writePage(page, newText)
+                    }
+                }
+                total to newCurrent
+            }
+            val (count, newCurrent) = result
+            if (count > 0) {
+                if (newCurrent != null) {
+                    withContext(Dispatchers.IO) { store.writePage(currentPage, newCurrent) }
+                    session.editor.setContent(newCurrent)
+                    session.cleanRevision = session.editor.textRevision
+                    session.pageStartLine = store.pageStartLine(currentPage)
+                }
+                session.pagedDirty = store.isModified
+                searchEpoch++
+                Toast.makeText(context, "已替换 $count 处", Toast.LENGTH_SHORT).show()
+            } else {
+                Toast.makeText(context, "没有找到匹配内容", Toast.LENGTH_SHORT).show()
+            }
+        }
     }
 
     fun applyCompletion(item: CompletionItem) {
@@ -810,27 +945,45 @@ fun VirtualEditorWorkspaceOverlay(
         session.cursorHistoryIndex = session.cursorHistory.lastIndex
     }
 
-    LaunchedEffect(showFind, findQuery, currentTextRevision, activeIndex) {
+    LaunchedEffect(showFind, findQuery, currentTextRevision, activeIndex, session.paged, session.pagedPage, searchEpoch) {
         if (!showFind || findQuery.isEmpty()) {
             matches = emptyList()
             return@LaunchedEffect
         }
         delay(if (doc.length > 200_000) 220 else 70)
         val query = findQuery
-        val text = snapshot()
-        matches = withContext(Dispatchers.Default) {
-            runCatching {
-                val out = ArrayList<Int>()
-                var i = 0
-                while (i <= text.length - query.length) {
-                    val at = text.indexOf(query, i, ignoreCase = true)
-                    if (at < 0) break
-                    out.add(at)
-                    if (out.size >= 5000) break
-                    i = at + query.length.coerceAtLeast(1)
-                }
-                out
-            }.getOrDefault(emptyList())
+        val store = session.paged
+        if (store != null) {
+            // 跨页搜索：所有页都扫描；当前页用编辑器的未保存文本覆盖
+            val currentPage = session.pagedPage
+            val liveText = snapshot()
+            matches = withContext(Dispatchers.IO) {
+                runCatching {
+                    store.findAll(
+                        query = query,
+                        matchCase = false,
+                        maxResults = 500,
+                        overridePage = currentPage,
+                        overrideText = liveText
+                    ).map { SearchHit(it.page, it.startOffset, it.endOffset) }
+                }.getOrDefault(emptyList())
+            }
+        } else {
+            val text = snapshot()
+            matches = withContext(Dispatchers.Default) {
+                runCatching {
+                    val out = ArrayList<SearchHit>()
+                    var i = 0
+                    while (i <= text.length - query.length) {
+                        val at = text.indexOf(query, i, ignoreCase = true)
+                        if (at < 0) break
+                        out.add(SearchHit(0, at, at + query.length))
+                        if (out.size >= 5000) break
+                        i = at + query.length.coerceAtLeast(1)
+                    }
+                    out
+                }.getOrDefault(emptyList())
+            }
         }
         if (findIndex !in matches.indices) findIndex = 0
     }
@@ -844,28 +997,53 @@ fun VirtualEditorWorkspaceOverlay(
         crossSearching = true
         delay(80)
         val query = crossQuery
-        val snapshot = sessions.map { it to it.editor.document.snapshotText() }
-        val hits = withContext(Dispatchers.Default) {
+        val entries = sessions.map { s ->
+            Triple(s, s.paged, s.editor.document.snapshotText())
+        }
+        val hits = withContext(Dispatchers.IO) {
             runCatching {
                 val out = ArrayList<CrossHit>()
-                for ((s, text) in snapshot) {
-                    var i = 0
-                    var count = 0
-                    while (i <= text.length - query.length && out.size < 500 && count < 120) {
-                        val at = text.indexOf(query, i, ignoreCase = true)
-                        if (at < 0) break
-                        val line = text.substring(0, at).count { it == '\n' }
-                        val lineStart = text.lastIndexOf('\n', (at - 1).coerceAtLeast(0)).let { if (at == 0) 0 else if (it < 0) 0 else it + 1 }
-                        val lineEnd = text.indexOf('\n', at).let { if (it < 0) text.length else it }
-                        val preview = text.substring(
-                            lineStart.coerceAtLeast(0),
-                            lineEnd.coerceAtMost(text.length)
-                        ).trim().take(120)
-                        out.add(CrossHit(s, at, line, preview))
-                        count++
-                        i = at + query.length.coerceAtLeast(1)
-                    }
+                for ((s, store, text) in entries) {
                     if (out.size >= 500) break
+                    if (store != null) {
+                        val currentPage = s.pagedPage
+                        val pageHits = store.findAll(
+                            query = query,
+                            matchCase = false,
+                            maxResults = 120,
+                            overridePage = currentPage,
+                            overrideText = text
+                        )
+                        for (m in pageHits) {
+                            if (out.size >= 500) break
+                            out.add(
+                                CrossHit(
+                                    session = s,
+                                    page = m.page,
+                                    offset = m.startOffset,
+                                    line = store.pageStartLine(m.page) + m.startLine,
+                                    preview = m.snippet
+                                )
+                            )
+                        }
+                    } else {
+                        var i = 0
+                        var count = 0
+                        while (i <= text.length - query.length && out.size < 500 && count < 120) {
+                            val at = text.indexOf(query, i, ignoreCase = true)
+                            if (at < 0) break
+                            val line = text.substring(0, at).count { it == '\n' }
+                            val lineStart = if (at == 0) 0 else text.lastIndexOf('\n', at - 1).let { if (it < 0) 0 else it + 1 }
+                            val lineEnd = text.indexOf('\n', at).let { if (it < 0) text.length else it }
+                            val preview = text.substring(
+                                lineStart.coerceAtLeast(0),
+                                lineEnd.coerceAtMost(text.length)
+                            ).trim().take(120)
+                            out.add(CrossHit(s, 0, at, line, preview))
+                            count++
+                            i = at + query.length.coerceAtLeast(1)
+                        }
+                    }
                 }
                 out
             }.getOrDefault(emptyList())
@@ -1055,6 +1233,16 @@ fun VirtualEditorWorkspaceOverlay(
                                     menuOpen = false
                                     onOpenLegacy()
                                 }
+                                if (session.paged != null) {
+                                    EditorMenu("上一页", Icons.Default.KeyboardArrowLeft) {
+                                        menuOpen = false
+                                        scope.launch { turnPage(session, -1) }
+                                    }
+                                    EditorMenu("下一页", Icons.Default.KeyboardArrowRight) {
+                                        menuOpen = false
+                                        scope.launch { turnPage(session, 1) }
+                                    }
+                                }
                                 EditorMenu("格式化文档", Icons.Default.Code) {
                                     menuOpen = false
                                     val formatted = when (lang) {
@@ -1131,38 +1319,6 @@ fun VirtualEditorWorkspaceOverlay(
                         }
                     }
 
-                    if (session.paged != null) {
-                        val store = session.paged!!
-                        Row(
-                            Modifier.fillMaxWidth().height(28.dp).background(SunColors.Surface1)
-                                .padding(horizontal = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            TextButton(
-                                onClick = { scope.launch { turnPage(session, -1) } },
-                                enabled = !session.pageTurning && session.pagedPage > 0,
-                                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp, vertical = 0.dp)
-                            ) { Text("上一页", color = SunColors.TextSecondary, fontSize = 11.sp) }
-                            Text(
-                                "${session.pagedPage + 1} / ${session.pagedPageCount} 页",
-                                color = SunColors.Accent,
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Medium
-                            )
-                            TextButton(
-                                onClick = { scope.launch { turnPage(session, 1) } },
-                                enabled = !session.pageTurning && session.pagedPage + 1 < session.pagedPageCount,
-                                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp, vertical = 0.dp)
-                            ) { Text("下一页", color = SunColors.TextSecondary, fontSize = 11.sp) }
-                            Spacer(Modifier.weight(1f))
-                            Text(
-                                "全局第 ${session.pageStartLine + 1} 行起 · ${store.pageChars / 1024}KB/页",
-                                color = SunColors.TextTertiary,
-                                fontSize = 9.5.sp
-                            )
-                        }
-                    }
-
                     Row(
                         Modifier.fillMaxWidth().height(24.dp).background(SunColors.Surface1).padding(horizontal = 12.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -1173,7 +1329,9 @@ fun VirtualEditorWorkspaceOverlay(
                         val globalLineOffset = if (session.paged != null) session.pageStartLine else 0
                         val caretLine = globalLineOffset + localCaretLine + 1
                         val caretColumn = sel.caret - doc.lineStart(localCaretLine) + 1
-                        val totalLines = session.paged?.totalLineCount() ?: doc.lineCount
+                        val totalLines = session.paged?.let { store ->
+                            store.totalLineCount() + ((doc.lineCount - 1) - store.lineCountOfPage(session.pagedPage))
+                        }?.coerceAtLeast(1) ?: doc.lineCount
                         Text(
                             "$caretLine:$caretColumn   $totalLines 行   ${session.newline}   ${doc.length} 字符",
                             color = SunColors.TextTertiary,
@@ -1257,6 +1415,12 @@ fun VirtualEditorWorkspaceOverlay(
                     } else if (session.error != null) {
                         Text(session.error ?: "读取失败", color = SunColors.TextSecondary, fontSize = 13.sp, modifier = Modifier.align(Alignment.Center))
                     } else {
+                        val searchPage = session.paged?.let { session.pagedPage } ?: 0
+                        val searchRanges = if (showFind) {
+                            matches.filter { it.page == searchPage }.map { it.start until it.end }
+                        } else {
+                            emptyList()
+                        }
                         VirtualCodeEditor(
                             state = editor,
                             modifier = Modifier.fillMaxSize(),
@@ -1288,17 +1452,28 @@ fun VirtualEditorWorkspaceOverlay(
                             onContentTap = { selectionMenu = false },
                             onHandleDragStart = { handle ->
                                 val sel = doc.selection
-                                handleDragAnchor = if (handle == 0) sel.end else sel.start
+                                handleDragAnchor = when {
+                                    handle == 2 -> -1
+                                    handle == 0 -> sel.end
+                                    else -> sel.start
+                                }
                                 selectionMenu = false
                             },
                             onHandleDrag = { offset ->
-                                handleDragAnchor?.let { anchor -> editor.setSelection(anchor, offset) }
+                                val anchor = handleDragAnchor
+                                if (anchor == -1) {
+                                    editor.setSelection(offset, offset)
+                                } else if (anchor != null) {
+                                    editor.setSelection(anchor, offset)
+                                }
                             },
                             onHandleDragEnd = { handleDragAnchor = null },
                             onScrollEdge = { direction ->
                                 val s = session
                                 if (s.paged != null && !s.pageTurning) scope.launch { turnPage(s, direction) }
-                            }
+                            },
+                            focusRequest = session.focusRequestTick,
+                            searchMatches = searchRanges
                         )
                     }
                     val anchor = cursorAnchor
@@ -1441,40 +1616,12 @@ fun VirtualEditorWorkspaceOverlay(
                                     )
                                 }
                                 Spacer(Modifier.width(6.dp))
-                                TextButton(onClick = {
-                                    if (findQuery.isNotEmpty() && matches.isNotEmpty() && findIndex in matches.indices) {
-                                        val start = matches[findIndex]
-                                        if (start >= 0 && start + findQuery.length <= doc.length) {
-                                            editor.replaceRange(
-                                                start, start + findQuery.length, replaceQuery,
-                                                VirtualSelection(start + replaceQuery.length, start + replaceQuery.length)
-                                            )
-                                            findIndex = (findIndex + 1).coerceAtMost((matches.size - 1).coerceAtLeast(0))
-                                        }
-                                    }
-                                }) { Text("替换", color = SunColors.Accent, fontSize = 12.sp) }
-                                TextButton(onClick = {
-                                    if (findQuery.isNotEmpty()) {
-                                        val query = findQuery
-                                        val replacement = replaceQuery
-                                        val oldText = snapshot()
-                                        val sb = StringBuilder()
-                                        var i = 0
-                                        var count = 0
-                                        while (i <= oldText.length - query.length) {
-                                            val at = oldText.indexOf(query, i, ignoreCase = true)
-                                            if (at < 0) break
-                                            sb.append(oldText, i, at).append(replacement)
-                                            i = at + query.length
-                                            count++
-                                        }
-                                        if (count > 0) {
-                                            sb.append(oldText, i, oldText.length)
-                                            editor.replaceRange(0, doc.length, sb.toString(), VirtualSelection(0, 0))
-                                            Toast.makeText(context, "已替换 $count 处", Toast.LENGTH_SHORT).show()
-                                        }
-                                    }
-                                }) { Text("全部替换", color = SunColors.Accent, fontSize = 12.sp) }
+                                TextButton(onClick = { replaceCurrentMatch() }) {
+                                    Text("替换", color = SunColors.Accent, fontSize = 12.sp)
+                                }
+                                TextButton(onClick = { replaceAllMatches() }) {
+                                    Text("全部替换", color = SunColors.Accent, fontSize = 12.sp)
+                                }
                             }
                         }
                     }
@@ -1701,36 +1848,49 @@ fun VirtualEditorWorkspaceOverlay(
             shape = SunShapes.Dialog,
             title = { Text("语法", color = SunColors.TextPrimary, fontSize = 16.sp) },
             text = {
-                Column(Modifier.heightIn(max = 360.dp)) {
-                    Text(
-                        "当前：${plugin?.name ?: lang.label}",
-                        color = SunColors.Accent,
-                        fontSize = 12.5.sp,
-                        fontWeight = FontWeight.Medium
-                    )
-                    Spacer(Modifier.height(6.dp))
-                    Text("已加载插件：${plugins.size} 个", color = SunColors.TextTertiary, fontSize = 10.5.sp)
-                    LazyColumn(Modifier.weight(1f, fill = false).heightIn(max = 260.dp)) {
-                        items(count = plugins.size) { i ->
-                            val p = plugins[i]
+                Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState())) {
+                    Row(
+                        Modifier.fillMaxWidth().clickable {
+                            session.syntaxPluginId = null
+                            syntaxInfoOpen = false
+                        }.padding(vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        RadioButton(
+                            selected = session.syntaxPluginId.isNullOrEmpty(),
+                            onClick = { session.syntaxPluginId = null; syntaxInfoOpen = false }
+                        )
+                        Text(
+                            "自动（按文件扩展名）",
+                            color = if (session.syntaxPluginId.isNullOrEmpty()) SunColors.Accent else SunColors.TextPrimary,
+                            fontSize = 13.sp
+                        )
+                    }
+                    plugins.forEach { syntax ->
+                        Row(
+                            Modifier.fillMaxWidth().clickable {
+                                session.syntaxPluginId = syntax.id
+                                syntaxInfoOpen = false
+                            }.padding(vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            RadioButton(
+                                selected = session.syntaxPluginId == syntax.id,
+                                onClick = { session.syntaxPluginId = syntax.id; syntaxInfoOpen = false }
+                            )
                             Text(
-                                p.name,
-                                color = SunColors.TextSecondary,
-                                fontSize = 11.5.sp,
-                                modifier = Modifier.padding(vertical = 4.dp)
+                                "MT · ${syntax.name}",
+                                color = if (session.syntaxPluginId == syntax.id) SunColors.Accent else SunColors.TextPrimary,
+                                fontSize = 13.sp
                             )
                         }
                     }
                 }
             },
             confirmButton = {
-                TextButton(onClick = {
-                    EditorSyntaxPlugins.reload(context)
-                    Toast.makeText(context, "正在重新加载语法插件", Toast.LENGTH_SHORT).show()
-                }) { Text("重新加载", color = SunColors.Accent, fontSize = 13.sp) }
-            },
-            dismissButton = {
-                TextButton(onClick = { syntaxInfoOpen = false }) { Text("关闭", color = SunColors.TextSecondary, fontSize = 13.sp) }
+                TextButton(onClick = { syntaxInfoOpen = false }) {
+                    Text("关闭", color = SunColors.Accent, fontSize = 13.sp)
+                }
             }
         )
     }
@@ -1880,13 +2040,27 @@ fun VirtualEditorWorkspaceOverlay(
                                 Modifier.fillMaxWidth().clickable {
                                     val idx = sessions.indexOf(hit.session)
                                     if (idx >= 0) {
-                                        activeIndex = idx
-                                        val target = hit.session.editor
-                                        target.setSelection(
-                                            hit.offset.coerceIn(0, target.document.length),
-                                            (hit.offset + crossQuery.length).coerceIn(0, target.document.length)
-                                        )
                                         crossSearchOpen = false
+                                        val store = hit.session.paged
+                                        val applyHit = {
+                                            activeIndex = idx
+                                            val target = hit.session.editor
+                                            val length = target.document.length
+                                            target.setSelection(
+                                                hit.offset.coerceIn(0, length),
+                                                (hit.offset + crossQuery.length).coerceIn(0, length)
+                                            )
+                                            hit.session.focusRequestTick++
+                                        }
+                                        if (store != null && hit.page != hit.session.pagedPage) {
+                                            scope.launch {
+                                                activeIndex = idx
+                                                switchToPage(hit.session, hit.page)
+                                                applyHit()
+                                            }
+                                        } else {
+                                            applyHit()
+                                        }
                                     }
                                 }.padding(vertical = 6.dp, horizontal = 4.dp)
                             ) {
