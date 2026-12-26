@@ -1,0 +1,255 @@
+package com.suibian.sunfile.ui.editor
+
+import java.io.BufferedReader
+import java.io.BufferedWriter
+import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
+import java.io.InputStreamReader
+import java.io.OutputStreamWriter
+import java.nio.charset.Charset
+import java.util.UUID
+
+/**
+ * 按 MP-Manager 的 PagedTextFile 思路实现的大文件分页存储。
+ *
+ * - 源文件只在首次打开时顺序读一遍，按字符数切成行对齐的页文件；
+ * - 内存只保留当前页和相邻页的 LRU 缓存（默认 3 页）；
+ * - 编辑只把当前页写回页文件，保存时再顺序拼接成目标文件；
+ * - 原始文件在保存前绝不重写。
+ */
+class PagedTextStore private constructor(
+    val sessionDir: File,
+    private val pagesDir: File,
+    val pageChars: Int,
+    val encoding: String,
+    var newline: String,
+    private val pageFiles: ArrayList<File>,
+    private val pageLineCounts: ArrayList<Int>,
+    private val pageStartLines: ArrayList<Int>
+) {
+    private val cache = object : LinkedHashMap<Int, String>(4, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Int, String>?): Boolean =
+            size > CACHE_PAGES
+    }
+
+    private val modifiedPages = HashSet<Int>()
+    private var closed = false
+
+    val pageCount: Int get() = pageFiles.size
+    val isModified: Boolean get() = modifiedPages.isNotEmpty()
+
+    @Synchronized
+    fun pageStartLine(index: Int): Int {
+        val i = index.coerceIn(0, pageStartLines.lastIndex.coerceAtLeast(0))
+        return pageStartLines.getOrElse(i) { 0 }
+    }
+
+    @Synchronized
+    fun lineCountOfPage(index: Int): Int =
+        pageLineCounts.getOrElse(index.coerceIn(0, pageLineCounts.lastIndex.coerceAtLeast(0))) { 0 }
+
+    @Synchronized
+    fun totalLineCount(): Int =
+        if (pageCount == 0) 1 else pageStartLines.last() + pageLineCounts.last() + 1
+
+    /** 全局行号 -> 页号与页内行号。 */
+    @Synchronized
+    fun locateLine(globalLine: Int): Pair<Int, Int> {
+        if (pageCount <= 0) return 0 to 0
+        var lo = 0
+        var hi = pageCount - 1
+        while (lo < hi) {
+            val mid = (lo + hi + 1) ushr 1
+            if (pageStartLines[mid] <= globalLine) lo = mid else hi = mid - 1
+        }
+        return lo to (globalLine - pageStartLines[lo]).coerceAtLeast(0)
+    }
+
+    @Synchronized
+    fun readPage(index: Int): String {
+        val i = index.coerceIn(0, pageCount - 1)
+        cache[i]?.let { return it }
+        val file = pageFiles[i]
+        val text = runCatching { file.readText(Charsets.UTF_8) }.getOrDefault("")
+            .replace("\r\n", "\n")
+        cache[i] = text
+        return text
+    }
+
+    @Synchronized
+    fun prefetch(index: Int) {
+        if (index in 0 until pageCount && !cache.containsKey(index)) readPage(index)
+    }
+
+    @Synchronized
+    fun writePage(index: Int, textIn: String) {
+        val i = index.coerceIn(0, pageCount - 1)
+        val text = textIn.replace("\r\n", "\n")
+        val file = pageFiles[i]
+        val parent = file.parentFile
+        if (parent != null && !parent.exists()) parent.mkdirs()
+        file.writeText(text, Charsets.UTF_8)
+        cache[i] = text
+        val newLines = text.count { it == '\n' }
+        val oldLines = pageLineCounts[i]
+        if (newLines != oldLines) {
+            val delta = newLines - oldLines
+            pageLineCounts[i] = newLines
+            var j = i + 1
+            while (j < pageStartLines.size) {
+                pageStartLines[j] += delta
+                j++
+            }
+        }
+        modifiedPages.add(i)
+    }
+
+    /** 保存为新文件：按原编码顺序拼接，保存完成前不覆盖源文件。 */
+    fun saveTo(target: File, targetEncoding: String = encoding, targetNewline: String = newline) {
+        val parent = target.parentFile
+        if (parent != null && !parent.exists()) parent.mkdirs()
+        val cs = runCatching { Charset.forName(targetEncoding) }.getOrDefault(Charsets.UTF_8)
+        val crlf = targetNewline.equals("CRLF", ignoreCase = true)
+        BufferedWriter(OutputStreamWriter(FileOutputStream(target), cs), 64 * 1024).use { out ->
+            for (i in 0 until pageCount) {
+                val text = synchronized(this) { readPage(i) }
+                if (crlf) {
+                    var i0 = 0
+                    while (i0 < text.length) {
+                        val c = text[i0]
+                        if (c == '\n') out.write("\r\n") else out.write(c.code)
+                        i0++
+                    }
+                } else {
+                    out.write(text)
+                }
+            }
+            out.flush()
+        }
+        synchronized(this) { modifiedPages.clear() }
+    }
+
+    @Synchronized
+    fun close() {
+        if (closed) return
+        closed = true
+        cache.clear()
+        runCatching { sessionDir.deleteRecursively() }
+    }
+
+    private fun addPage(text: String): Int {
+        val index = pageFiles.size
+        val file = File(pagesDir, "p$index.txt")
+        file.writeText(text, Charsets.UTF_8)
+        pageFiles.add(file)
+        val lines = text.count { it == '\n' }
+        pageLineCounts.add(lines)
+        val start = if (index == 0) 0 else pageStartLines[index - 1] + pageLineCounts[index - 1]
+        pageStartLines.add(start)
+        cache[index] = text
+        return index
+    }
+
+    companion object {
+        const val CACHE_PAGES = 3
+        const val DEFAULT_PAGE_CHARS = 256 * 1024
+
+        fun create(
+            source: File,
+            cacheRoot: File,
+            encoding: String,
+            pageChars: Int = DEFAULT_PAGE_CHARS
+        ): PagedTextStore {
+            require(source.isFile) { "源文件不存在" }
+            val charset = runCatching { Charset.forName(encoding) }.getOrDefault(Charsets.UTF_8)
+            val sessionDir = File(File(cacheRoot, "paged_editor"), UUID.randomUUID().toString())
+            val pagesDir = File(sessionDir, "pages").apply { mkdirs() }
+            val store = PagedTextStore(
+                sessionDir = sessionDir,
+                pagesDir = pagesDir,
+                pageChars = pageChars.coerceAtLeast(4 * 1024),
+                encoding = charset.name(),
+                newline = "LF",
+                pageFiles = ArrayList(),
+                pageLineCounts = ArrayList(),
+                pageStartLines = ArrayList()
+            )
+            store.splitSource(source, charset)
+            return store
+        }
+    }
+
+    private fun splitSource(source: File, charset: Charset) {
+        val page = StringBuilder()
+        var crlf = false
+        var pendingCR = false
+        var first = true
+        val reader = BufferedReader(InputStreamReader(FileInputStream(source), charset), 64 * 1024)
+        val buf = CharArray(64 * 1024)
+        fun flushFull() {
+            while (page.length >= pageChars) {
+                var split = -1
+                var i = page.length - 1
+                while (i >= 0) {
+                    if (page[i] == '\n') {
+                        // 尽量在页上限附近的行边界切，避免把一行切死
+                        if (i + 1 <= pageChars + 4096) {
+                            split = i + 1
+                            break
+                        }
+                    }
+                    i--
+                }
+                if (split <= 0) {
+                    split = pageChars
+                    if (split > 0 && split < page.length && page[split - 1].isHighSurrogate() &&
+                        page[split].isLowSurrogate()
+                    ) split--
+                    if (split <= 0) split = pageChars
+                }
+                val part = page.substring(0, split)
+                page.delete(0, split)
+                addPage(part)
+            }
+        }
+        reader.use { r ->
+            while (true) {
+                val n = r.read(buf)
+                if (n < 0) break
+                var idx = 0
+                while (idx < n) {
+                    var c = buf[idx]
+                    idx++
+                    if (first) {
+                        first = false
+                        if (c == '\uFEFF') continue
+                    }
+                    if (pendingCR) {
+                        pendingCR = false
+                        if (c == '\n') {
+                            page.append('\n')
+                            crlf = true
+                            flushFull()
+                            continue
+                        } else {
+                            page.append('\r')
+                        }
+                    }
+                    if (c == '\r') {
+                        pendingCR = true
+                    } else if (c == '\n') {
+                        page.append('\n')
+                        flushFull()
+                    } else {
+                        page.append(c)
+                    }
+                    if (page.length >= pageChars) flushFull()
+                }
+            }
+        }
+        if (pendingCR) page.append('\r')
+        if (page.isNotEmpty() || pageFiles.isEmpty()) addPage(page.toString())
+        newline = if (crlf) "CRLF" else "LF"
+    }
+}
