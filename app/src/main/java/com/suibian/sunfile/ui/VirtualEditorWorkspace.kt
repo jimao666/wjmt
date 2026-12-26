@@ -118,6 +118,7 @@ class VirtualFileSession(initialFile: File) {
     var cleanRevision by mutableLongStateOf(0L)
     var totalBytes by mutableStateOf(0L)
     var revisionCount by mutableIntStateOf(0)
+    var placeholder by mutableStateOf(false)
     var bookmarks by mutableStateOf(setOf<Int>())
     val cursorHistory = mutableStateListOf<Int>()
     var cursorHistoryIndex by mutableIntStateOf(-1)
@@ -141,6 +142,7 @@ private data class CrossHit(
 )
 
 internal const val VIRTUAL_EDITOR_LOAD_LIMIT = 32L * 1024 * 1024
+private const val MAX_CLIPBOARD_CHARS = 200_000
 private const val VIRTUAL_EDITOR_CHUNK_BYTES = 1024 * 1024
 
 private fun buildSideTree(root: File, expanded: Set<String>, limit: Int = 3000): List<SideTreeItem> {
@@ -239,6 +241,8 @@ fun VirtualEditorWorkspaceOverlay(
     var selectionMoreOpen by remember { mutableStateOf(false) }
     var foldToggleRequest by remember { mutableIntStateOf(0) }
     var syntaxInfoOpen by remember { mutableStateOf(false) }
+    var fileActionTarget by remember { mutableStateOf<File?>(null) }
+    var treeMenuPath by remember { mutableStateOf<String?>(null) }
     var compPanelSize by remember { mutableStateOf(IntSize.Zero) }
     var selectionMenuSize by remember { mutableStateOf(IntSize.Zero) }
     val density = LocalDensity.current
@@ -323,7 +327,18 @@ fun VirtualEditorWorkspaceOverlay(
         }
     }
 
+    fun placeholderSession(): VirtualFileSession = VirtualFileSession(rootDir).also {
+        it.placeholder = true
+        it.loading = false
+    }
+
     fun openFile(f: File) {
+        // 占位空会话在打开真实文件时移除
+        val placeholderIdx = sessions.indexOfFirst { it.placeholder }
+        if (placeholderIdx >= 0) {
+            sessions.removeAt(placeholderIdx)
+            if (activeIndex >= sessions.size) activeIndex = (sessions.size - 1).coerceAtLeast(0)
+        }
         val existing = sessions.indexOfFirst { it.file.absolutePath == f.absolutePath }
         if (existing >= 0) {
             activeIndex = existing
@@ -368,6 +383,24 @@ fun VirtualEditorWorkspaceOverlay(
 
     fun requestCloseTab(s: VirtualFileSession) {
         if (s.dirty) closeTarget = s else closeTab(s)
+    }
+
+    fun removeSessionForFile(deletedPath: String) {
+        val affected = sessions.filter {
+            !it.placeholder && (it.file.absolutePath == deletedPath || it.file.absolutePath.startsWith(deletedPath + File.separator))
+        }
+        if (affected.isEmpty()) return
+        val activeSession = sessions.getOrNull(activeIndex)
+        sessions.removeAll { it in affected }
+        if (sessions.isEmpty()) {
+            sessions.add(placeholderSession())
+            activeIndex = 0
+        } else {
+            val keep = activeSession?.takeIf { it !in affected }
+            activeIndex = if (keep != null) sessions.indexOf(keep).coerceAtLeast(0) else 0
+        }
+        selectionMenu = false
+        completion = null
     }
 
     suspend fun saveSession(s: VirtualFileSession, target: File = s.file): Boolean {
@@ -452,15 +485,25 @@ fun VirtualEditorWorkspaceOverlay(
     }
 
     fun copySelection() {
+        val sel = doc.selection
+        if (sel.start >= sel.end) return
+        if (sel.end - sel.start > MAX_CLIPBOARD_CHARS) {
+            Toast.makeText(context, "选中内容超过 ${MAX_CLIPBOARD_CHARS / 10_000} 万字符，无法复制", Toast.LENGTH_SHORT).show()
+            return
+        }
         val text = selectedText()
-        if (text.isEmpty()) return
         clipboard.setPrimaryClip(ClipData.newPlainText("text", text))
         Toast.makeText(context, "已复制", Toast.LENGTH_SHORT).show()
     }
 
     fun cutSelection() {
+        val sel = doc.selection
+        if (sel.start >= sel.end) return
+        if (sel.end - sel.start > MAX_CLIPBOARD_CHARS) {
+            Toast.makeText(context, "选中内容超过 ${MAX_CLIPBOARD_CHARS / 10_000} 万字符，无法剪切", Toast.LENGTH_SHORT).show()
+            return
+        }
         val text = selectedText()
-        if (text.isEmpty()) return
         clipboard.setPrimaryClip(ClipData.newPlainText("text", text))
         editor.replaceSelection("")
         Toast.makeText(context, "已剪切", Toast.LENGTH_SHORT).show()
@@ -473,6 +516,12 @@ fun VirtualEditorWorkspaceOverlay(
     }
 
     fun translateSelection() {
+        val sel = doc.selection
+        if (sel.start >= sel.end) return
+        if (sel.end - sel.start > MAX_CLIPBOARD_CHARS) {
+            Toast.makeText(context, "选中内容过大，无法翻译", Toast.LENGTH_SHORT).show()
+            return
+        }
         val text = selectedText()
         if (text.isEmpty()) return
         val send = Intent(Intent.ACTION_PROCESS_TEXT).apply {
@@ -486,6 +535,12 @@ fun VirtualEditorWorkspaceOverlay(
     }
 
     fun openXiaoji() {
+        val sel = doc.selection
+        if (sel.start >= sel.end) return
+        if (sel.end - sel.start > MAX_CLIPBOARD_CHARS) {
+            Toast.makeText(context, "选中内容过大，无法发送到小记助手", Toast.LENGTH_SHORT).show()
+            return
+        }
         val text = selectedText()
         if (text.isEmpty()) return
         selectionMenu = false
@@ -684,6 +739,11 @@ fun VirtualEditorWorkspaceOverlay(
             completion = null
             return@LaunchedEffect
         }
+        // 超大文件不在每次输入后复制整篇文本做补全索引，避免主线程快照造成卡顿。
+        if (doc.length > 500_000 || doc.lineCount > 20_000) {
+            completion = null
+            return@LaunchedEffect
+        }
         delay(90)
         val revAt = editor.textRevision
         val caret = sel.caret
@@ -733,7 +793,7 @@ fun VirtualEditorWorkspaceOverlay(
                         Column(Modifier.weight(1f)) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Text(
-                                    session.file.name,
+                                    if (session.placeholder) "未打开文件" else session.file.name,
                                     color = SunColors.TextPrimary,
                                     fontSize = 15.sp,
                                     fontWeight = FontWeight.Medium,
@@ -746,7 +806,7 @@ fun VirtualEditorWorkspaceOverlay(
                                 }
                             }
                             Text(
-                                session.file.parent ?: "",
+                                if (session.placeholder) "从左侧文件树选择文件" else (session.file.parent ?: ""),
                                 color = SunColors.TextTertiary,
                                 fontSize = 9.5.sp,
                                 maxLines = 1,
@@ -760,7 +820,7 @@ fun VirtualEditorWorkspaceOverlay(
                         EditorIcon(Icons.Default.Redo, "重做", enabled = remember(currentRevision) { doc.canRedo }) { editor.redo() }
                         SaveButton(
                             saving = session.saving,
-                            enabled = !session.loading,
+                            enabled = !session.loading && !session.placeholder,
                             burstKey = 0,
                             onSave = { scope.launch { saveSession(session) } }
                         )
@@ -867,12 +927,14 @@ fun VirtualEditorWorkspaceOverlay(
 
                     // 多文件标签栏：文件名无底色；点击文件名切换，× 关闭；
                     // 未保存动态圆点在名称前，当前文件用下方强调线标记。
+                    val visibleTabIndices = sessions.indices.filter { !sessions[it].placeholder }
                     LazyRow(
                         Modifier.fillMaxWidth().height(32.dp).topBarBackground(),
                         contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 6.dp),
                         horizontalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
-                        items(count = sessions.size, key = { sessions[it].file.absolutePath }) { i ->
+                        items(count = visibleTabIndices.size, key = { sessions[visibleTabIndices[it]].file.absolutePath }) { pos ->
+                            val i = visibleTabIndices[pos]
                             val s = sessions[i]
                             val active = i == activeIndex
                             val tabDirty = s.dirty
@@ -1000,7 +1062,9 @@ fun VirtualEditorWorkspaceOverlay(
                     val paneH = with(density) { maxHeight.toPx() }
                     val gap = with(density) { 8.dp.toPx() }
                     val linePx = with(density) { (fontSize * 1.55f).sp.toPx() }
-                    if (session.loading) {
+                    if (session.placeholder) {
+                        Text("从左侧文件树选择或新建文件开始编辑", color = SunColors.TextTertiary, fontSize = 13.sp, modifier = Modifier.align(Alignment.Center))
+                    } else if (session.loading) {
                         CircularProgressIndicator(Modifier.align(Alignment.Center).size(22.dp), color = SunColors.Accent, strokeWidth = 2.dp)
                     } else if (session.error != null) {
                         Text(session.error ?: "读取失败", color = SunColors.TextSecondary, fontSize = 13.sp, modifier = Modifier.align(Alignment.Center))
@@ -1027,7 +1091,8 @@ fun VirtualEditorWorkspaceOverlay(
                                 }
                             },
                             onCursorAnchor = { cursorAnchor = it },
-                            toggleFoldRequest = foldToggleRequest
+                            toggleFoldRequest = foldToggleRequest,
+                            onContentTap = { selectionMenu = false }
                         )
                     }
                     val anchor = cursorAnchor
@@ -1061,7 +1126,7 @@ fun VirtualEditorWorkspaceOverlay(
                             CompletionDoc(comp.items.firstOrNull())
                         }
                     }
-                    if (selectionMenu && anchor != null && !doc.selection.collapsed) {
+                    if (selectionMenu && anchor != null) {
                         Row(
                             Modifier.align(Alignment.TopStart)
                                 .onSizeChanged { selectionMenuSize = it }
@@ -1238,7 +1303,7 @@ fun VirtualEditorWorkspaceOverlay(
                 }
 
                 if (showSymbolBar) {
-                    val symbols = listOf("{", "}", "[", "]", "(", ")", "<", ">", "=", "\"", "'", ";", ":", ".", ",", "+", "-", "*", "/", "|", "&", "_", "!", "?", "\n")
+                    val symbols = listOf("\n", "{", "}", "[", "]", "(", ")", "<", ">", "=", "\"", "'", ";", ":", ".", ",", "+", "-", "*", "/", "|", "&", "_", "!", "?")
                     LazyRow(
                         modifier = Modifier.fillMaxWidth().background(Color.White).padding(vertical = 2.dp),
                         contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 4.dp),
@@ -1289,12 +1354,14 @@ fun VirtualEditorWorkspaceOverlay(
                             }
                         }
                         Text("已打开", color = SunColors.TextTertiary, fontSize = 10.sp, modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp))
+                        val openVisible = sessions.indices.filter { !sessions[it].placeholder }
                         LazyRow(
                             Modifier.fillMaxWidth().padding(bottom = 4.dp),
                             contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 10.dp),
                             horizontalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
-                            items(count = sessions.size, key = { sessions[it].file.absolutePath }) { i ->
+                            items(count = openVisible.size, key = { sessions[openVisible[it]].file.absolutePath }) { pos ->
+                                val i = openVisible[pos]
                                 val s = sessions[i]
                                 val active = i == activeIndex
                                 Row(
@@ -1325,46 +1392,80 @@ fun VirtualEditorWorkspaceOverlay(
                             items(count = treeItems.size, key = { treeItems[it].file.absolutePath }) { i ->
                                 val item = treeItems[i]
                                 Row(
-                                    Modifier.fillMaxWidth().clickable {
-                                        if (item.isDir) {
-                                            expandedDirs = if (item.file.absolutePath in expandedDirs) {
-                                                expandedDirs - item.file.absolutePath
-                                            } else {
-                                                expandedDirs + item.file.absolutePath
-                                            }
-                                        } else {
-                                            openFile(item.file)
-                                        }
-                                    }.padding(start = (10 + item.depth * 14).dp, top = 5.dp, bottom = 5.dp, end = 8.dp),
+                                    Modifier.fillMaxWidth().padding(start = (10 + item.depth * 14).dp, end = 2.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Icon(
-                                        if (item.isDir) {
-                                            if (item.expanded) Icons.Outlined.FolderOpen else Icons.Outlined.Folder
-                                        } else {
-                                            Icons.Default.InsertDriveFile
-                                        },
-                                        null,
-                                        tint = if (item.isDir) SunColors.Folder else SunColors.TextTertiary,
-                                        modifier = Modifier.size(15.dp)
-                                    )
-                                    Spacer(Modifier.width(6.dp))
-                                    Text(
-                                        item.file.name,
-                                        color = if (item.file.absolutePath == session.file.absolutePath) SunColors.Accent else SunColors.TextPrimary,
-                                        fontSize = 11.5.sp,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
+                                    Row(
+                                        Modifier.weight(1f).clickable {
+                                            if (item.isDir) {
+                                                expandedDirs = if (item.file.absolutePath in expandedDirs) {
+                                                    expandedDirs - item.file.absolutePath
+                                                } else {
+                                                    expandedDirs + item.file.absolutePath
+                                                }
+                                            } else {
+                                                openFile(item.file)
+                                            }
+                                        }.padding(top = 5.dp, bottom = 5.dp, end = 4.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Icon(
+                                            if (item.isDir) {
+                                                if (item.expanded) Icons.Outlined.FolderOpen else Icons.Outlined.Folder
+                                            } else {
+                                                Icons.Default.InsertDriveFile
+                                            },
+                                            null,
+                                            tint = if (item.isDir) SunColors.Folder else SunColors.TextTertiary,
+                                            modifier = Modifier.size(15.dp)
+                                        )
+                                        Spacer(Modifier.width(6.dp))
+                                        Text(
+                                            item.file.name,
+                                            color = if (!session.placeholder && item.file.absolutePath == session.file.absolutePath) SunColors.Accent else SunColors.TextPrimary,
+                                            fontSize = 11.5.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    Box {
+                                        IconButton(onClick = { treeMenuPath = item.file.absolutePath }, modifier = Modifier.size(28.dp)) {
+                                            Icon(Icons.Default.MoreVert, "文件操作", tint = SunColors.TextTertiary, modifier = Modifier.size(15.dp))
+                                        }
+                                        DropdownMenu(
+                                            expanded = treeMenuPath == item.file.absolutePath,
+                                            onDismissRequest = { treeMenuPath = null },
+                                            modifier = Modifier.background(SunColors.Surface4, SunShapes.Medium)
+                                        ) {
+                                            DropdownMenuItem(text = { Text("重命名", fontSize = 12.sp) }, onClick = {
+                                                treeMenuPath = null
+                                                fileActionTarget = item.file
+                                                renameOpen = true
+                                            })
+                                            DropdownMenuItem(text = { Text("删除", color = SunColors.Danger, fontSize = 12.sp) }, onClick = {
+                                                treeMenuPath = null
+                                                fileActionTarget = item.file
+                                                deleteOpen = true
+                                            })
+                                        }
+                                    }
                                 }
                             }
                         }
                         HorizontalDivider(color = SunColors.TextTertiary.copy(alpha = 0.2f))
                         Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp)) {
-                            TextButton(onClick = { renameOpen = true }, modifier = Modifier.weight(1f)) {
+                            TextButton(
+                                onClick = { fileActionTarget = session.file; renameOpen = true },
+                                enabled = !session.placeholder,
+                                modifier = Modifier.weight(1f)
+                            ) {
                                 Text("重命名", color = SunColors.TextSecondary, fontSize = 11.sp)
                             }
-                            TextButton(onClick = { deleteOpen = true }, modifier = Modifier.weight(1f)) {
+                            TextButton(
+                                onClick = { fileActionTarget = session.file; deleteOpen = true },
+                                enabled = !session.placeholder,
+                                modifier = Modifier.weight(1f)
+                            ) {
                                 Text("删除", color = SunColors.Danger, fontSize = 11.sp)
                             }
                         }
@@ -1637,18 +1738,21 @@ fun VirtualEditorWorkspaceOverlay(
     }
 
     if (renameOpen) {
+        val old = fileActionTarget ?: session.file
         InputDialog(
-            title = "重命名文件", label = "新名称", initial = session.file.name, confirmText = "重命名",
-            onDismiss = { renameOpen = false },
+            title = "重命名", label = "新名称", initial = old.name, confirmText = "重命名",
+            onDismiss = { renameOpen = false; fileActionTarget = null },
             onConfirm = { name ->
                 renameOpen = false
-                val old = session.file
+                fileActionTarget = null
                 scope.launch {
                     val renamed = withContext(Dispatchers.IO) {
                         runCatching { FileRepo.rename(old, name) }
                     }
                     renamed.onSuccess { target ->
-                        session.file = target
+                        sessions.forEach { s ->
+                            if (!s.placeholder && s.file.absolutePath == old.absolutePath) s.file = target
+                        }
                         treeReload++
                         Toast.makeText(context, "已重命名", Toast.LENGTH_SHORT).show()
                     }.onFailure { e ->
@@ -1660,23 +1764,25 @@ fun VirtualEditorWorkspaceOverlay(
     }
 
     if (deleteOpen) {
+        val target = fileActionTarget ?: session.file
         AlertDialog(
-            onDismissRequest = { deleteOpen = false },
+            onDismissRequest = { deleteOpen = false; fileActionTarget = null },
             containerColor = SunColors.Surface4,
             shape = SunShapes.Dialog,
-            title = { Text("删除文件？", color = SunColors.TextPrimary, fontSize = 16.sp) },
-            text = { Text("确认删除 ${session.file.name}？此操作不可撤销。", color = SunColors.TextSecondary, fontSize = 13.sp) },
+            title = { Text("删除？", color = SunColors.TextPrimary, fontSize = 16.sp) },
+            text = { Text("确认删除 ${target.name}？此操作不可撤销。", color = SunColors.TextSecondary, fontSize = 13.sp) },
             confirmButton = {
                 TextButton(onClick = {
                     deleteOpen = false
-                    val target = session
+                    fileActionTarget = null
                     scope.launch {
                         val ok = withContext(Dispatchers.IO) {
-                            runCatching { FileRepo.delete(target.file) }.isSuccess
+                            runCatching { FileRepo.delete(target) }.isSuccess
                         }
                         if (ok) {
+                            val path = target.absolutePath
+                            removeSessionForFile(path)
                             treeReload++
-                            closeTab(target)
                             Toast.makeText(context, "已删除", Toast.LENGTH_SHORT).show()
                         } else {
                             Toast.makeText(context, "删除失败", Toast.LENGTH_SHORT).show()
@@ -1685,7 +1791,7 @@ fun VirtualEditorWorkspaceOverlay(
                 }) { Text("删除", color = SunColors.Danger, fontSize = 13.sp) }
             },
             dismissButton = {
-                TextButton(onClick = { deleteOpen = false }) { Text("取消", color = SunColors.TextSecondary, fontSize = 13.sp) }
+                TextButton(onClick = { deleteOpen = false; fileActionTarget = null }) { Text("取消", color = SunColors.TextSecondary, fontSize = 13.sp) }
             }
         )
     }
