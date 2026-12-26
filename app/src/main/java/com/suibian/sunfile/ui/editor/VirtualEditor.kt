@@ -77,6 +77,8 @@ import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 
+private const val MAX_LAYOUT_CHARS = 8_000
+
 /** Compose 侧状态包装：文档本身不依赖 Compose，方便做纯 JVM 测试。 */
 @Stable
 class VirtualEditorState(initialText: String = "") {
@@ -210,7 +212,8 @@ private fun buildProxy(doc: VirtualDocument, caret: Int): InputProxy {
 @Composable
 private fun HiddenEditorInput(
     state: VirtualEditorState,
-    focusRequester: FocusRequester
+    focusRequester: FocusRequester,
+    onFocusChanged: (Boolean) -> Unit
 ) {
     val keyboardController = LocalSoftwareKeyboardController.current
     var proxy by remember(state) {
@@ -285,7 +288,10 @@ private fun HiddenEditorInput(
             .width(1.dp)
             .height(1.dp)
             .focusRequester(focusRequester)
-            .onFocusChanged { if (it.isFocused) keyboardController?.show() }
+            .onFocusChanged {
+                onFocusChanged(it.isFocused)
+                if (it.isFocused) keyboardController?.show()
+            }
     )
 }
 
@@ -309,7 +315,8 @@ fun VirtualCodeEditor(
     onLongPressOffset: (Int) -> Unit = {},
     onDragSelectOffset: (Int) -> Unit = {},
     onCursorAnchor: (Offset) -> Unit = {},
-    toggleFoldRequest: Int = 0
+    toggleFoldRequest: Int = 0,
+    onContentTap: () -> Unit = {}
 ) {
     val doc = state.document
     // 读取 revision/textRevision 让组合跟随文档变化；具体文本只在可见行计算。
@@ -331,16 +338,26 @@ fun VirtualCodeEditor(
         delay(30)
         keyboardController?.show()
     }
-    val highlighter = remember(plugin) { plugin?.let { IncrementalHighlighter(it) } }
+    val highlighter = remember(state, plugin) { plugin?.let { IncrementalHighlighter(it) } }
     val syntaxFallback = remember(codeColors) {
         codeColors?.let { syntaxFallbackColors(it) } ?: emptyMap()
     }
-    var syntaxTokens by remember(plugin, codeColors) { mutableStateOf<List<SyntaxToken>>(emptyList()) }
+    var syntaxTokens by remember(state, plugin, codeColors) { mutableStateOf<List<SyntaxToken>>(emptyList()) }
+    var inputFocused by remember(state) { mutableStateOf(false) }
+    val maxLineChars = remember(state, textRevision) { doc.maxLineLength() }
+    val longLineGuard = maxLineChars > 20_000 || doc.length > 4_000_000
+    // 大文件不做全量折叠区域扫描：它依赖整篇文本扫描，是 5 万行编辑卡顿的主要来源之一。
+    val foldDisabledForScale = lineCount > 20_000
+    val tokenizeDelay = if (doc.length > 400_000) 120L else 30L
     var foldRegions by remember(state) { mutableStateOf<List<FoldRegion>>(emptyList()) }
     var foldedStarts by remember(state) { mutableStateOf<Set<Int>>(emptySet()) }
     val foldByStart = remember(foldRegions) { foldRegions.associateBy { it.startLine } }
 
-    val gutterPx = with(density) { if (lineNumbers) gutterWidth.toPx() else 0f }
+    val gutterDp = if (lineNumbers) {
+        val digits = lineCount.coerceAtLeast(1).toString().length
+        maxOf(gutterWidth, (18f + digits * 6.5f).dp)
+    } else 0.dp
+    val gutterPx = with(density) { gutterDp.toPx() }
     val numberPaint = remember(density, lineNumbers) {
         Paint(Paint.ANTI_ALIAS_FLAG).apply {
             typeface = Typeface.MONOSPACE
@@ -357,7 +374,7 @@ fun VirtualCodeEditor(
 
     LaunchedEffect(plugin, textRevision) {
         foldedStarts = emptySet()
-        if (doc.length == 0) {
+        if (doc.length == 0 || longLineGuard || foldDisabledForScale) {
             foldRegions = emptyList()
             return@LaunchedEffect
         }
@@ -375,7 +392,8 @@ fun VirtualCodeEditor(
         }
         foldRegions = next
     }
-    val displayLines = remember(lineCount, foldRegions, foldedStarts) {
+    // 没有折叠时使用逻辑行号，避免为百万行分配显示映射数组
+    val displayLines: List<Int>? = if (foldedStarts.isEmpty()) null else remember(lineCount, foldRegions, foldedStarts) {
         val out = ArrayList<Int>(lineCount)
         var i = 0
         while (i < lineCount) {
@@ -385,7 +403,7 @@ fun VirtualCodeEditor(
         }
         out
     }
-    val displayIndexByLine = remember(displayLines, lineCount) {
+    val displayIndexByLine: IntArray? = if (displayLines == null) null else remember(displayLines, lineCount) {
         val arr = IntArray(lineCount) { -1 }
         for (i in displayLines.indices) {
             val line = displayLines[i]
@@ -418,7 +436,7 @@ fun VirtualCodeEditor(
     // 只对当前可见行（加少量上下文）做语法分词；文档改动或滚动结束后再刷新。
     LaunchedEffect(plugin, codeColors, textRevision, foldedStarts) {
         val engine = highlighter
-        if (engine == null) {
+        if (engine == null || longLineGuard) {
             syntaxTokens = emptyList()
             return@LaunchedEffect
         }
@@ -426,11 +444,11 @@ fun VirtualCodeEditor(
             val info = listState.layoutInfo
             val firstPos = info.visibleItemsInfo.firstOrNull()?.index ?: 0
             val lastPos = info.visibleItemsInfo.lastOrNull()?.index ?: firstPos
-            val first = displayLines.getOrElse(firstPos) { 0 }
-            val last = displayLines.getOrElse(lastPos) { first }
+            val first = displayLines?.getOrNull(firstPos) ?: firstPos
+            val last = displayLines?.getOrNull(lastPos) ?: lastPos
             first to last
         }.distinctUntilChanged().collectLatest { (firstLine, lastLine) ->
-            delay(30)
+            delay(tokenizeDelay)
             if (doc.length == 0) {
                 syntaxTokens = emptyList()
                 return@collectLatest
@@ -454,7 +472,8 @@ fun VirtualCodeEditor(
         if (!initialScrollDone && lineCount > 0) {
             initialScrollDone = true
             if (initialLine > 0) {
-                val target = displayIndexByLine.getOrElse(initialLine.coerceIn(0, lineCount - 1)) { 0 }
+                val target = displayIndexByLine?.getOrElse(initialLine.coerceIn(0, lineCount - 1)) { 0 }
+                    ?: initialLine.coerceIn(0, lineCount - 1)
                 listState.scrollToItem(target.coerceAtLeast(0))
             }
         }
@@ -466,23 +485,14 @@ fun VirtualCodeEditor(
         if (visible.isNotEmpty()) {
             val top = visible.first().index
             val bottom = visible.last().index
-            val activeDisplay = displayIndexByLine.getOrElse(activeLine.coerceIn(0, (doc.lineCount - 1).coerceAtLeast(0))) { -1 }
+            val activeDisplay = (displayIndexByLine?.getOrElse(activeLine.coerceIn(0, (doc.lineCount - 1).coerceAtLeast(0))) { -1 }
+                ?: activeLine.coerceIn(0, (doc.lineCount - 1).coerceAtLeast(0)))
             if (activeDisplay >= 0 && (activeDisplay < top || activeDisplay > bottom)) {
                 listState.scrollToItem(activeDisplay)
             }
         }
     }
 
-    val maxLineChars = remember(textRevision) {
-        var m = 0
-        var i = 0
-        while (i < doc.lineCount) {
-            val len = doc.lineLength(i)
-            if (len > m) m = len
-            i++
-        }
-        m
-    }
     val sampleCharWidth = remember(textStyle, textMeasurer) {
         val latin = runCatching { textMeasurer.measure("M", textStyle).size.width }.getOrDefault(8)
         val wide = runCatching { textMeasurer.measure("中", textStyle).size.width }.getOrDefault(latin)
@@ -503,14 +513,14 @@ fun VirtualCodeEditor(
         fun hitTestFromRow(rowLine: Int, localX: Float, localY: Float): Int? {
             val info = listState.layoutInfo
             val owner = info.visibleItemsInfo.firstOrNull {
-                displayLines.getOrNull(it.index) == rowLine
+                (displayLines?.getOrNull(it.index) ?: it.index) == rowLine
             } ?: return null
             val globalX = localX
             val globalY = owner.offset + localY
             val item = info.visibleItemsInfo.firstOrNull {
                 globalY >= it.offset && globalY < it.offset + it.size
             } ?: return null
-            val targetLine = displayLines.getOrNull(item.index) ?: return null
+            val targetLine = displayLines?.getOrNull(item.index) ?: item.index
             val lineLayout = rowLayouts[targetLine] ?: return null
             val x = (globalX - gutterPx + horizontalOffset).coerceAtLeast(0f)
             val y = (globalY - item.offset).coerceIn(
@@ -558,10 +568,10 @@ fun VirtualCodeEditor(
                 modifier = Modifier.fillMaxSize()
             ) {
                 items(
-                    count = displayLines.size,
-                    key = { displayLines[it] }
+                    count = displayLines?.size ?: lineCount,
+                    key = { displayLines?.get(it) ?: it }
                 ) { position ->
-                    val line = displayLines[position]
+                    val line = displayLines?.get(position) ?: position
                     val foldRegion = foldByStart[line]
                     VirtualLineRow(
                         state = state,
@@ -586,6 +596,7 @@ fun VirtualCodeEditor(
                         plugin = plugin,
                         syntaxTokens = syntaxTokens,
                         syntaxFallback = syntaxFallback,
+                        showCursor = inputFocused,
                         horizontalOffset = horizontalOffset,
                         charWidthPx = spaceCharWidth,
                         foldStart = foldRegion != null,
@@ -594,6 +605,7 @@ fun VirtualCodeEditor(
                             foldedStarts = if (line in foldedStarts) foldedStarts - line else foldedStarts + line
                         },
                         onTapOffset = { offset ->
+                            onContentTap()
                             state.setSelection(offset, offset)
                             focusRequestTick++
                             focusRequester.requestFocus()
@@ -612,13 +624,13 @@ fun VirtualCodeEditor(
                         onCursorAnchor = onCursorAnchor,
                         rowOffsetYProvider = { rowLine ->
                             listState.layoutInfo.visibleItemsInfo.firstOrNull {
-                                displayLines.getOrNull(it.index) == rowLine
+                                (displayLines?.getOrNull(it.index) ?: it.index) == rowLine
                             }?.offset ?: 0
                         }
                     )
                 }
             }
-            if (displayLines.size > 1) {
+            if ((displayLines?.size ?: lineCount) > 1) {
                 VirtualVerticalScrollbar(
                     listState = listState,
                     modifier = Modifier.align(Alignment.CenterEnd).fillMaxHeight().width(8.dp)
@@ -636,7 +648,7 @@ fun VirtualCodeEditor(
                         .padding(start = if (lineNumbers) 50.dp else 0.dp, end = 10.dp)
                 )
             }
-            HiddenEditorInput(state, focusRequester)
+            HiddenEditorInput(state, focusRequester) { inputFocused = it }
         }
     }
 }
@@ -736,6 +748,7 @@ private fun VirtualLineRow(
     plugin: SyntaxPlugin?,
     syntaxTokens: List<SyntaxToken>,
     syntaxFallback: Map<String, Color>,
+    showCursor: Boolean,
     horizontalOffset: Float,
     charWidthPx: Float,
     foldStart: Boolean,
@@ -751,17 +764,18 @@ private fun VirtualLineRow(
     rowOffsetYProvider: (Int) -> Int
 ) {
     val doc = state.document
-    val lineStart = remember(textRevision, line) { doc.lineStart(line) }
-    val lineText = remember(textRevision, line) { doc.lineText(line) }
-    val lineTextLen = lineText.length
-    val displayText = if (lineText.isEmpty()) " " else lineText
-    val annotatedLine = remember(textRevision, line, lineText, syntaxTokens, plugin, syntaxFallback) {
+    val lineStart = remember(state, textRevision, line) { doc.lineStart(line) }
+    val lineText = remember(state, textRevision, line) { doc.lineText(line) }
+    val actualLineLength = lineText.length
+    val lineTextLen = if (actualLineLength > MAX_LAYOUT_CHARS) MAX_LAYOUT_CHARS else actualLineLength
+    val displayText = if (lineText.isEmpty()) " " else if (actualLineLength > MAX_LAYOUT_CHARS) lineText.take(MAX_LAYOUT_CHARS) else lineText
+    val annotatedLine = remember(state, textRevision, line, lineText, syntaxTokens, plugin, syntaxFallback) {
         if (plugin == null || syntaxTokens.isEmpty()) {
             AnnotatedString(displayText)
         } else {
             buildAnnotatedString {
                 append(displayText)
-                val lineEnd = lineStart + lineText.length
+                val lineEnd = lineStart + lineTextLen
                 // syntaxTokens 按 start 排序；先跳过结束位置还在本行之前的前缀。
                 var lo = 0
                 var hi = syntaxTokens.size
@@ -784,7 +798,7 @@ private fun VirtualLineRow(
         }
     }
     val constraints = if (wrap) Constraints(maxWidth = textWidthPx) else Constraints(maxWidth = Constraints.Infinity)
-    val layout = remember(textRevision, line, textStyle, textWidthPx, wrap, annotatedLine) {
+    val layout = remember(state, textRevision, line, textStyle, textWidthPx, wrap, annotatedLine) {
         runCatching {
             textMeasurer.measure(
                 text = annotatedLine,
@@ -801,11 +815,16 @@ private fun VirtualLineRow(
     val foldArrowColor = SunColors.TextTertiary
     val guideColor = SunColors.TextTertiary.copy(alpha = 0.14f)
     val numberColor = if (line == activeLine) SunColors.Accent else SunColors.TextTertiary.copy(alpha = 0.55f)
-    val numberLayout = remember(line, textStyle, numberColor) {
+    val numberStyle = textStyle.copy(
+        color = numberColor,
+        fontSize = 9.sp,
+        lineHeight = (9 * 1.55f).sp
+    )
+    val numberLayout = remember(line, numberStyle) {
         runCatching {
             textMeasurer.measure(
                 text = AnnotatedString((line + 1).toString()),
-                style = textStyle.copy(color = numberColor),
+                style = numberStyle,
                 softWrap = false,
                 maxLines = 1
             )
@@ -914,7 +933,7 @@ private fun VirtualLineRow(
         val l = layout ?: return@Canvas
         val docNow = state.document
         val selection = docNow.selection
-        val lineEnd = lineStart + lineTextLen
+        val lineEnd = lineStart + actualLineLength
         val lineNlEnd = if (line + 1 < docNow.lineCount) docNow.lineStart(line + 1) else docNow.length
         val textOriginX = gutterPx - horizontalOffset
         // 缩进参考线：每 4 个空格/制表符一条淡竖线
@@ -959,7 +978,7 @@ private fun VirtualLineRow(
             drawText(l, topLeft = Offset(textOriginX, 0f))
 
             // 光标始终显示（包括选区存在时），方便长按后继续移动位置
-            if (selection.caret in lineStart..lineEnd) {
+            if (showCursor && selection.caret in lineStart..lineEnd) {
                 val local = (selection.caret - lineStart).coerceIn(0, lineTextLen)
                 val rect = runCatching { l.getCursorRect(local) }.getOrNull()
                 if (rect != null) {
@@ -971,15 +990,29 @@ private fun VirtualLineRow(
                 }
             }
         }
+        // 选区前后定位水滴手柄（只画在选区两端所在行）
+        if (showCursor && !selection.collapsed) {
+            fun drawHandle(pos: Int) {
+                if (pos !in lineStart..lineEnd) return
+                val local = (pos - lineStart).coerceIn(0, lineTextLen)
+                val rect = runCatching { l.getCursorRect(local) }.getOrNull() ?: return
+                val cx = textOriginX + rect.left
+                val cy = (rect.bottom + 5.dp.toPx()).coerceAtMost((size.height - 4.dp.toPx()).coerceAtLeast(4.dp.toPx()))
+                drawCircle(cursorColor, radius = 4.5.dp.toPx(), center = Offset(cx, cy))
+                drawLine(cursorColor, Offset(cx, rect.top), Offset(cx, cy), strokeWidth = 1.5.dp.toPx())
+            }
+            drawHandle(selection.start)
+            drawHandle(selection.end)
+        }
 
         // 行号与正文使用同一套 TextLayoutResult 顶部对齐，避免不同字体基线估算出上下偏移
         if (lineNumbers && gutterPx > 0f) {
             val number = numberLayout
-            val numberHeight = number?.size?.height?.toFloat() ?: l.size.height.toFloat()
+            val baseline = l.firstBaseline
             if (foldStart) {
-                val midY = numberHeight * 0.55f
-                val leftX = 7.dp.toPx()
-                val rightX = 14.dp.toPx()
+                val midY = baseline - 4.dp.toPx()
+                val leftX = 6.dp.toPx()
+                val rightX = 13.dp.toPx()
                 val arrow = Path().apply {
                     if (foldCollapsed) {
                         moveTo(leftX, midY - 4.dp.toPx())
@@ -996,12 +1029,10 @@ private fun VirtualLineRow(
             }
             if (number != null) {
                 val numberX = gutterPx - 7.dp.toPx() - number.size.width
-                drawText(number, topLeft = Offset(numberX, 0f))
+                // firstBaseline 使用正文布局的精确基线；再把行号自身基线对齐到它
+                drawText(number, topLeft = Offset(numberX, baseline - number.firstBaseline))
             } else {
                 numberPaint.color = if (line == activeLine) numberActive else numberNormal
-                val firstCursor = runCatching { l.getCursorRect(0) }.getOrNull()
-                val baseline = (firstCursor?.top ?: 0f) +
-                    (firstCursor?.height ?: l.size.height.toFloat()) * 0.78f
                 drawContext.canvas.nativeCanvas.drawText(
                     (line + 1).toString(),
                     gutterPx - 7.dp.toPx(),
