@@ -268,7 +268,6 @@ fun VirtualEditorWorkspaceOverlay(
     var compPanelSize by remember { mutableStateOf(IntSize.Zero) }
     var selectionMenuSize by remember { mutableStateOf(IntSize.Zero) }
     val density = LocalDensity.current
-    var zoomPreview by remember { mutableStateOf(1f) }
     val dirtyPulse by rememberInfiniteTransition(label = "dirtyPulse").animateFloat(
         initialValue = 0.25f,
         targetValue = 1f,
@@ -284,7 +283,7 @@ fun VirtualEditorWorkspaceOverlay(
             EditorSyntaxPlugins.specFor(session.file.name)
         }
     }
-    val effectivePlugin = if (smoothMode) null else plugin
+    val effectivePlugin = plugin
     val textStyle = remember(fontSize) {
         TextStyle(
             color = Color.Black,
@@ -337,6 +336,7 @@ fun VirtualEditorWorkspaceOverlay(
                 s.editor.setSelection(off, off)
             }
             old?.close()
+            s.focusRequestTick++
         }.onFailure { e ->
             s.loading = false
             s.error = e.message ?: "分页读取失败"
@@ -407,6 +407,7 @@ fun VirtualEditorWorkspaceOverlay(
             val off = s.editor.document.lineStart(line)
             s.editor.setSelection(off, off)
         }
+        s.focusRequestTick++
     }
 
     fun placeholderSession(): VirtualFileSession = VirtualFileSession(rootDir).also {
@@ -424,6 +425,7 @@ fun VirtualEditorWorkspaceOverlay(
         val existing = sessions.indexOfFirst { it.file.absolutePath == f.absolutePath }
         if (existing >= 0) {
             activeIndex = existing
+            sessions[existing].focusRequestTick++
             sidebarOpen = false
             return
         }
@@ -1193,8 +1195,6 @@ fun VirtualEditorWorkspaceOverlay(
                             ) {
                                 EditorMenu("查找/替换", Icons.Default.FindReplace) { menuOpen = false; showFind = true }
                                 EditorMenu("全选", Icons.Default.SelectAll) { menuOpen = false; editor.selectAll() }
-                                EditorMenu("复制选区", Icons.Default.ContentCopy) { menuOpen = false; copySelection() }
-                                EditorMenu("剪切选区", Icons.Default.ContentCut) { menuOpen = false; cutSelection() }
                                 EditorMenu("粘贴", Icons.Default.ContentPaste) { menuOpen = false; paste() }
                                 EditorMenu("自动换行", Icons.Default.WrapText, trailing = {
                                     EditorSwitch(wrap) { menuOpen = false; wrap = !wrap; onEditorPrefs(null, wrap, null, null) }
@@ -1255,7 +1255,7 @@ fun VirtualEditorWorkspaceOverlay(
                                     if (formatted != null) editor.replaceRange(0, doc.length, formatted, VirtualSelection(0, 0))
                                     else Toast.makeText(context, "不支持格式化", Toast.LENGTH_SHORT).show()
                                 }
-                                EditorMenu("语法…", Icons.Default.Code) { menuOpen = false; syntaxInfoOpen = true }
+                                EditorMenu("语法插件", Icons.Default.Code) { menuOpen = false; syntaxInfoOpen = true }
                             }
                         }
                     }
@@ -1380,31 +1380,6 @@ fun VirtualEditorWorkspaceOverlay(
 
                 BoxWithConstraints(
                     Modifier.weight(1f).fillMaxWidth().background(Color.White)
-                        .graphicsLayer { scaleX = zoomPreview; scaleY = zoomPreview }
-                        .pointerInput(fontSize) {
-                            awaitEachGesture {
-                                awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-                                var acc = 1f
-                                while (true) {
-                                    val event = awaitPointerEvent(PointerEventPass.Initial)
-                                    if (event.changes.size >= 2) {
-                                        val z = event.calculateZoom()
-                                        if (z != 1f && z > 0f) {
-                                            acc = (acc * z).coerceIn(0.2f, 3f)
-                                            zoomPreview = acc
-                                            event.changes.forEach { it.consume() }
-                                        }
-                                    }
-                                    if (event.changes.none { it.pressed }) break
-                                }
-                                zoomPreview = 1f
-                                val next = (fontSize * acc).roundToInt().coerceIn(6, 30)
-                                if (next != fontSize) {
-                                    fontSize = next
-                                    onEditorPrefs(next, null, null, null)
-                                }
-                            }
-                        }
                 ) {
                     val paneW = with(density) { maxWidth.toPx() }
                     val paneH = with(density) { maxHeight.toPx() }
@@ -1680,7 +1655,10 @@ fun VirtualEditorWorkspaceOverlay(
             }
 
             if (sidebarOpen) {
-                Box(Modifier.matchParentSize().background(Color(0x55000000)).clickable { sidebarOpen = false })
+                Box(Modifier.matchParentSize().background(Color(0x55000000)).clickable {
+                    sidebarOpen = false
+                    session.focusRequestTick++
+                })
                 Row(Modifier.fillMaxSize()) {
                     Column(
                         Modifier.width(292.dp).fillMaxHeight().background(SunColors.Surface1)
@@ -1695,7 +1673,10 @@ fun VirtualEditorWorkspaceOverlay(
                                 Text("文件", color = SunColors.TextPrimary, fontSize = 17.sp, fontWeight = FontWeight.Medium)
                                 Text(rootDir.absolutePath, color = SunColors.TextTertiary, fontSize = 9.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
-                            IconButton(onClick = { sidebarOpen = false }, modifier = Modifier.size(34.dp)) {
+                            IconButton(onClick = {
+                                sidebarOpen = false
+                                session.focusRequestTick++
+                            }, modifier = Modifier.size(34.dp)) {
                                 Icon(Icons.Default.Close, "关闭侧边栏", tint = SunColors.TextSecondary, modifier = Modifier.size(18.dp))
                             }
                         }
