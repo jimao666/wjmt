@@ -6,7 +6,9 @@ import androidx.compose.ui.graphics.toArgb
 import io.github.rosemoe.sora.lang.EmptyLanguage
 import io.github.rosemoe.sora.lang.analysis.AnalyzeManager
 import io.github.rosemoe.sora.lang.analysis.StyleReceiver
-import io.github.rosemoe.sora.lang.analysis.SimpleAnalyzeManager
+import io.github.rosemoe.sora.lang.completion.CompletionItemKind
+import io.github.rosemoe.sora.lang.completion.CompletionPublisher
+import io.github.rosemoe.sora.lang.completion.SimpleCompletionItem
 import io.github.rosemoe.sora.lang.styling.CodeBlock
 import io.github.rosemoe.sora.lang.styling.Span
 import io.github.rosemoe.sora.lang.styling.SpanFactory
@@ -24,9 +26,20 @@ import io.github.rosemoe.sora.widget.schemes.EditorColorScheme
  */
 class MtSoraLanguage(
     private val plugin: SyntaxPlugin,
-    private val fallback: Map<String, Color>
+    private val fallback: Map<String, Color>,
+    private val lang: Lang = Lang.PLAIN
 ) : EmptyLanguage() {
-    private val manager = MtAnalyzeManager(plugin, fallback)
+    // 样式由 SoraCodeEditorView 手动写入 Styles，避免分析线程生命周期/覆盖问题
+    private val manager = NoopAnalyzeManager()
+    private val symbolPairs = SymbolPairMatch().apply {
+        putPair("(", SymbolPairMatch.SymbolPair("(", ")"))
+        putPair("[", SymbolPairMatch.SymbolPair("[", "]"))
+        putPair("{", SymbolPairMatch.SymbolPair("{", "}"))
+        putPair("<", SymbolPairMatch.SymbolPair("<", ">"))
+        putPair("\"", SymbolPairMatch.SymbolPair("\"", "\""))
+        putPair("'", SymbolPairMatch.SymbolPair("'", "'"))
+        putPair("`", SymbolPairMatch.SymbolPair("`", "`"))
+    }
 
     override fun getAnalyzeManager(): AnalyzeManager = manager
 
@@ -41,7 +54,43 @@ class MtSoraLanguage(
         return cols
     }
 
-    override fun getSymbolPairs(): SymbolPairMatch = EmptyLanguage.EMPTY_SYMBOL_PAIRS
+    override fun getSymbolPairs(): SymbolPairMatch = symbolPairs
+
+    override fun requireAutoComplete(
+        content: ContentReference,
+        position: CharPosition,
+        publisher: CompletionPublisher,
+        extraArguments: Bundle
+    ) {
+        val doc = runCatching { content.toString() }.getOrNull() ?: return
+        if (doc.length > 300_000) return
+        val result = runCatching {
+            CompletionEngine.suggest(lang, doc, position.index, limit = 8)
+        }.getOrNull() ?: return
+        if (result.items.isEmpty()) return
+        for (item in result.items) {
+            val commit = item.snippetBody?.let { body ->
+                runCatching { CompletionEngine.expandSnippet(body).text }.getOrNull() ?: item.insert
+            } ?: item.insert
+            val soraItem = SimpleCompletionItem(
+                item.label,
+                item.detail,
+                result.typed.length,
+                commit
+            )
+            soraItem.kind = when (item.kind) {
+                CompletionKind.KEYWORD -> CompletionItemKind.Keyword
+                CompletionKind.SNIPPET -> CompletionItemKind.Snippet
+                CompletionKind.SYMBOL -> CompletionItemKind.Function
+                CompletionKind.MEMBER -> CompletionItemKind.Method
+                CompletionKind.TYPE -> CompletionItemKind.Class
+                CompletionKind.PATH -> CompletionItemKind.File
+                else -> CompletionItemKind.Identifier
+            }
+            publisher.addItem(soraItem)
+        }
+        runCatching { publisher.updateList() }
+    }
 
     override fun destroy() {
         manager.destroy()
@@ -73,18 +122,33 @@ class MtSoraLanguage(
     }
 }
 
-private class MtAnalyzeManager(
-    private val plugin: SyntaxPlugin,
-    private val fallback: Map<String, Color>
-) : SimpleAnalyzeManager<Unit>() {
-
-    override fun analyze(text: StringBuilder, delegate: Delegate<Unit>): Styles {
-        return buildMtSoraStyles(text.toString(), plugin)
-    }
+private class NoopAnalyzeManager : AnalyzeManager {
+    override fun setReceiver(receiver: StyleReceiver?) = Unit
+    override fun reset(content: ContentReference, extraArguments: Bundle) = Unit
+    override fun insert(start: CharPosition, end: CharPosition, insertedContent: CharSequence) = Unit
+    override fun delete(start: CharPosition, end: CharPosition, deletedContent: CharSequence) = Unit
+    override fun rerun() = Unit
+    override fun destroy() = Unit
 }
 
 /** 供分析线程与 JVM 测试共用：MT token -> Sora Styles / 缩进块。 */
 internal fun buildMtSoraStyles(raw: String, plugin: SyntaxPlugin): Styles {
+    if (raw.length > 600_000) return Styles()
+    var maxLine = 0
+    var cur = 0
+    var lines = 1
+    for (c in raw) {
+        if (c == '\n') {
+            if (cur > maxLine) maxLine = cur
+            cur = 0
+            lines++
+            if (lines > 30_000) return Styles()
+        } else {
+            cur++
+        }
+    }
+    if (cur > maxLine) maxLine = cur
+    if (maxLine > 20_000) return Styles()
     val tokens = runCatching { SyntaxTokenizer.tokenize(raw, plugin) }.getOrDefault(emptyList())
     val spans = TokenSpans(raw, tokens)
     val styles = Styles(spans)
