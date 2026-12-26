@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
@@ -67,6 +68,9 @@ import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.text.ParagraphStyle
+import androidx.compose.ui.text.style.TextIndent
+import java.util.LinkedHashMap
 import com.suibian.sunfile.ui.theme.SunColors
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -336,7 +340,9 @@ fun VirtualCodeEditor(
     lineNumberOffset: Int = 0,
     onScrollEdge: (Int) -> Unit = {},
     focusRequest: Int = 0,
-    searchMatches: List<IntRange> = emptyList()
+    searchMatches: List<IntRange> = emptyList(),
+    onTapInsideSelection: () -> Unit = {},
+    onSelectionGesture: (Boolean) -> Unit = {}
 ) {
     val doc = state.document
     // 读取 revision/textRevision 让组合跟随文档变化；具体文本只在可见行计算。
@@ -375,7 +381,7 @@ fun VirtualCodeEditor(
     var syntaxTokens by remember(state, plugin, codeColors) { mutableStateOf<List<SyntaxToken>>(emptyList()) }
     val maxLineChars = remember(state, textRevision) { doc.maxLineLength() }
     // 超长行强制自动换行，避免用户关掉自动换行时长行横向滚动
-    val effectiveWrap = wrap || maxLineChars > 512
+    val effectiveWrap = wrap || maxLineChars > 80
     var scrollbarVisible by remember(state) { mutableStateOf(false) }
     var scrollbarDragging by remember(state) { mutableStateOf(false) }
     val longLineGuard = maxLineChars > 20_000 || doc.length > 4_000_000
@@ -389,7 +395,12 @@ fun VirtualCodeEditor(
 
     val gutterDp = if (lineNumbers) {
         val digits = lineCount.coerceAtLeast(1).toString().length
-        maxOf(gutterWidth, (18f + digits * 6.5f).dp)
+        if (foldDisabledForScale) {
+            // 大文件关闭折叠后，行号栏只保留行号宽度，不再预留折叠箭头
+            (8f + digits * 5.8f).dp
+        } else {
+            maxOf(gutterWidth, (18f + digits * 5.8f).dp)
+        }
     } else 0.dp
     val gutterPx = with(density) { gutterDp.toPx() }
     val numberPaint = remember(density, lineNumbers) {
@@ -540,6 +551,24 @@ fun VirtualCodeEditor(
         }
     }
 
+    val bottomPadding = with(density) { (textStyle.lineHeight * 2).toDp() }
+    // 文件底部多留两行操作空间；键盘弹起/视口变矮时把光标行滚到键盘上方。
+    LaunchedEffect(state, activeLine, bottomPadding) {
+        snapshotFlow { listState.layoutInfo.viewportSize.height }
+            .distinctUntilChanged()
+            .collectLatest { viewportH ->
+                if (viewportH <= 0) return@collectLatest
+                val target = (displayIndexByLine?.getOrElse(activeLine.coerceIn(0, (doc.lineCount - 1).coerceAtLeast(0))) { -1 }
+                    ?: activeLine.coerceIn(0, (doc.lineCount - 1).coerceAtLeast(0)))
+                val info = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == target }
+                val paddingPx = with(density) { bottomPadding.toPx() }
+                val visibleBottom = (viewportH - paddingPx).coerceAtLeast(0f)
+                if (info == null || info.offset < 0 || info.offset + info.size > visibleBottom) {
+                    listState.scrollToItem((target - 2).coerceAtLeast(0))
+                }
+            }
+    }
+
     // 光标被外部移动（跳转行、查找、撤销）时把对应行滚入视口。
     LaunchedEffect(state, revision) {
         val visible = listState.layoutInfo.visibleItemsInfo
@@ -565,7 +594,15 @@ fun VirtualCodeEditor(
     }
     var horizontalOffset by remember(state) { mutableFloatStateOf(0f) }
     var selectionDragging by remember(state) { mutableStateOf(false) }
-    val rowLayouts = remember(state) { HashMap<Int, TextLayoutResult>() }
+    var insertHandleInfo by remember(state) { mutableStateOf<Pair<Int, Offset>?>(null) }
+    var startHandleInfo by remember(state) { mutableStateOf<Pair<Int, Offset>?>(null) }
+    var endHandleInfo by remember(state) { mutableStateOf<Pair<Int, Offset>?>(null) }
+    val rowLayouts = remember(state) {
+        object : LinkedHashMap<Int, TextLayoutResult>(64, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Int, TextLayoutResult>?): Boolean =
+                size > 512
+        }
+    }
 
     BoxWithConstraints(modifier.fillMaxSize().clipToBounds()) {
         val viewportWidthPx = with(density) { maxWidth.toPx() }
@@ -649,7 +686,8 @@ fun VirtualCodeEditor(
         ) {
             LazyColumn(
                 state = listState,
-                modifier = Modifier.fillMaxSize()
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(bottom = bottomPadding)
             ) {
                 items(
                     count = displayLines?.size ?: lineCount,
@@ -682,7 +720,7 @@ fun VirtualCodeEditor(
                         syntaxFallback = syntaxFallback,
                         lineNumberOffset = lineNumberOffset,
                         searchMatches = searchMatches,
-                        showCursor = inputFocused || focusRequestTick > 0,
+                        showCursor = true,
                         horizontalOffset = horizontalOffset,
                         charWidthPx = spaceCharWidth,
                         foldStart = foldRegion != null,
@@ -691,11 +729,17 @@ fun VirtualCodeEditor(
                             foldedStarts = if (line in foldedStarts) foldedStarts - line else foldedStarts + line
                         },
                         onTapOffset = { offset ->
-                            onContentTap()
-                            state.setSelection(offset, offset)
-                            focusRequestTick++
-                            focusRequester.requestFocus()
-                            keyboardController?.show()
+                            val sel = state.document.selection
+                            if (!sel.collapsed && offset in sel.start..sel.end) {
+                                // 点选区内部不取消选区，保留复制/粘贴菜单
+                                onTapInsideSelection()
+                            } else {
+                                onContentTap()
+                                state.setSelection(offset, offset)
+                                focusRequestTick++
+                                focusRequester.requestFocus()
+                                keyboardController?.show()
+                            }
                         },
                         onLongPressOffset = { offset ->
                             focusRequestTick++
@@ -710,10 +754,20 @@ fun VirtualCodeEditor(
                             keyboardController?.show()
                             onHandleDragStart(kind)
                         },
+                        onInsertHandleAnchor = { lineNo, point -> insertHandleInfo = lineNo to point },
+                        onStartHandleAnchor = { lineNo, point -> startHandleInfo = lineNo to point },
+                        onEndHandleAnchor = { lineNo, point -> endHandleInfo = lineNo to point },
                         onHandleDrag = onHandleDrag,
                         onHandleDragEnd = onHandleDragEnd,
                         hitTestFromRow = { rowLine, x, y -> hitTestFromRow(rowLine, x, y) },
-                        onSelectionGesture = { dragging -> selectionDragging = dragging },
+                        onSelectionGesture = { dragging ->
+                            selectionDragging = dragging
+                            if (!dragging) {
+                                focusRequestTick++
+                                focusRequester.requestFocus()
+                                keyboardController?.show()
+                            }
+                        },
                         onLayoutReady = { rowLine, l -> rowLayouts[rowLine] = l },
                         onCursorAnchor = onCursorAnchor,
                         rowOffsetYProvider = { rowLine ->
@@ -729,7 +783,7 @@ fun VirtualCodeEditor(
                 VirtualVerticalScrollbar(
                     listState = listState,
                     onDragging = { scrollbarDragging = it },
-                    modifier = Modifier.align(Alignment.CenterEnd).fillMaxHeight().width(8.dp)
+                    modifier = Modifier.align(Alignment.CenterEnd).fillMaxHeight().width(12.dp)
                         .padding(top = 4.dp, bottom = 4.dp)
                 )
             }
@@ -741,9 +795,34 @@ fun VirtualCodeEditor(
                         horizontalOffset = (horizontalOffset + delta).coerceIn(0f, maxHorizontal)
                     },
                     onDragging = { scrollbarDragging = it },
-                    modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(8.dp)
+                    modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(12.dp)
                         .padding(start = if (lineNumbers) 50.dp else 0.dp, end = 10.dp)
                 )
+            }
+            // 顶层绘制蓝色水滴手柄，允许显示在字体下方而不是被当前行裁剪
+            val handleSelection = doc.selection
+            val handleStartLine = doc.lineOfOffset(handleSelection.start)
+            val handleEndLine = doc.lineOfOffset(handleSelection.end)
+            val handleCaretLine = doc.lineOfOffset(handleSelection.caret)
+            Canvas(Modifier.matchParentSize()) {
+                fun drawDrop(center: Offset) {
+                    val radius = 5.5.dp.toPx()
+                    val tip = Offset(center.x, center.y - 5.dp.toPx())
+                    val drop = Path().apply {
+                        moveTo(tip.x, tip.y)
+                        lineTo(center.x - radius * 0.70f, center.y - radius * 0.35f)
+                        lineTo(center.x + radius * 0.70f, center.y - radius * 0.35f)
+                        close()
+                    }
+                    drawPath(drop, EditorHandleColor)
+                    drawCircle(EditorHandleColor, radius = radius, center = center)
+                }
+                if (handleSelection.collapsed) {
+                    insertHandleInfo?.takeIf { it.first == handleCaretLine }?.second?.let { drawDrop(it) }
+                } else {
+                    startHandleInfo?.takeIf { it.first == handleStartLine }?.second?.let { drawDrop(it) }
+                    endHandleInfo?.takeIf { it.first == handleEndLine }?.second?.let { drawDrop(it) }
+                }
             }
             HiddenEditorInput(state, focusRequester) { inputFocused = it }
         }
@@ -869,6 +948,9 @@ private fun VirtualLineRow(
     onHandleDragStart: (Int) -> Unit,
     onHandleDrag: (Int) -> Unit,
     onHandleDragEnd: () -> Unit,
+    onInsertHandleAnchor: (Int, Offset) -> Unit,
+    onStartHandleAnchor: (Int, Offset) -> Unit,
+    onEndHandleAnchor: (Int, Offset) -> Unit,
     hitTestFromRow: (Int, Float, Float) -> Int?,
     onSelectionGesture: (Boolean) -> Unit,
     onLayoutReady: (Int, TextLayoutResult) -> Unit,
@@ -909,11 +991,40 @@ private fun VirtualLineRow(
             }
         }
     }
+    val leadingWhitespace = remember(state, textRevision, line, lineText) {
+        var e = 0
+        while (e < lineText.length && (lineText[e] == ' ' || lineText[e] == '\t')) e++
+        lineText.substring(0, e)
+    }
+    val indentDensity = LocalDensity.current
+    val leadingIndentPx = remember(state, textRevision, line, textStyle, leadingWhitespace) {
+        if (leadingWhitespace.isEmpty()) 0f else runCatching {
+            textMeasurer.measure(
+                text = AnnotatedString(leadingWhitespace),
+                style = textStyle,
+                softWrap = false,
+                maxLines = 1
+            ).size.width.toFloat()
+        }.getOrDefault(0f)
+    }
+    val restIndent = with(indentDensity) { leadingIndentPx.toSp() }
+    val rowText = if (wrap && leadingIndentPx > 0f) {
+        buildAnnotatedString {
+            append(annotatedLine)
+            addStyle(
+                ParagraphStyle(
+                    textIndent = TextIndent(firstLine = 0.sp, restLine = restIndent)
+                ),
+                0,
+                annotatedLine.length
+            )
+        }
+    } else annotatedLine
     val constraints = if (wrap) Constraints(maxWidth = textWidthPx) else Constraints(maxWidth = Constraints.Infinity)
-    val layout = remember(state, textRevision, line, textStyle, textWidthPx, wrap, annotatedLine) {
+    val layout = remember(state, textRevision, line, textStyle, textWidthPx, wrap, annotatedLine, leadingIndentPx) {
         runCatching {
             textMeasurer.measure(
-                text = annotatedLine,
+                text = rowText,
                 style = textStyle,
                 overflow = TextOverflow.Clip,
                 softWrap = wrap,
@@ -929,8 +1040,7 @@ private fun VirtualLineRow(
         else SunColors.TextTertiary.copy(alpha = 0.34f)
     val rowDensity = LocalDensity.current
     val handlePadPx = with(rowDensity) { 6.dp.toPx() }
-    val handleRadiusPx = with(rowDensity) { 16.dp.toPx() }
-    val handleBottomPadPx = with(rowDensity) { 4.dp.toPx() }
+    val handleRadiusPx = with(rowDensity) { 18.dp.toPx() }
     val rowSelection = state.document.selection
     fun handleCenterFor(pos: Int): Offset? {
         val l = layout ?: return null
@@ -938,10 +1048,7 @@ private fun VirtualLineRow(
         val local = (pos - lineStart).coerceIn(0, lineTextLen)
         val rect = runCatching { l.getCursorRect(local) }.getOrNull() ?: return null
         val cx = gutterPx - horizontalOffset + rect.left
-        val cy = (rect.bottom + handlePadPx).coerceAtMost(
-            (l.size.height - handleBottomPadPx).coerceAtLeast(handleBottomPadPx)
-        )
-        return Offset(cx, cy)
+        return Offset(cx, rect.bottom + handlePadPx)
     }
     val startHandleCenter = if (!rowSelection.collapsed) handleCenterFor(rowSelection.start) else null
     val endHandleCenter = if (!rowSelection.collapsed) handleCenterFor(rowSelection.end) else null
@@ -953,6 +1060,9 @@ private fun VirtualLineRow(
     val liveOnHandleDragStart by rememberUpdatedState(onHandleDragStart)
     val liveOnHandleDrag by rememberUpdatedState(onHandleDrag)
     val liveOnHandleDragEnd by rememberUpdatedState(onHandleDragEnd)
+    val liveOnInsertHandleAnchor by rememberUpdatedState(onInsertHandleAnchor)
+    val liveOnStartHandleAnchor by rememberUpdatedState(onStartHandleAnchor)
+    val liveOnEndHandleAnchor by rememberUpdatedState(onEndHandleAnchor)
     val numberColor = if (line == activeLine) SunColors.Accent else SunColors.TextTertiary.copy(alpha = 0.55f)
     val numberStyle = textStyle.copy(
         color = numberColor,
@@ -1000,6 +1110,21 @@ private fun VirtualLineRow(
                         )
                     )
                 }
+            }
+            fun handlePoint(pos: Int): Offset? {
+                if (pos !in liveLineStart..(liveLineStart + actualLineLength)) return null
+                val local = (pos - liveLineStart).coerceIn(0, liveLineTextLen)
+                val rect = runCatching { l.getCursorRect(local) }.getOrNull() ?: return null
+                return Offset(
+                    liveGutterPx - liveHorizontalOffset + rect.left,
+                    liveRowOffsetYProvider(line) + rect.bottom + handlePadPx
+                )
+            }
+            if (sel.collapsed) {
+                handlePoint(sel.caret)?.let { liveOnInsertHandleAnchor(line, it) }
+            } else {
+                handlePoint(sel.start)?.let { liveOnStartHandleAnchor(line, it) }
+                handlePoint(sel.end)?.let { liveOnEndHandleAnchor(line, it) }
             }
         }
     }
@@ -1110,6 +1235,9 @@ private fun VirtualLineRow(
             indentWidth += if (lineText[indentEnd] == '\t') 4 else 1
             indentEnd++
         }
+        // 结构线只覆盖首行高度，折行后的续行不再穿过文字
+        val firstLineBottom = runCatching { l.getLineBottom(0) }.getOrDefault(size.height)
+            .coerceIn(1f, size.height)
         // 参考线 X 使用真实文本布局坐标（换行/Tab/混合字体下也不会按空格宽猜偏）
         var cols = 0
         var charIndex = 0
@@ -1121,7 +1249,7 @@ private fun VirtualLineRow(
             while (nextGuide <= cols && nextGuide <= indentWidth) {
                 val gx = textOriginX + runCatching { l.getHorizontalPosition(charIndex, true) }.getOrDefault(charIndex * charWidthPx)
                 if (gx >= gutterPx && gx <= size.width) {
-                    drawRect(guideColor, Offset(gx, 0f), Size(1.dp.toPx().coerceAtLeast(1f), size.height))
+                    drawRect(guideColor, Offset(gx, 0f), Size(1.dp.toPx().coerceAtLeast(1f), firstLineBottom))
                 }
                 nextGuide += 4
             }
@@ -1182,34 +1310,6 @@ private fun VirtualLineRow(
                 }
             }
         }
-        // 蓝色水滴手柄：插入点光标一个，非折叠选区在前后两端各一个
-        if (showCursor) {
-            fun drawDrop(pos: Int) {
-                if (pos !in lineStart..lineEnd) return
-                val local = (pos - lineStart).coerceIn(0, lineTextLen)
-                val rect = runCatching { l.getCursorRect(local) }.getOrNull() ?: return
-                val cx = textOriginX + rect.left
-                val cy = (rect.bottom + handlePadPx).coerceAtMost(
-                    (size.height - handleBottomPadPx).coerceAtLeast(handleBottomPadPx)
-                )
-                val radius = 4.5.dp.toPx()
-                // 尖端连到光标下方，底部是圆水滴
-                drawLine(
-                    EditorHandleColor,
-                    Offset(cx, rect.bottom.coerceAtMost(cy)),
-                    Offset(cx, cy),
-                    strokeWidth = 1.8.dp.toPx()
-                )
-                drawCircle(EditorHandleColor, radius = radius, center = Offset(cx, cy))
-            }
-            if (selection.collapsed) {
-                drawDrop(selection.caret)
-            } else {
-                drawDrop(selection.start)
-                drawDrop(selection.end)
-            }
-        }
-
         // 行号与正文使用同一套 TextLayoutResult 顶部对齐，避免不同字体基线估算出上下偏移
         if (lineNumbers && gutterPx > 0f) {
             val number = numberLayout
