@@ -8,7 +8,19 @@ import java.io.FileOutputStream
 import java.io.InputStreamReader
 import java.io.OutputStreamWriter
 import java.nio.charset.Charset
-import java.util.UUID
+import java.security.MessageDigest
+import java.util.Properties
+
+data class PagedMatch(
+    val page: Int,
+    val startOffset: Int,
+    val endOffset: Int,
+    val startLine: Int,
+    val startColumn: Int,
+    val endLine: Int,
+    val endColumn: Int,
+    val snippet: String
+)
 
 /**
  * 按 MP-Manager 的 PagedTextFile 思路实现的大文件分页存储。
@@ -24,6 +36,7 @@ class PagedTextStore private constructor(
     val pageChars: Int,
     val encoding: String,
     var newline: String,
+    var sourcePath: String,
     private val pageFiles: ArrayList<File>,
     private val pageLineCounts: ArrayList<Int>,
     private val pageStartLines: ArrayList<Int>
@@ -103,6 +116,7 @@ class PagedTextStore private constructor(
             }
         }
         modifiedPages.add(i)
+        runCatching { writeMetadata(File(sourcePath)) }
     }
 
     /** 保存为新文件：按原编码顺序拼接，保存完成前不覆盖源文件。 */
@@ -127,15 +141,115 @@ class PagedTextStore private constructor(
             }
             out.flush()
         }
-        synchronized(this) { modifiedPages.clear() }
+        synchronized(this) {
+            modifiedPages.clear()
+            sourcePath = target.absolutePath
+            runCatching { writeMetadata(target) }
+        }
+    }
+
+    /**
+     * 全文件跨页搜索（对齐 MP-Manager 的 PagedSearch）：
+     * 逐页扫描，返回页号、页内偏移、行/列和摘要；跨页边界的匹配不报告。
+     * 当前页可以传 overridePage/overrideText，搜索未写回的编辑内容。
+     */
+    @Synchronized
+    fun findAll(
+        query: String,
+        matchCase: Boolean = false,
+        maxResults: Int = 500,
+        overridePage: Int = -1,
+        overrideText: String? = null
+    ): List<PagedMatch> {
+        if (query.isEmpty() || maxResults < 1) return emptyList()
+        val out = ArrayList<PagedMatch>()
+        val qlen = query.length
+        for (page in 0 until pageCount) {
+            if (out.size >= maxResults) break
+            val text = if (page == overridePage && overrideText != null) {
+                overrideText
+            } else {
+                readPage(page)
+            }
+            var line = 0
+            var lineStart = 0
+            var scanned = 0
+            var index = 0
+            while (index + qlen <= text.length && out.size < maxResults) {
+                while (scanned < index) {
+                    if (text[scanned] == '\n') {
+                        line++
+                        lineStart = scanned + 1
+                    }
+                    scanned++
+                }
+                if (text.regionMatches(index, query, 0, qlen, ignoreCase = !matchCase)) {
+                    val startLine = line
+                    val startCol = index - lineStart
+                    var endLine = line
+                    var endCol = startCol
+                    var off = 0
+                    while (off < qlen) {
+                        if (text[index + off] == '\n') {
+                            endLine++
+                            endCol = 0
+                        } else {
+                            endCol++
+                        }
+                        off++
+                    }
+                    var lineEnd = text.indexOf('\n', index)
+                    if (lineEnd < 0) lineEnd = text.length
+                    val snStart = maxOf(lineStart, index - 30)
+                    val snEnd = minOf(lineEnd, index + qlen + 60)
+                    var snippet = text.substring(snStart, snEnd)
+                        .replace('\t', ' ').replace('\r', ' ').trim()
+                    if (snStart > lineStart) snippet = "…$snippet"
+                    if (snEnd < lineEnd) snippet = "$snippet…"
+                    out.add(
+                        PagedMatch(
+                            page = page,
+                            startOffset = index,
+                            endOffset = index + qlen,
+                            startLine = startLine,
+                            startColumn = startCol,
+                            endLine = endLine,
+                            endColumn = endCol,
+                            snippet = snippet
+                        )
+                    )
+                    index += qlen
+                } else {
+                    index++
+                }
+            }
+        }
+        return out
     }
 
     @Synchronized
-    fun close() {
+    fun close(discardSession: Boolean = true) {
         if (closed) return
         closed = true
         cache.clear()
-        runCatching { sessionDir.deleteRecursively() }
+        if (discardSession) runCatching { sessionDir.deleteRecursively() }
+    }
+
+    @Synchronized
+    private fun writeMetadata(source: File) {
+        val props = Properties()
+        props.setProperty("sourcePath", source.absolutePath)
+        props.setProperty("sourceSize", source.length().toString())
+        props.setProperty("sourceModified", source.lastModified().toString())
+        props.setProperty("pageChars", pageChars.toString())
+        props.setProperty("encoding", encoding)
+        props.setProperty("newline", newline)
+        props.setProperty("pageLines", pageLineCounts.joinToString(","))
+        val meta = File(sessionDir, "session.properties")
+        runCatching {
+            if (!sessionDir.exists()) sessionDir.mkdirs()
+            FileOutputStream(meta).use { props.store(it, "paged editor session") }
+        }
     }
 
     private fun addPage(text: String): Int {
@@ -163,20 +277,87 @@ class PagedTextStore private constructor(
         ): PagedTextStore {
             require(source.isFile) { "源文件不存在" }
             val charset = runCatching { Charset.forName(encoding) }.getOrDefault(Charsets.UTF_8)
-            val sessionDir = File(File(cacheRoot, "paged_editor"), UUID.randomUUID().toString())
+            val chars = pageChars.coerceAtLeast(4 * 1024)
+            val sessionDir = File(
+                File(cacheRoot, "paged_editor"),
+                sessionKey(source.absolutePath, charset.name(), chars)
+            )
+            openExisting(source, sessionDir, charset, chars)?.let { return it }
+            runCatching { sessionDir.deleteRecursively() }
             val pagesDir = File(sessionDir, "pages").apply { mkdirs() }
             val store = PagedTextStore(
                 sessionDir = sessionDir,
                 pagesDir = pagesDir,
-                pageChars = pageChars.coerceAtLeast(4 * 1024),
+                pageChars = chars,
                 encoding = charset.name(),
                 newline = "LF",
+                sourcePath = source.absolutePath,
                 pageFiles = ArrayList(),
                 pageLineCounts = ArrayList(),
                 pageStartLines = ArrayList()
             )
             store.splitSource(source, charset)
+            store.writeMetadata(source)
             return store
+        }
+
+        private fun sessionKey(path: String, encoding: String, pageChars: Int): String {
+            val md = MessageDigest.getInstance("SHA-256")
+            val bytes = md.digest("$path|$encoding|$pageChars".toByteArray(Charsets.UTF_8))
+            val sb = StringBuilder()
+            for (i in 0 until 12) {
+                val v = bytes[i].toInt() and 0xFF
+                sb.append("0123456789abcdef"[v ushr 4])
+                sb.append("0123456789abcdef"[v and 0x0F])
+            }
+            return sb.toString()
+        }
+
+        private fun openExisting(
+            source: File,
+            sessionDir: File,
+            charset: Charset,
+            pageChars: Int
+        ): PagedTextStore? {
+            val meta = File(sessionDir, "session.properties")
+            if (!meta.isFile) return null
+            val props = Properties()
+            runCatching { FileInputStream(meta).use { props.load(it) } }.onFailure { return null }
+            if (props.getProperty("sourcePath") != source.absolutePath) return null
+            if (props.getProperty("sourceSize")?.toLongOrNull() != source.length()) return null
+            if (props.getProperty("sourceModified")?.toLongOrNull() != source.lastModified()) return null
+            if (props.getProperty("pageChars")?.toIntOrNull() != pageChars) return null
+            if (props.getProperty("encoding") != charset.name()) return null
+            val lineCounts = props.getProperty("pageLines")
+                ?.split(',')
+                ?.mapNotNull { it.toIntOrNull() }
+                ?: return null
+            if (lineCounts.isEmpty()) return null
+            val pagesDir = File(sessionDir, "pages")
+            val pageFiles = ArrayList<File>()
+            for (i in lineCounts.indices) {
+                val f = File(pagesDir, "p$i.txt")
+                if (!f.isFile) return null
+                pageFiles.add(f)
+            }
+            val pageLineCounts = ArrayList(lineCounts)
+            val pageStartLines = ArrayList<Int>()
+            var start = 0
+            for (n in lineCounts) {
+                pageStartLines.add(start)
+                start += n
+            }
+            return PagedTextStore(
+                sessionDir = sessionDir,
+                pagesDir = pagesDir,
+                pageChars = pageChars,
+                encoding = charset.name(),
+                newline = props.getProperty("newline") ?: "LF",
+                sourcePath = source.absolutePath,
+                pageFiles = pageFiles,
+                pageLineCounts = pageLineCounts,
+                pageStartLines = pageStartLines
+            )
         }
     }
 
