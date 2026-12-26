@@ -91,6 +91,7 @@ import com.suibian.sunfile.ui.editor.CompletionEngine
 import com.suibian.sunfile.ui.editor.CompletionItem
 import com.suibian.sunfile.ui.editor.CompletionResult
 import com.suibian.sunfile.ui.editor.Lang
+import com.suibian.sunfile.ui.editor.PagedTextStore
 import com.suibian.sunfile.ui.editor.Syntax
 import com.suibian.sunfile.ui.editor.SyntaxPlugins as EditorSyntaxPlugins
 import com.suibian.sunfile.ui.editor.VirtualCodeEditor
@@ -119,11 +120,17 @@ class VirtualFileSession(initialFile: File) {
     var totalBytes by mutableStateOf(0L)
     var revisionCount by mutableIntStateOf(0)
     var placeholder by mutableStateOf(false)
+    var paged by mutableStateOf<PagedTextStore?>(null)
+    var pagedPage by mutableIntStateOf(0)
+    var pagedPageCount by mutableIntStateOf(1)
+    var pageStartLine by mutableIntStateOf(0)
+    var pagedDirty by mutableStateOf(false)
+    var pageTurning by mutableStateOf(false)
     var bookmarks by mutableStateOf(setOf<Int>())
     val cursorHistory = mutableStateListOf<Int>()
     var cursorHistoryIndex by mutableIntStateOf(-1)
 
-    val dirty: Boolean get() = editor.textRevision != cleanRevision
+    val dirty: Boolean get() = pagedDirty || editor.textRevision != cleanRevision
     val lang: Lang get() = Syntax.langFor(file.name)
 }
 
@@ -141,7 +148,8 @@ private data class CrossHit(
     val preview: String
 )
 
-internal const val VIRTUAL_EDITOR_LOAD_LIMIT = 32L * 1024 * 1024
+internal const val VIRTUAL_EDITOR_LOAD_LIMIT = 256L * 1024 * 1024
+private const val PAGED_EDITOR_THRESHOLD_BYTES = 160L * 1024
 private const val MAX_CLIPBOARD_CHARS = 200_000
 private const val VIRTUAL_EDITOR_CHUNK_BYTES = 1024 * 1024
 
@@ -226,6 +234,7 @@ fun VirtualEditorWorkspaceOverlay(
     var selectionMenu by remember { mutableStateOf(false) }
     var xiaojiFull by remember { mutableStateOf<String?>(null) }
     var dragSelectionAnchor by remember { mutableIntStateOf(-1) }
+    var handleDragAnchor by remember { mutableStateOf<Int?>(null) }
     var completion by remember(file) { mutableStateOf<CompletionResult?>(null) }
     var encodingMenu by remember { mutableStateOf(false) }
     var newFileOpen by remember { mutableStateOf(false) }
@@ -268,12 +277,68 @@ fun VirtualEditorWorkspaceOverlay(
         )
     }
 
+    suspend fun loadPagedSession(s: VirtualFileSession, jumpLine: Int = 0, encodingOverride: String? = null) {
+        s.loading = true
+        s.error = null
+        val result = withContext(Dispatchers.IO) {
+            runCatching {
+                val w = FileRepo.readWindow(s.file, 0L, 4096, encodingOverride)
+                val store = PagedTextStore.create(
+                    s.file,
+                    context.cacheDir,
+                    w.encoding
+                )
+                val revisions = runCatching { history.revisions(s.file).size }.getOrDefault(0)
+                Triple(store, revisions, w.encoding)
+            }
+        }
+        result.onSuccess { (store, revisions, enc) ->
+            val old = s.paged
+            s.paged = store
+            s.pagedPageCount = store.pageCount
+            s.encoding = enc
+            s.newline = store.newline
+            s.totalBytes = s.file.length()
+            s.revisionCount = revisions
+            var targetPage = 0
+            var localLine = 0
+            if (jumpLine > 1) {
+                val loc = store.locateLine(jumpLine - 1)
+                targetPage = loc.first
+                localLine = loc.second
+            }
+            val text = runCatching { store.readPage(targetPage) }.getOrDefault("")
+            s.editor.setContent(text)
+            s.pagedPage = targetPage
+            s.pageStartLine = store.pageStartLine(targetPage)
+            s.cleanRevision = s.editor.textRevision
+            s.pagedDirty = false
+            s.loading = false
+            if (jumpLine > 1) {
+                val line = localLine.coerceIn(0, (s.editor.document.lineCount - 1).coerceAtLeast(0))
+                val off = s.editor.document.lineStart(line)
+                s.editor.setSelection(off, off)
+            }
+            old?.close()
+        }.onFailure { e ->
+            s.loading = false
+            s.error = e.message ?: "分页读取失败"
+        }
+    }
+
     suspend fun loadSession(s: VirtualFileSession, jumpLine: Int = 0, encodingOverride: String? = null) {
         if (s.file.length() > VIRTUAL_EDITOR_LOAD_LIMIT) {
             s.loading = false
             s.error = "文件超过 32MB，请用旧编辑器或十六进制编辑器打开"
             return
         }
+        if (s.file.length() > PAGED_EDITOR_THRESHOLD_BYTES) {
+            loadPagedSession(s, jumpLine, encodingOverride)
+            return
+        }
+        s.paged?.close()
+        s.paged = null
+        s.pagedDirty = false
         s.loading = true
         s.error = null
         val first = withContext(Dispatchers.IO) {
@@ -360,6 +425,7 @@ fun VirtualEditorWorkspaceOverlay(
         scope.launch {
             visible = false
             delay(200)
+            sessions.forEach { it.paged?.close(); it.paged = null }
             vm.reset()
             onClose()
         }
@@ -375,6 +441,8 @@ fun VirtualEditorWorkspaceOverlay(
             closeNow()
             return
         }
+        s.paged?.close()
+        s.paged = null
         sessions.removeAt(idx)
         if (idx < activeIndex) activeIndex--
         if (activeIndex > sessions.lastIndex) activeIndex = sessions.lastIndex
@@ -391,6 +459,7 @@ fun VirtualEditorWorkspaceOverlay(
         }
         if (affected.isEmpty()) return
         val activeSession = sessions.getOrNull(activeIndex)
+        affected.forEach { it.paged?.close(); it.paged = null }
         sessions.removeAll { it in affected }
         if (sessions.isEmpty()) {
             sessions.add(placeholderSession())
@@ -403,7 +472,83 @@ fun VirtualEditorWorkspaceOverlay(
         completion = null
     }
 
+    suspend fun savePagedSession(s: VirtualFileSession, target: File): Boolean {
+        val store = s.paged ?: return false
+        if (s.saving) return false
+        if (target == s.file && !s.dirty) {
+            Toast.makeText(context, "内容没有变化", Toast.LENGTH_SHORT).show()
+            return false
+        }
+        if (target.exists() && target.absolutePath != s.file.absolutePath) {
+            Toast.makeText(context, "同名文件已存在", Toast.LENGTH_SHORT).show()
+            return false
+        }
+        val rev = s.editor.textRevision
+        val pageText = if (rev != s.cleanRevision) s.editor.document.snapshotText() else null
+        s.saving = true
+        val result = withContext(Dispatchers.IO) {
+            runCatching {
+                if (pageText != null) store.writePage(s.pagedPage, pageText)
+                store.saveTo(target, s.encoding, s.newline)
+                runCatching { history.revisions(target).size }.getOrDefault(0)
+            }
+        }
+        s.saving = false
+        s.pagedDirty = store.isModified
+        if (result.isSuccess) {
+            s.file = target
+            s.cleanRevision = rev
+            s.pagedDirty = false
+            s.revisionCount = result.getOrDefault(0)
+            s.totalBytes = target.length()
+            Toast.makeText(context, "已保存", Toast.LENGTH_SHORT).show()
+            return true
+        }
+        Toast.makeText(context, "保存失败：${result.exceptionOrNull()?.message ?: "未知错误"}", Toast.LENGTH_SHORT).show()
+        return false
+    }
+
+    suspend fun turnPage(s: VirtualFileSession, delta: Int) {
+        val store = s.paged ?: return
+        if (s.pageTurning) return
+        if (s.saving) return
+        val target = s.pagedPage + delta
+        if (target !in 0 until store.pageCount) {
+            Toast.makeText(context, if (delta > 0) "这是最后一页" else "这是第一页", Toast.LENGTH_SHORT).show()
+            return
+        }
+        s.pageTurning = true
+        try {
+            val rev = s.editor.textRevision
+            if (rev != s.cleanRevision) {
+                val text = s.editor.document.snapshotText()
+                withContext(Dispatchers.IO) { store.writePage(s.pagedPage, text) }
+                s.cleanRevision = rev
+                s.pagedDirty = store.isModified
+            }
+            val text = withContext(Dispatchers.IO) { store.readPage(target) }
+            s.pagedPage = target
+            s.pageStartLine = store.pageStartLine(target)
+            s.editor.setContent(text)
+            s.cleanRevision = s.editor.textRevision
+            val docNow = s.editor.document
+            val off = if (delta > 0) 0 else docNow.length
+            s.editor.setSelection(off, off)
+            selectionMenu = false
+            completion = null
+            scope.launch {
+                withContext(Dispatchers.IO) {
+                    store.prefetch(target - 1)
+                    store.prefetch(target + 1)
+                }
+            }
+        } finally {
+            s.pageTurning = false
+        }
+    }
+
     suspend fun saveSession(s: VirtualFileSession, target: File = s.file): Boolean {
+        if (s.paged != null) return savePagedSession(s, target)
         if (s.saving) return false
         val rev = s.editor.textRevision
         val content = s.editor.document.snapshotText()
@@ -740,7 +885,7 @@ fun VirtualEditorWorkspaceOverlay(
             return@LaunchedEffect
         }
         // 超大文件不在每次输入后复制整篇文本做补全索引，避免主线程快照造成卡顿。
-        if (doc.length > 500_000 || doc.lineCount > 20_000) {
+        if (doc.length > 300_000 || doc.lineCount > 8_000) {
             completion = null
             return@LaunchedEffect
         }
@@ -927,15 +1072,23 @@ fun VirtualEditorWorkspaceOverlay(
 
                     // 多文件标签栏：文件名无底色；点击文件名切换，× 关闭；
                     // 未保存动态圆点在名称前，当前文件用下方强调线标记。
-                    val visibleTabIndices = sessions.indices.filter { !sessions[it].placeholder }
+                    val visibleTabs = sessions.filterNot { it.placeholder }
                     LazyRow(
                         Modifier.fillMaxWidth().height(32.dp).topBarBackground(),
                         contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 6.dp),
                         horizontalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
-                        items(count = visibleTabIndices.size, key = { sessions[visibleTabIndices[it]].file.absolutePath }) { pos ->
-                            val i = visibleTabIndices[pos]
-                            val s = sessions[i]
+                        items(
+                            count = visibleTabs.size,
+                            key = { pos ->
+                                visibleTabs.getOrNull(pos)?.let {
+                                    it.file.absolutePath + "#" + System.identityHashCode(it)
+                                } ?: pos
+                            }
+                        ) { pos ->
+                            val s = visibleTabs.getOrNull(pos) ?: return@items
+                            val i = sessions.indexOf(s)
+                            if (i < 0) return@items
                             val active = i == activeIndex
                             val tabDirty = s.dirty
                             Column(Modifier.fillMaxHeight(), horizontalAlignment = Alignment.CenterHorizontally) {
@@ -978,16 +1131,51 @@ fun VirtualEditorWorkspaceOverlay(
                         }
                     }
 
+                    if (session.paged != null) {
+                        val store = session.paged!!
+                        Row(
+                            Modifier.fillMaxWidth().height(28.dp).background(SunColors.Surface1)
+                                .padding(horizontal = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            TextButton(
+                                onClick = { scope.launch { turnPage(session, -1) } },
+                                enabled = !session.pageTurning && session.pagedPage > 0,
+                                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp, vertical = 0.dp)
+                            ) { Text("上一页", color = SunColors.TextSecondary, fontSize = 11.sp) }
+                            Text(
+                                "${session.pagedPage + 1} / ${session.pagedPageCount} 页",
+                                color = SunColors.Accent,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Medium
+                            )
+                            TextButton(
+                                onClick = { scope.launch { turnPage(session, 1) } },
+                                enabled = !session.pageTurning && session.pagedPage + 1 < session.pagedPageCount,
+                                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp, vertical = 0.dp)
+                            ) { Text("下一页", color = SunColors.TextSecondary, fontSize = 11.sp) }
+                            Spacer(Modifier.weight(1f))
+                            Text(
+                                "全局第 ${session.pageStartLine + 1} 行起 · ${store.pageChars / 1024}KB/页",
+                                color = SunColors.TextTertiary,
+                                fontSize = 9.5.sp
+                            )
+                        }
+                    }
+
                     Row(
                         Modifier.fillMaxWidth().height(24.dp).background(SunColors.Surface1).padding(horizontal = 12.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         val sel = doc.selection
-                        val caretLine = doc.lineOfOffset(sel.caret) + 1
-                        val caretColumn = sel.caret - doc.lineStart(caretLine - 1) + 1
+                        val localCaretLine = doc.lineOfOffset(sel.caret)
+                        val globalLineOffset = if (session.paged != null) session.pageStartLine else 0
+                        val caretLine = globalLineOffset + localCaretLine + 1
+                        val caretColumn = sel.caret - doc.lineStart(localCaretLine) + 1
+                        val totalLines = session.paged?.totalLineCount() ?: doc.lineCount
                         Text(
-                            "$caretLine:$caretColumn   ${doc.lineCount} 行   ${session.newline}   ${doc.length} 字符",
+                            "$caretLine:$caretColumn   $totalLines 行   ${session.newline}   ${doc.length} 字符",
                             color = SunColors.TextTertiary,
                             style = NumberStyle
                         )
@@ -1077,7 +1265,12 @@ fun VirtualEditorWorkspaceOverlay(
                             wrap = wrap,
                             plugin = effectivePlugin,
                             codeColors = codeColors,
-                            initialLine = if (session === sessions.first()) (initialLine - 1).coerceAtLeast(0) else 0,
+                            initialLine = if (session.paged != null) {
+                                doc.lineOfOffset(doc.selection.caret)
+                            } else if (session === sessions.first()) {
+                                (initialLine - 1).coerceAtLeast(0)
+                            } else 0,
+                            lineNumberOffset = if (session.paged != null) session.pageStartLine else 0,
                             onLongPressOffset = { offset ->
                                 selectWordAt(offset)
                                 dragSelectionAnchor = doc.selection.start
@@ -1092,7 +1285,20 @@ fun VirtualEditorWorkspaceOverlay(
                             },
                             onCursorAnchor = { cursorAnchor = it },
                             toggleFoldRequest = foldToggleRequest,
-                            onContentTap = { selectionMenu = false }
+                            onContentTap = { selectionMenu = false },
+                            onHandleDragStart = { handle ->
+                                val sel = doc.selection
+                                handleDragAnchor = if (handle == 0) sel.end else sel.start
+                                selectionMenu = false
+                            },
+                            onHandleDrag = { offset ->
+                                handleDragAnchor?.let { anchor -> editor.setSelection(anchor, offset) }
+                            },
+                            onHandleDragEnd = { handleDragAnchor = null },
+                            onScrollEdge = { direction ->
+                                val s = session
+                                if (s.paged != null && !s.pageTurning) scope.launch { turnPage(s, direction) }
+                            }
                         )
                     }
                     val anchor = cursorAnchor
@@ -1354,15 +1560,23 @@ fun VirtualEditorWorkspaceOverlay(
                             }
                         }
                         Text("已打开", color = SunColors.TextTertiary, fontSize = 10.sp, modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp))
-                        val openVisible = sessions.indices.filter { !sessions[it].placeholder }
+                        val openVisibleSessions = sessions.filterNot { it.placeholder }
                         LazyRow(
                             Modifier.fillMaxWidth().padding(bottom = 4.dp),
                             contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 10.dp),
                             horizontalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
-                            items(count = openVisible.size, key = { sessions[openVisible[it]].file.absolutePath }) { pos ->
-                                val i = openVisible[pos]
-                                val s = sessions[i]
+                            items(
+                                count = openVisibleSessions.size,
+                                key = { pos ->
+                                    openVisibleSessions.getOrNull(pos)?.let {
+                                        it.file.absolutePath + "#" + System.identityHashCode(it)
+                                    } ?: pos
+                                }
+                            ) { pos ->
+                                val s = openVisibleSessions.getOrNull(pos) ?: return@items
+                                val i = sessions.indexOf(s)
+                                if (i < 0) return@items
                                 val active = i == activeIndex
                                 Row(
                                     Modifier.clip(RoundedCornerShape(6.dp))
@@ -1524,6 +1738,7 @@ fun VirtualEditorWorkspaceOverlay(
     if (chooseDirOpen) {
         InputDialog(
             title = "选择目录", label = "目录路径", initial = rootDir.absolutePath, confirmText = "打开",
+            allowPath = true,
             onDismiss = { chooseDirOpen = false },
             onConfirm = { path ->
                 chooseDirOpen = false
