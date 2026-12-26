@@ -175,6 +175,11 @@ implementation("app.cash.quickjs:quickjs-android:0.9.2")
     implementation("androidx.compose.foundation:foundation")
     implementation("androidx.compose.material3:material3")
     implementation("androidx.compose.material:material-icons-extended")
+    // 官方 Sora Editor（LGPL-2.1）：使用官方 Maven 发布的 0.23.5 原版 AAR，本地打包避免依赖解析失败
+    implementation(files("libs/sora-editor-0.23.5.aar"))
+    // Sora 0.23.5 的 POM 依赖
+    implementation("androidx.annotation:annotation:1.8.2")
+    implementation("androidx.collection:collection:1.4.4")
 
     // 压缩包：7z / xz / bzip2 的读写（纯 Java，minSdk 26 起无兼容问题）
     implementation("org.apache.commons:commons-compress:1.27.1")
