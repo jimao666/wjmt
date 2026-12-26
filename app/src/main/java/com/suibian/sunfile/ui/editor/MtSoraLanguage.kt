@@ -79,54 +79,58 @@ private class MtAnalyzeManager(
 ) : SimpleAnalyzeManager<Unit>() {
 
     override fun analyze(text: StringBuilder, delegate: Delegate<Unit>): Styles {
-        val raw = text.toString()
-        val tokens = runCatching { SyntaxTokenizer.tokenize(raw, plugin) }.getOrDefault(emptyList())
-        val spans = TokenSpans(raw, tokens, plugin, fallback)
-        val styles = Styles(spans)
-        val folds = runCatching {
-            computeFoldRegions(
-                raw,
-                plugin.lineComment,
-                plugin.blockStart,
-                plugin.blockEnd,
-                plugin.foldStart,
-                plugin.foldEnd
-            )
-        }.getOrDefault(emptyList())
-        val lineStarts = buildLineStarts(raw)
-        fun lineText(line: Int): String {
-            if (line < 0 || line >= lineStarts.size) return ""
-            val s = lineStarts[line]
-            val e = if (line + 1 < lineStarts.size) lineStarts[line + 1] - 1 else raw.length
-            return if (e >= s) raw.substring(s, e.coerceAtMost(raw.length)) else ""
-        }
-        fun indentColumns(line: Int): Int {
-            val t = lineText(line)
-            var cols = 0
-            var i = 0
-            while (i < t.length && (t[i] == ' ' || t[i] == '\t')) {
-                cols += if (t[i] == '\t') 4 else 1
-                i++
-            }
-            return cols
-        }
-        for (region in folds) {
-            if (region.endLine <= region.startLine) continue
-            if (region.endLine >= lineStarts.size) continue
-            val startIndent = indentColumns(region.startLine)
-            var col = if (region.startLine + 1 <= region.endLine) indentColumns(region.startLine + 1) else startIndent + 4
-            if (col <= startIndent) col = startIndent + 4
-            val block = CodeBlock()
-            block.startLine = region.startLine
-            block.startColumn = col
-            block.endLine = region.endLine
-            block.endColumn = col
-            block.toBottomOfEndLine = false
-            styles.addCodeBlock(block)
-        }
-        runCatching { styles.blocks.sortWith(CodeBlock.COMPARATOR_END) }
-        return styles
+        return buildMtSoraStyles(text.toString(), plugin)
     }
+}
+
+/** 供分析线程与 JVM 测试共用：MT token -> Sora Styles / 缩进块。 */
+internal fun buildMtSoraStyles(raw: String, plugin: SyntaxPlugin): Styles {
+    val tokens = runCatching { SyntaxTokenizer.tokenize(raw, plugin) }.getOrDefault(emptyList())
+    val spans = TokenSpans(raw, tokens)
+    val styles = Styles(spans)
+    val folds = runCatching {
+        computeFoldRegions(
+            raw,
+            plugin.lineComment,
+            plugin.blockStart,
+            plugin.blockEnd,
+            plugin.foldStart,
+            plugin.foldEnd
+        )
+    }.getOrDefault(emptyList())
+    val lineStarts = buildLineStarts(raw)
+    fun lineText(line: Int): String {
+        if (line < 0 || line >= lineStarts.size) return ""
+        val s = lineStarts[line]
+        val e = if (line + 1 < lineStarts.size) lineStarts[line + 1] - 1 else raw.length
+        return if (e >= s) raw.substring(s, e.coerceAtMost(raw.length)) else ""
+    }
+    fun indentColumns(line: Int): Int {
+        val t = lineText(line)
+        var cols = 0
+        var i = 0
+        while (i < t.length && (t[i] == ' ' || t[i] == '\t')) {
+            cols += if (t[i] == '\t') 4 else 1
+            i++
+        }
+        return cols
+    }
+    for (region in folds) {
+        if (region.endLine <= region.startLine) continue
+        if (region.endLine >= lineStarts.size) continue
+        val startIndent = indentColumns(region.startLine)
+        var col = if (region.startLine + 1 <= region.endLine) indentColumns(region.startLine + 1) else startIndent + 4
+        if (col <= startIndent) col = startIndent + 4
+        val block = CodeBlock()
+        block.startLine = region.startLine
+        block.startColumn = col
+        block.endLine = region.endLine
+        block.endColumn = col
+        block.toBottomOfEndLine = false
+        styles.addCodeBlock(block)
+    }
+    runCatching { styles.blocks.sortWith(CodeBlock.COMPARATOR_END) }
+    return styles
 }
 
 private fun buildLineStarts(text: String): IntArray {
@@ -145,9 +149,7 @@ private fun buildLineStarts(text: String): IntArray {
  */
 private class TokenSpans(
     text: String,
-    tokens: List<SyntaxToken>,
-    plugin: SyntaxPlugin,
-    fallback: Map<String, Color>
+    tokens: List<SyntaxToken>
 ) : Spans {
     private val lines: List<List<Span>>
 
