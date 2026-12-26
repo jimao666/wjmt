@@ -44,10 +44,21 @@ class VirtualDocument(initialText: String = "") {
                 return
             }
             var count = 1
+            var max = 0
+            var lineStart = 0
             var i = 0
-            while (i < len - 1) {
-                if (text[i] == '\n') count++
+            while (i < len) {
+                if (text[i] == '\n') {
+                    val lineLen = i - lineStart
+                    if (lineLen > max) max = lineLen
+                    if (i + 1 < len) count++
+                    lineStart = i + 1
+                }
                 i++
+            }
+            if (lineStart < len) {
+                val lineLen = len - lineStart
+                if (lineLen > max) max = lineLen
             }
             val out = IntArray(count)
             var n = 1
@@ -57,7 +68,7 @@ class VirtualDocument(initialText: String = "") {
                 i++
             }
             lineStarts = out
-            recomputeMaxLineLen()
+            maxLineLen = max
         }
 
         fun recomputeMaxLineLen() {
@@ -451,21 +462,45 @@ class VirtualDocument(initialText: String = "") {
         var i = index
         while (i < chunks.size) {
             val c = chunks[i]
-            if (c.text.length <= MAX_CHUNK_CHARS || c.lineStarts.size <= 1) break
-            // 找到不超过 MAX 的最大行边界（至少切出后续一半）
-            var splitLine = 1
-            while (splitLine < c.lineStarts.size && c.lineStarts[splitLine] <= MAX_CHUNK_CHARS) splitLine++
-            if (splitLine >= c.lineStarts.size) splitLine = c.lineStarts.size - 1
-            if (splitLine <= 0) break
-            val splitPos = c.lineStarts[splitLine]
-            if (splitPos <= 0 || splitPos >= c.text.length) break
-            val suffix = StringBuilder(c.text.substring(splitPos))
-            c.text.setLength(splitPos)
-            c.rebuildLines()
-            val newChunk = Chunk(suffix, 0, 0)
-            newChunk.rebuildLines()
-            chunks.add(i + 1, newChunk)
-            i++
+            if (c.text.length <= MAX_CHUNK_CHARS || c.lineStarts.size <= 1) {
+                i++
+                continue
+            }
+            // 大段粘贴会在一个块里塞入数万行。按行边界一次切成多个块，
+            // 避免旧实现对剩余后缀反复 substring 造成的 O(n^2)。
+            val text = c.text.toString()
+            val starts = c.lineStarts
+            val replacement = ArrayList<Chunk>()
+            var lineIndex = 0
+            while (lineIndex < starts.size) {
+                val startPos = starts[lineIndex]
+                var endLine = lineIndex + 1
+                while (endLine < starts.size && starts[endLine] - startPos <= MAX_CHUNK_CHARS) {
+                    endLine++
+                }
+                if (endLine < starts.size) {
+                    // 当前行的下一行会超过阈值；若当前行本身超过阈值，
+                    // 仍保留当前行，单个超长行不在这里拆。
+                    if (endLine == lineIndex + 1 && starts[endLine] - startPos <= MAX_CHUNK_CHARS) {
+                        endLine++
+                    }
+                }
+                val endPos = if (endLine < starts.size) starts[endLine] else text.length
+                val part = text.substring(startPos, endPos)
+                val ch = Chunk(StringBuilder(part), 0, 0)
+                ch.rebuildLines()
+                replacement.add(ch)
+                lineIndex = endLine
+            }
+            if (replacement.isEmpty()) {
+                i++
+                continue
+            }
+            replacement[0].baseOffset = c.baseOffset
+            replacement[0].startLine = c.startLine
+            chunks.removeAt(i)
+            chunks.addAll(i, replacement)
+            i += replacement.size
         }
     }
 
