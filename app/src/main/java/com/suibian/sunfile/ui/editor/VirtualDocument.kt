@@ -17,16 +17,82 @@ data class VirtualSelection(val anchor: Int, val caret: Int) {
 }
 
 /**
- * 高性能编辑器的文档内核。它不依赖 Compose 的 BasicTextField，也不做分页；
- * 光标、选区和撤销记录都使用全文绝对偏移。
+ * 分块文本 + 行级块索引的高性能文档内核。
  *
- * 文本目前用 StringBuilder 保存，普通字符输入只移动一次缓冲区；行索引在
- * 不增删换行时只调整后缀偏移，插入/删除换行时才重建。后续如需支持超大文件，
- * 可把这里替换成 piece table，而不影响上层视口和输入层。
+ * 每个块都在换行边界结束（最后一块除外），块内保存相对行首偏移；
+ * 块保存自己的 baseOffset / startLine。编辑只改命中的块并重算后续块的
+ * 元数据，不再移动整篇 30MB 字符串，也不再平移百万行数组。
+ *
+ * 百万行文件通常只有几百个块，普通字符输入成本与文件总行数基本无关。
  */
 class VirtualDocument(initialText: String = "") {
-    private val text = StringBuilder(initialText)
-    private val lineStarts = ArrayList<Int>()
+    private class Chunk(
+        var text: StringBuilder,
+        var baseOffset: Int,
+        var startLine: Int
+    ) {
+        var lineStarts: IntArray = intArrayOf(0)
+        var maxLineLen: Int = 0
+
+        val lines: Int get() = lineStarts.size
+
+        fun rebuildLines() {
+            val len = text.length
+            if (len == 0) {
+                lineStarts = intArrayOf(0)
+                maxLineLen = 0
+                return
+            }
+            var count = 1
+            var i = 0
+            while (i < len - 1) {
+                if (text[i] == '\n') count++
+                i++
+            }
+            val out = IntArray(count)
+            var n = 1
+            i = 0
+            while (i < len - 1) {
+                if (text[i] == '\n') out[n++] = i + 1
+                i++
+            }
+            lineStarts = out
+            recomputeMaxLineLen()
+        }
+
+        fun recomputeMaxLineLen() {
+            val len = text.length
+            var max = 0
+            var lineStart = 0
+            var i = 0
+            while (i < len) {
+                if (text[i] == '\n') {
+                    val l = i - lineStart
+                    if (l > max) max = l
+                    lineStart = i + 1
+                }
+                i++
+            }
+            if (lineStart < len) {
+                val l = len - lineStart
+                if (l > max) max = l
+            }
+            maxLineLen = max
+        }
+
+        fun endsWithNewline(): Boolean =
+            text.isNotEmpty() && text[text.length - 1] == '\n'
+
+        fun rebaseLinesAfter(localStart: Int, delta: Int) {
+            var i = 1
+            while (i < lineStarts.size) {
+                if (lineStarts[i] > localStart) lineStarts[i] += delta
+                i++
+            }
+        }
+    }
+
+    private val chunks = ArrayList<Chunk>()
     private val undoStack = ArrayList<EditRecord>()
     private val redoStack = ArrayList<EditRecord>()
     private var undoChars = 0L
@@ -50,21 +116,33 @@ class VirtualDocument(initialText: String = "") {
     )
 
     init {
-        rebuildLineStarts()
+        buildChunks(initialText)
     }
 
-    val length: Int get() = text.length
-    val lineCount: Int get() = lineStarts.size
+    val length: Int
+        get() {
+            val last = chunks.last()
+            return last.baseOffset + last.text.length
+        }
+
+    val lineCount: Int
+        get() {
+            val last = chunks.last()
+            return last.startLine + last.lines + if (last.endsWithNewline()) 1 else 0
+        }
+
     val canUndo: Boolean get() = undoStack.isNotEmpty()
     val canRedo: Boolean get() = redoStack.isNotEmpty()
 
-    fun snapshotText(): String = text.toString()
+    fun snapshotText(): String {
+        val out = StringBuilder(length)
+        for (c in chunks) out.append(c.text)
+        return out.toString()
+    }
 
     /** 打开文件/历史恢复时整体替换，不属于用户可撤销编辑。 */
     fun setContent(value: String) {
-        text.setLength(0)
-        text.append(value)
-        rebuildLineStarts()
+        buildChunks(value)
         selection = VirtualSelection(0, 0)
         undoStack.clear()
         redoStack.clear()
@@ -76,53 +154,87 @@ class VirtualDocument(initialText: String = "") {
     /** 从磁盘追加尚未载入的尾段；保留当前光标和撤销栈，不把加载当成用户编辑。 */
     fun appendLoaded(extra: String) {
         if (extra.isEmpty()) return
-        val base = text.length
-        text.append(extra)
-        // 只扫描新增块，避免大文件分块加载时每块都重扫全文。
-        var i = 0
-        while (i < extra.length) {
-            if (extra[i] == '\n') lineStarts.add(base + i + 1)
-            i++
-        }
-        selection = selection.clamped(text.length)
+        val lastIndex = chunks.lastIndex
+        val last = chunks[lastIndex]
+        last.text.append(extra)
+        last.rebuildLines()
+        splitOversizedChunk(lastIndex)
+        rebaseFrom(lastIndex)
+        selection = selection.clamped(length)
         revision++
         textRevision++
     }
 
     fun substring(start: Int, end: Int): String {
-        val s = start.coerceIn(0, text.length)
-        val e = end.coerceIn(s, text.length)
-        return text.substring(s, e)
+        val s = start.coerceIn(0, length)
+        val e = end.coerceIn(s, length)
+        if (s == e) return ""
+        var ci = chunkIndexForOffset(s)
+        var local = s - chunks[ci].baseOffset
+        val sb = StringBuilder(e - s)
+        var remaining = e - s
+        while (remaining > 0) {
+            val c = chunks[ci]
+            val take = minOf(remaining, c.text.length - local)
+            if (take > 0) {
+                sb.append(c.text, local, local + take)
+                remaining -= take
+            }
+            ci++
+            local = 0
+            if (remaining > 0 && ci >= chunks.size) break
+        }
+        return sb.toString()
     }
 
     fun rangeEquals(start: Int, value: String): Boolean {
-        if (start < 0 || start + value.length > text.length) return false
-        for (i in value.indices) {
-            if (text[start + i] != value[i]) return false
+        if (start < 0 || start + value.length > length) return false
+        var ci = chunkIndexForOffset(start)
+        var local = start - chunks[ci].baseOffset
+        var vi = 0
+        val n = value.length
+        while (vi < n) {
+            val c = chunks[ci]
+            val take = minOf(n - vi, c.text.length - local)
+            var j = 0
+            while (j < take) {
+                if (c.text[local + j] != value[vi + j]) return false
+                j++
+            }
+            vi += take
+            ci++
+            local = 0
+            if (vi < n && ci >= chunks.size) return false
         }
         return true
     }
 
-    fun charAt(index: Int): Char = text[index]
+    fun charAt(index: Int): Char {
+        val ci = chunkIndexForOffset(index)
+        return chunks[ci].text[index - chunks[ci].baseOffset]
+    }
 
     fun lineStart(line: Int): Int {
-        if (lineStarts.isEmpty()) return 0
-        return lineStarts[line.coerceIn(0, lineStarts.lastIndex)]
+        val count = lineCount
+        val safe = line.coerceIn(0, (count - 1).coerceAtLeast(0))
+        if (length == 0) return 0
+        val ci = chunkIndexForLine(safe)
+        val c = chunks[ci]
+        val localLine = safe - c.startLine
+        if (localLine < c.lines) return c.baseOffset + c.lineStarts[localLine]
+        // 最后一行是末尾换行后的虚拟空行
+        return c.baseOffset + c.text.length
     }
 
     fun lineEnd(line: Int): Int {
-        if (lineStarts.isEmpty()) return 0
-        val safe = line.coerceIn(0, lineStarts.lastIndex)
-        val start = lineStarts[safe]
-        val next = if (safe + 1 < lineStarts.size) lineStarts[safe + 1] else text.length
-        return if (next > start && text[next - 1] == '\n') next - 1 else next
+        val count = lineCount
+        val safe = line.coerceIn(0, (count - 1).coerceAtLeast(0))
+        val start = lineStart(safe)
+        val next = if (safe + 1 < count) lineStart(safe + 1) else length
+        return if (next > start && charAt(next - 1) == '\n') next - 1 else next
     }
 
-    fun lineText(line: Int): String {
-        if (lineStarts.isEmpty()) return ""
-        val safe = line.coerceIn(0, lineStarts.lastIndex)
-        return text.substring(lineStart(safe), lineEnd(safe))
-    }
+    fun lineText(line: Int): String = substring(lineStart(line), lineEnd(line))
 
     fun lineLength(line: Int): Int {
         val s = lineStart(line)
@@ -130,29 +242,51 @@ class VirtualDocument(initialText: String = "") {
         return (e - s).coerceAtLeast(0)
     }
 
-    /** 返回 0-based 行号。 */
-    fun lineOfOffset(offset: Int): Int {
-        val off = offset.coerceIn(0, text.length)
-        var lo = 0
-        var hi = lineStarts.lastIndex
-        while (lo < hi) {
-            val mid = (lo + hi + 1) ushr 1
-            if (lineStarts[mid] <= off) lo = mid else hi = mid - 1
+    fun maxLineLength(): Int {
+        var max = 0
+        var i = 0
+        while (i < chunks.size) {
+            val m = chunks[i].maxLineLen
+            if (m > max) max = m
+            i++
         }
-        return lo
+        return max
     }
 
-    fun lineStartsSnapshot(): IntArray = lineStarts.toIntArray()
+    /** 返回 0-based 行号。 */
+    fun lineOfOffset(offset: Int): Int {
+        val len = length
+        val off = offset.coerceIn(0, len)
+        val ci = chunkIndexForOffset(off)
+        val c = chunks[ci]
+        val local = off - c.baseOffset
+        if (local >= c.text.length && c === chunks.last() && c.endsWithNewline()) {
+            return c.startLine + c.lines
+        }
+        val starts = c.lineStarts
+        var lo = 0
+        var hi = starts.lastIndex
+        while (lo < hi) {
+            val mid = (lo + hi + 1) ushr 1
+            if (starts[mid] <= local) lo = mid else hi = mid - 1
+        }
+        return c.startLine + lo
+    }
+
+    fun lineStartsSnapshot(): IntArray {
+        val n = lineCount
+        return IntArray(n) { lineStart(it) }
+    }
 
     fun setSelection(anchor: Int, caret: Int) {
-        val next = VirtualSelection(anchor, caret).clamped(text.length)
+        val next = VirtualSelection(anchor, caret).clamped(length)
         if (next == selection) return
         selection = next
         revision++
     }
 
     fun selectAll() {
-        setSelection(0, text.length)
+        setSelection(0, length)
     }
 
     fun clearSelection() {
@@ -170,8 +304,8 @@ class VirtualDocument(initialText: String = "") {
     }
 
     /**
-     * 替换 [start, end) 为 [insert]。这是所有编辑操作的统一入口，负责行索引、
-     * 撤销栈、重做栈和 revision 的维护。
+     * 替换 [start, end) 为 [insert]。这是所有编辑操作的统一入口，负责块文本、
+     * 行索引、撤销栈、重做栈和 revision 的维护。
      */
     fun replaceRange(
         startIn: Int,
@@ -179,17 +313,18 @@ class VirtualDocument(initialText: String = "") {
         insert: String,
         selectionAfter: VirtualSelection? = null
     ): Boolean {
-        val start = startIn.coerceIn(0, text.length)
-        val end = endIn.coerceIn(start, text.length)
-        val before = text.substring(start, end)
+        val oldLength = length
+        val start = startIn.coerceIn(0, oldLength)
+        val end = endIn.coerceIn(start, oldLength)
+        val before = substring(start, end)
         if (before == insert) {
             if (selectionAfter != null) setSelection(selectionAfter.anchor, selectionAfter.caret)
             return false
         }
         val selectionBefore = selection
         val newSelection = (selectionAfter ?: VirtualSelection(start + insert.length, start + insert.length))
-            .clamped(text.length - before.length + insert.length)
-        applyRawChange(start, end, insert, before, insert)
+            .clamped(oldLength - before.length + insert.length)
+        applyRawChange(start, end, insert)
         selection = newSelection
         pushUndo(
             EditRecord(
@@ -210,8 +345,8 @@ class VirtualDocument(initialText: String = "") {
         val sel = selection
         if (!sel.collapsed) return replaceSelection("")
         if (sel.caret <= 0) return false
-        val from = if (sel.caret >= 2 && Character.isLowSurrogate(text[sel.caret - 1]) &&
-            Character.isHighSurrogate(text[sel.caret - 2])
+        val from = if (sel.caret >= 2 && Character.isLowSurrogate(charAt(sel.caret - 1)) &&
+            Character.isHighSurrogate(charAt(sel.caret - 2))
         ) sel.caret - 2 else sel.caret - 1
         return replaceRange(from, sel.caret, "", VirtualSelection(from, from))
     }
@@ -219,9 +354,10 @@ class VirtualDocument(initialText: String = "") {
     fun deleteForward(): Boolean {
         val sel = selection
         if (!sel.collapsed) return replaceSelection("")
-        if (sel.caret >= text.length) return false
-        val to = if (sel.caret + 1 < text.length && Character.isHighSurrogate(text[sel.caret]) &&
-            Character.isLowSurrogate(text[sel.caret + 1])
+        val len = length
+        if (sel.caret >= len) return false
+        val to = if (sel.caret + 1 < len && Character.isHighSurrogate(charAt(sel.caret)) &&
+            Character.isLowSurrogate(charAt(sel.caret + 1))
         ) sel.caret + 2 else sel.caret + 1
         return replaceRange(sel.caret, to, "", VirtualSelection(sel.caret, sel.caret))
     }
@@ -229,8 +365,8 @@ class VirtualDocument(initialText: String = "") {
     fun undo(): Boolean {
         val record = undoStack.removeLastOrNull() ?: return false
         undoChars -= record.before.length + record.after.length
-        applyRawChange(record.at, record.at + record.after.length, record.before, record.after, record.before)
-        selection = record.selectionBefore.clamped(text.length)
+        applyRawChange(record.at, record.at + record.after.length, record.before)
+        selection = record.selectionBefore.clamped(length)
         redoStack.add(record)
         revision++
         textRevision++
@@ -239,8 +375,8 @@ class VirtualDocument(initialText: String = "") {
 
     fun redo(): Boolean {
         val record = redoStack.removeLastOrNull() ?: return false
-        applyRawChange(record.at, record.at + record.before.length, record.after, record.before, record.after)
-        selection = record.selectionAfter.clamped(text.length)
+        applyRawChange(record.at, record.at + record.before.length, record.after)
+        selection = record.selectionAfter.clamped(length)
         undoStack.add(record)
         undoChars += record.before.length + record.after.length
         revision++
@@ -257,30 +393,155 @@ class VirtualDocument(initialText: String = "") {
         }
     }
 
-    private fun applyRawChange(start: Int, end: Int, insert: String, removed: String, inserted: String) {
-        val firstLine = lineOfOffset(start)
-        val structural = removed.indexOf('\n') >= 0 || inserted.indexOf('\n') >= 0
-        val delta = insert.length - (end - start)
-        text.replace(start, end, insert)
-        if (structural) {
-            rebuildLineStarts()
+    private fun applyRawChange(start: Int, end: Int, insert: String) {
+        var startChunk = chunkIndexForOffset(start)
+        var startLocal = start - chunks[startChunk].baseOffset
+        var endChunk = chunkIndexForOffset(end)
+        var endLocal = end - chunks[endChunk].baseOffset
+        // end 正好落在块边界时归属前一块，避免无意义跨块
+        if (endLocal == 0 && endChunk > 0) {
+            endChunk--
+            endLocal = chunks[endChunk].text.length
+        }
+        if (start == end && startLocal == 0 && startChunk > 0 && start == chunks[startChunk].baseOffset) {
+            // 边界处的插入留在新行所在块，前面的块保持完整
+        }
+
+        if (startChunk == endChunk) {
+            val c = chunks[startChunk]
+            c.text.replace(startLocal, endLocal, insert)
+            // 即使没有插入换行，末尾换行后的虚拟空行也可能变成真实行：
+            // 直接重建被命中的 64KB 块行索引，成本有界且不会漏行。
+            c.rebuildLines()
+            normalizeAfterEdit(startChunk)
         } else {
-            // 不增删换行：受影响行之后的行首统一平移一个增量。当前行的行首不变。
-            var i = firstLine + 1
-            while (i < lineStarts.size) {
-                lineStarts[i] += delta
-                i++
+            val first = chunks[startChunk]
+            val last = chunks[endChunk]
+            val prefix = first.text.substring(0, startLocal)
+            val suffix = last.text.substring(endLocal)
+            val combined = StringBuilder(prefix.length + insert.length + suffix.length)
+                .append(prefix).append(insert).append(suffix)
+            first.text = combined
+            first.rebuildLines()
+            // 删除中间被替换掉的块
+            var removeIndex = endChunk
+            while (removeIndex > startChunk) {
+                chunks.removeAt(removeIndex)
+                removeIndex--
             }
+            normalizeAfterEdit(startChunk)
         }
     }
 
-    private fun rebuildLineStarts() {
-        lineStarts.clear()
-        lineStarts.add(0)
-        var i = 0
-        while (i < text.length) {
-            if (text[i] == '\n') lineStarts.add(i + 1)
+    /** 合并跨行边界后的相邻块、拆分过大块，并重算后续块元数据。 */
+    private fun normalizeAfterEdit(indexIn: Int) {
+        var index = indexIn.coerceIn(0, chunks.lastIndex)
+        // 如果块不以换行结束但后面还有块，说明边界换行被删掉了，必须和下一块合并。
+        while (index + 1 < chunks.size && !chunks[index].endsWithNewline()) {
+            val next = chunks[index + 1]
+            chunks[index].text.append(next.text)
+            chunks.removeAt(index + 1)
+            chunks[index].rebuildLines()
+        }
+        splitOversizedChunk(index)
+        rebaseFrom(index)
+    }
+
+    private fun splitOversizedChunk(index: Int) {
+        var i = index
+        while (i < chunks.size) {
+            val c = chunks[i]
+            if (c.text.length <= MAX_CHUNK_CHARS || c.lineStarts.size <= 1) break
+            // 找到不超过 MAX 的最大行边界（至少切出后续一半）
+            var splitLine = 1
+            while (splitLine < c.lineStarts.size && c.lineStarts[splitLine] <= MAX_CHUNK_CHARS) splitLine++
+            if (splitLine >= c.lineStarts.size) splitLine = c.lineStarts.size - 1
+            if (splitLine <= 0) break
+            val splitPos = c.lineStarts[splitLine]
+            if (splitPos <= 0 || splitPos >= c.text.length) break
+            val suffix = StringBuilder(c.text.substring(splitPos))
+            c.text.setLength(splitPos)
+            c.rebuildLines()
+            val newChunk = Chunk(suffix, 0, 0)
+            newChunk.rebuildLines()
+            chunks.add(i + 1, newChunk)
             i++
         }
+    }
+
+    private fun rebaseFrom(index: Int) {
+        if (chunks.isEmpty()) return
+        var ci = index.coerceIn(0, chunks.lastIndex)
+        // 起点块的 baseOffset/startLine 保持原值（编辑发生在块内）；若前面块被移除，
+        // 调用方已确保 index 是新的受影响块。
+        var base = chunks[ci].baseOffset
+        var line = chunks[ci].startLine
+        while (ci < chunks.size) {
+            val c = chunks[ci]
+            c.baseOffset = base
+            c.startLine = line
+            base += c.text.length
+            line += c.lines
+            ci++
+        }
+    }
+
+    private fun buildChunks(value: String) {
+        chunks.clear()
+        if (value.isEmpty()) {
+            val c = Chunk(StringBuilder(), 0, 0)
+            c.lineStarts = intArrayOf(0)
+            chunks.add(c)
+            return
+        }
+        var start = 0
+        var startLine = 0
+        while (start < value.length) {
+            var end = minOf(value.length, start + MAX_CHUNK_CHARS)
+            if (end < value.length) {
+                val nl = value.lastIndexOf('\n', end - 1)
+                if (nl >= start) {
+                    end = nl + 1
+                } else {
+                    val next = value.indexOf('\n', end)
+                    end = if (next >= 0) next + 1 else value.length
+                }
+            }
+            val c = Chunk(StringBuilder(value.substring(start, end)), start, startLine)
+            c.rebuildLines()
+            chunks.add(c)
+            startLine += c.lines
+            start = end
+        }
+    }
+
+    private fun chunkIndexForOffset(offset: Int): Int {
+        if (chunks.size == 1) return 0
+        val off = offset.coerceIn(0, length)
+        var lo = 0
+        var hi = chunks.lastIndex
+        while (lo < hi) {
+            val mid = (lo + hi + 1) ushr 1
+            if (chunks[mid].baseOffset <= off) lo = mid else hi = mid - 1
+        }
+        // 如果落在块末尾且下一块正好从这里开始，归到下一块更自然
+        val c = chunks[lo]
+        if (off >= c.baseOffset + c.text.length && lo < chunks.lastIndex) return lo + 1
+        return lo
+    }
+
+    private fun chunkIndexForLine(line: Int): Int {
+        if (chunks.size == 1) return 0
+        var lo = 0
+        var hi = chunks.lastIndex
+        while (lo < hi) {
+            val mid = (lo + hi + 1) ushr 1
+            if (chunks[mid].startLine <= line) lo = mid else hi = mid - 1
+        }
+        return lo
+    }
+
+    companion object {
+        private const val MAX_CHUNK_CHARS = 64 * 1024
     }
 }
