@@ -1,9 +1,7 @@
 package com.suibian.sunfile.ui.editor
 
 import android.content.Context
-import android.graphics.Canvas
 import android.graphics.Paint
-import android.graphics.RectF
 import android.graphics.Typeface
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -17,12 +15,7 @@ import io.github.rosemoe.sora.event.SelectionChangeEvent
 import io.github.rosemoe.sora.event.SubscriptionReceipt
 import io.github.rosemoe.sora.text.Content
 import io.github.rosemoe.sora.text.ContentListener
-import io.github.rosemoe.sora.util.IntPair
 import io.github.rosemoe.sora.widget.CodeEditor
-import io.github.rosemoe.sora.widget.EditorRenderer
-import io.github.rosemoe.sora.widget.layout.Layout
-import io.github.rosemoe.sora.widget.layout.Row
-import io.github.rosemoe.sora.widget.layout.WordwrapLayout
 import io.github.rosemoe.sora.widget.schemes.EditorColorScheme
 
 /**
@@ -33,31 +26,6 @@ class SoraCodeEditor(context: Context) : CodeEditor(context) {
     var onScrollEdge: ((Int) -> Unit)? = null
     private var awayFromEdge = false
     private var lastEdge = 0
-
-    override fun onCreateRenderer(): EditorRenderer = HangingIndentRenderer(this)
-
-    override fun createLayout(clearWordwrap: Boolean) {
-        if (!isWordwrap) {
-            super.createLayout(clearWordwrap)
-            return
-        }
-        val next = HangingIndentLayout(this, text, isAntiWordBreaking)
-        val previous = layout
-        if (installLayout(next)) {
-            runCatching { previous?.destroyLayout() }
-            runCatching { eventHandler.scrollBy(0f, 0f) }
-        } else {
-            runCatching { next.destroyLayout() }
-            super.createLayout(clearWordwrap)
-        }
-    }
-
-    private fun installLayout(next: Layout): Boolean = runCatching {
-        val field = CodeEditor::class.java.getDeclaredField("layout")
-        field.isAccessible = true
-        field.set(this, next)
-        true
-    }.getOrDefault(false)
 
     override fun onScrollChanged(l: Int, t: Int, oldl: Int, oldt: Int) {
         super.onScrollChanged(l, t, oldl, oldt)
@@ -139,114 +107,6 @@ fun SoraCodeEditorView(
             view.onScrollEdge = { dir -> onScrollEdge(dir) }
         }
     )
-}
-
-/**
- * 续行悬挂缩进布局：仍然使用 Sora 官方 WordwrapLayout 分行，只在坐标上给
- * 折行后的续行统一加缩进。文档内容不插入空格。
- */
-private class HangingIndentLayout(
-    editor: CodeEditor,
-    text: Content,
-    antiWordBreaking: Boolean
-) : WordwrapLayout(editor, text, antiWordBreaking, null, true) {
-
-    private fun lineLeadingWhitespaceColumns(line: Int): Int {
-        if (line < 0 || line >= text.lineCount) return 0
-        val s = text.getLineString(line)
-        var cols = 0
-        var i = 0
-        while (i < s.length && (s[i] == ' ' || s[i] == '\t')) {
-            cols += if (s[i] == '\t') editor.tabWidth.coerceAtLeast(1) else 1
-            i++
-        }
-        return cols
-    }
-
-    fun indentForLine(line: Int): Float {
-        val cols = lineLeadingWhitespaceColumns(line)
-        if (cols <= 0) return 0f
-        return cols * editor.textPaint.spaceWidth
-    }
-
-    fun isContinuation(line: Int, column: Int): Boolean {
-        if (rowCount <= 0 || line < 0 || line >= text.lineCount) return false
-        val safeCol = column.coerceIn(0, text.getColumnCount(line))
-        val firstRow = getRowIndexForPosition(text.getCharIndex(line, 0))
-        val targetRow = getRowIndexForPosition(text.getCharIndex(line, safeCol))
-        return targetRow > firstRow
-    }
-
-    override fun getCharLayoutOffset(line: Int, column: Int, array: FloatArray): FloatArray {
-        val out = super.getCharLayoutOffset(line, column, array)
-        if (isContinuation(line, column)) out[1] += indentForLine(line)
-        return out
-    }
-
-    override fun getCharPositionForLayoutOffset(xOffset: Float, yOffset: Float): Long {
-        val rowH = editor.rowHeight.coerceAtLeast(1).toFloat()
-        val rowIndex = (yOffset / rowH).toInt().coerceIn(0, (rowCount - 1).coerceAtLeast(0))
-        val row: Row = runCatching { getRowAt(rowIndex) }.getOrNull() ?: return super.getCharPositionForLayoutOffset(xOffset, yOffset)
-        if (isContinuation(row.lineIndex, row.startColumn)) {
-            val indent = indentForLine(row.lineIndex)
-            if (xOffset < indent) return IntPair.pack(row.lineIndex, row.startColumn)
-            return super.getCharPositionForLayoutOffset(xOffset - indent, yOffset)
-        }
-        return super.getCharPositionForLayoutOffset(xOffset, yOffset)
-    }
-}
-
-/** 只给折行续行的文字/选区背景增加水平偏移；光标和触摸由布局坐标同步。 */
-private class HangingIndentRenderer(
-    private val owner: SoraCodeEditor
-) : EditorRenderer(owner) {
-
-    private fun indentFor(line: Int, column: Int): Float {
-        val layout = owner.layout
-        if (layout !is HangingIndentLayout) return 0f
-        return if (layout.isContinuation(line, column)) layout.indentForLine(line) else 0f
-    }
-
-    override fun drawRegionText(
-        canvas: Canvas,
-        offsetX: Float,
-        baseline: Float,
-        line: Int,
-        startIndex: Int,
-        endIndex: Int,
-        contextStart: Int,
-        contextEnd: Int,
-        isRtl: Boolean,
-        columnCount: Int,
-        color: Int
-    ) {
-        val shift = indentFor(line, startIndex)
-        super.drawRegionText(
-            canvas, offsetX + shift, baseline, line, startIndex, endIndex,
-            contextStart, contextEnd, isRtl, columnCount, color
-        )
-    }
-
-    override fun drawRowRegionBackground(
-        canvas: Canvas,
-        row: Int,
-        line: Int,
-        highlightStart: Int,
-        highlightEnd: Int,
-        rowStart: Int,
-        rowEnd: Int,
-        color: Int
-    ) {
-        val shift = indentFor(line, rowStart)
-        if (shift == 0f) {
-            super.drawRowRegionBackground(canvas, row, line, highlightStart, highlightEnd, rowStart, rowEnd, color)
-        } else {
-            val save = canvas.save()
-            canvas.translate(shift, 0f)
-            super.drawRowRegionBackground(canvas, row, line, highlightStart, highlightEnd, rowStart, rowEnd, color)
-            canvas.restoreToCount(save)
-        }
-    }
 }
 
 private class SoraBinding {
