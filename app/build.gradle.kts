@@ -1,4 +1,5 @@
 import java.util.zip.ZipFile
+import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
 plugins {
     id("com.android.application")
@@ -63,10 +64,6 @@ android {
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
-    }
-
-    kotlinOptions {
-        jvmTarget = "17"
     }
 
     buildFeatures {
@@ -157,6 +154,12 @@ val verifyReleaseKeeps by tasks.registering {
 // 打完 release 包立刻自检；失败会让整个构建失败
 tasks.matching { it.name == "packageRelease" }.configureEach {
     finalizedBy(verifyReleaseKeeps)
+}
+
+kotlin {
+    compilerOptions {
+        jvmTarget.set(JvmTarget.JVM_17)
+    }
 }
 
 dependencies {
