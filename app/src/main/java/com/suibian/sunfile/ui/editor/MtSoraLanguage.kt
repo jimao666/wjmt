@@ -47,9 +47,18 @@ class MtSoraLanguage(
 
     override fun getIndentAdvance(content: ContentReference, line: Int, column: Int): Int {
         val text = runCatching { content.getLine(line) }.getOrNull() ?: return 0
+        val upto = column.coerceIn(0, text.length)
         var cols = 0
-        for (i in 0 until minOf(column, text.length)) {
+        var i = 0
+        while (i < upto && (text[i] == ' ' || text[i] == '\t')) {
             cols += if (text[i] == '\t') 4 else 1
+            i++
+        }
+        val trimmed = text.substring(0, upto).trimEnd()
+        if (trimmed.endsWith("{") || trimmed.endsWith("[") || trimmed.endsWith("(")) {
+            cols += 4
+        } else if (trimmed.startsWith("}") || trimmed.startsWith("]") || trimmed.startsWith(")")) {
+            cols = (cols - 4).coerceAtLeast(0)
         }
         return cols
     }
