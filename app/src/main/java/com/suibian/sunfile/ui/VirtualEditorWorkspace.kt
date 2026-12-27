@@ -135,7 +135,11 @@ class VirtualFileSession(initialFile: File) {
     var cursorHistoryIndex by mutableIntStateOf(-1)
 
     val dirty: Boolean get() = pagedDirty || editor.textRevision != cleanRevision
-    val lang: Lang get() = Syntax.langFor(file.name)
+    val lang: Lang
+        get() {
+            val plugin = syntaxPluginId?.takeIf { it.isNotEmpty() }?.let { EditorSyntaxPlugins.byId(it) }
+            return Syntax.langForPlugin(plugin) ?: Syntax.langFor(file.name)
+        }
 }
 
 private data class SideTreeItem(
@@ -1389,7 +1393,7 @@ fun VirtualEditorWorkspaceOverlay(
                 }
 
                 BoxWithConstraints(
-                    Modifier.weight(1f).fillMaxWidth().background(Color.White)
+                    Modifier.weight(1f).fillMaxWidth().background(palette.Surface1)
                 ) {
                     val paneW = with(density) { maxWidth.toPx() }
                     val paneH = with(density) { maxHeight.toPx() }
@@ -1412,7 +1416,7 @@ fun VirtualEditorWorkspaceOverlay(
                             state = editor,
                             modifier = Modifier.fillMaxSize(),
                             fontSizeSp = fontSize,
-                            wrap = true,
+                            wrap = wrap,
                             lineNumbers = lineNumbers,
                             initialLine = if (session.paged != null) {
                                 doc.lineOfOffset(doc.selection.caret)
@@ -1423,6 +1427,10 @@ fun VirtualEditorWorkspaceOverlay(
                             plugin = effectivePlugin,
                             codeColors = codeColors,
                             lang = lang,
+                            editorBackground = palette.Surface1,
+                            editorText = palette.TextPrimary,
+                            editorMuted = palette.TextTertiary,
+                            editorAccent = palette.Accent,
                             onScrollEdge = { direction ->
                                 val s = session
                                 if (s.paged != null && !s.pageTurning) scope.launch { turnPage(s, direction) }
@@ -1552,7 +1560,7 @@ fun VirtualEditorWorkspaceOverlay(
                 }
 
                 if (showFind) {
-                    Column(Modifier.fillMaxWidth().background(Color.White).padding(horizontal = 6.dp, vertical = 4.dp)) {
+                    Column(Modifier.fillMaxWidth().background(palette.Surface2).padding(horizontal = 6.dp, vertical = 4.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Box(
                                 Modifier.weight(1f).background(Color(0xFFF5F5F5), RoundedCornerShape(4.dp))
@@ -1645,7 +1653,7 @@ fun VirtualEditorWorkspaceOverlay(
                 if (showSymbolBar) {
                     val symbols = listOf("\n", "{", "}", "[", "]", "(", ")", "<", ">", "=", "\"", "'", ";", ":", ".", ",", "+", "-", "*", "/", "|", "&", "_", "!", "?")
                     LazyRow(
-                        modifier = Modifier.fillMaxWidth().background(Color.White).padding(vertical = 2.dp),
+                        modifier = Modifier.fillMaxWidth().background(palette.Surface2).padding(vertical = 2.dp),
                         contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 4.dp),
                         horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
@@ -1871,8 +1879,9 @@ fun VirtualEditorWorkspaceOverlay(
                                 selected = session.syntaxPluginId == syntax.id,
                                 onClick = { session.syntaxPluginId = syntax.id; syntaxInfoOpen = false }
                             )
+                            val typeLabel = Syntax.langForPlugin(syntax)?.label ?: "通用"
                             Text(
-                                "MT · ${syntax.name}",
+                                "MT · ${syntax.name}  [$typeLabel]",
                                 color = if (session.syntaxPluginId == syntax.id) SunColors.Accent else SunColors.TextPrimary,
                                 fontSize = 13.sp
                             )
