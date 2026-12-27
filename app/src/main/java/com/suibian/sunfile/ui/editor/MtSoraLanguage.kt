@@ -1,6 +1,8 @@
 package com.suibian.sunfile.ui.editor
 
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import io.github.rosemoe.sora.lang.EmptyLanguage
@@ -136,26 +138,42 @@ private class MtAnalyzeManager(private val plugin: SyntaxPlugin?) : AnalyzeManag
     private var receiver: StyleReceiver? = null
     private var contentRef: ContentReference? = null
     private val generation = java.util.concurrent.atomic.AtomicLong()
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val highlighter = plugin?.let { IncrementalHighlighter(it) }
+    @Volatile
+    private var destroyed = false
     private val executor = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
         Thread(r, "MtSoraAnalyze").apply { isDaemon = true }
     }
     private val bracketsProvider = OnlineBracketsMatcher(
         charArrayOf('(', ')', '[', ']', '{', '}', '<', '>'), 200_000
     )
+    private val analyzeRunnable = Runnable { startAnalyze() }
 
     private fun sendBrackets() {
         receiver?.updateBracketProvider(this, bracketsProvider)
     }
 
-    private fun schedule() {
+    private fun requestAnalysis(immediate: Boolean) {
+        generation.incrementAndGet()
+        mainHandler.removeCallbacks(analyzeRunnable)
+        if (destroyed || plugin == null) return
+        mainHandler.postDelayed(analyzeRunnable, if (immediate) 0L else DEBOUNCE_MS)
+    }
+
+    private fun startAnalyze() {
         val p = plugin ?: return
         val ref = contentRef ?: return
-        val gen = generation.incrementAndGet()
+        if (destroyed) return
+        val gen = generation.get()
         executor.execute {
-            if (generation.get() != gen) return@execute
+            if (destroyed || gen != generation.get()) return@execute
             val raw = runCatching { ref.toString() }.getOrNull() ?: return@execute
-            val styles = runCatching { buildMtSoraStyles(raw, p) }.getOrNull() ?: return@execute
-            if (generation.get() == gen) receiver?.setStyles(this, styles)
+            if (gen != generation.get()) return@execute
+            val tokens = runCatching { highlighter?.tokenize(raw) }.getOrNull()
+            if (gen != generation.get()) return@execute
+            val styles = runCatching { buildMtSoraStyles(raw, p, tokens) }.getOrNull() ?: return@execute
+            if (!destroyed && gen == generation.get()) receiver?.setStyles(this, styles)
         }
     }
 
@@ -167,23 +185,37 @@ private class MtAnalyzeManager(private val plugin: SyntaxPlugin?) : AnalyzeManag
     override fun reset(content: ContentReference, extraArguments: Bundle) {
         contentRef = content
         sendBrackets()
-        schedule()
+        requestAnalysis(immediate = true)
     }
 
-    override fun insert(start: CharPosition, end: CharPosition, insertedContent: CharSequence) = schedule()
-    override fun delete(start: CharPosition, end: CharPosition, deletedContent: CharSequence) = schedule()
-    override fun rerun() = schedule()
+    override fun insert(start: CharPosition, end: CharPosition, insertedContent: CharSequence) =
+        requestAnalysis(immediate = false)
+
+    override fun delete(start: CharPosition, end: CharPosition, deletedContent: CharSequence) =
+        requestAnalysis(immediate = false)
+
+    override fun rerun() = requestAnalysis(immediate = true)
 
     override fun destroy() {
+        destroyed = true
         generation.incrementAndGet()
+        mainHandler.removeCallbacks(analyzeRunnable)
         receiver = null
         contentRef = null
         runCatching { executor.shutdownNow() }
     }
+
+    companion object {
+        private const val DEBOUNCE_MS = 140L
+    }
 }
 
 /** 供分析线程与 JVM 测试共用：MT token -> Sora Styles / 缩进块。 */
-internal fun buildMtSoraStyles(raw: String, plugin: SyntaxPlugin): Styles {
+internal fun buildMtSoraStyles(
+    raw: String,
+    plugin: SyntaxPlugin,
+    cachedTokens: List<SyntaxToken>? = null
+): Styles {
     if (raw.length > 600_000) return Styles()
     var maxLine = 0
     var cur = 0
@@ -200,7 +232,7 @@ internal fun buildMtSoraStyles(raw: String, plugin: SyntaxPlugin): Styles {
     }
     if (cur > maxLine) maxLine = cur
     if (maxLine > 20_000) return Styles()
-    val tokens = runCatching { SyntaxTokenizer.tokenize(raw, plugin) }.getOrDefault(emptyList())
+    val tokens = cachedTokens ?: runCatching { SyntaxTokenizer.tokenize(raw, plugin) }.getOrDefault(emptyList())
     val spans = TokenSpans(raw, tokens)
     val styles = Styles(spans)
     val folds = runCatching {
