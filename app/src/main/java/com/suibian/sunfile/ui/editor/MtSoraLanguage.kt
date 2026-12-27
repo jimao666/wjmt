@@ -233,14 +233,12 @@ internal fun buildMtSoraStyles(raw: String, plugin: SyntaxPlugin): Styles {
     for (region in folds) {
         if (region.endLine <= region.startLine) continue
         if (region.endLine >= lineStarts.size) continue
-        val startIndent = indentColumns(region.startLine)
-        var col = if (region.startLine + 1 <= region.endLine) indentColumns(region.startLine + 1) else startIndent + 4
-        if (col <= startIndent) col = startIndent + 4
         val block = CodeBlock()
         block.startLine = region.startLine
-        block.startColumn = col
+        // 参考线从块首行第一个字母所在列开始
+        block.startColumn = indentColumns(region.startLine)
         block.endLine = region.endLine
-        block.endColumn = col
+        block.endColumn = indentColumns(region.endLine)
         block.toBottomOfEndLine = false
         styles.addCodeBlock(block)
     }
