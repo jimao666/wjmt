@@ -6,6 +6,7 @@ import androidx.compose.ui.graphics.toArgb
 import io.github.rosemoe.sora.lang.EmptyLanguage
 import io.github.rosemoe.sora.lang.analysis.AnalyzeManager
 import io.github.rosemoe.sora.lang.analysis.StyleReceiver
+import io.github.rosemoe.sora.lang.brackets.OnlineBracketsMatcher
 import io.github.rosemoe.sora.lang.completion.CompletionItemKind
 import io.github.rosemoe.sora.lang.completion.CompletionPublisher
 import io.github.rosemoe.sora.lang.completion.SimpleCompletionItem
@@ -30,7 +31,7 @@ class MtSoraLanguage(
     private val lang: Lang = Lang.PLAIN
 ) : EmptyLanguage() {
     // 样式由 SoraCodeEditorView 手动写入 Styles，避免分析线程生命周期/覆盖问题
-    private val manager = NoopAnalyzeManager()
+    private val manager = MtAnalyzeManager(plugin)
     private val symbolPairs = SymbolPairMatch().apply {
         putPair("(", SymbolPairMatch.SymbolPair("(", ")"))
         putPair("[", SymbolPairMatch.SymbolPair("[", "]"))
@@ -131,13 +132,54 @@ class MtSoraLanguage(
     }
 }
 
-private class NoopAnalyzeManager : AnalyzeManager {
-    override fun setReceiver(receiver: StyleReceiver?) = Unit
-    override fun reset(content: ContentReference, extraArguments: Bundle) = Unit
-    override fun insert(start: CharPosition, end: CharPosition, insertedContent: CharSequence) = Unit
-    override fun delete(start: CharPosition, end: CharPosition, deletedContent: CharSequence) = Unit
-    override fun rerun() = Unit
-    override fun destroy() = Unit
+private class MtAnalyzeManager(private val plugin: SyntaxPlugin?) : AnalyzeManager {
+    private var receiver: StyleReceiver? = null
+    private var contentRef: ContentReference? = null
+    private val generation = java.util.concurrent.atomic.AtomicLong()
+    private val executor = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
+        Thread(r, "MtSoraAnalyze").apply { isDaemon = true }
+    }
+    private val bracketsProvider = OnlineBracketsMatcher(
+        charArrayOf('(', ')', '[', ']', '{', '}', '<', '>'), 200_000
+    )
+
+    private fun sendBrackets() {
+        receiver?.updateBracketProvider(this, bracketsProvider)
+    }
+
+    private fun schedule() {
+        val p = plugin ?: return
+        val ref = contentRef ?: return
+        val gen = generation.incrementAndGet()
+        executor.execute {
+            if (generation.get() != gen) return@execute
+            val raw = runCatching { ref.toString() }.getOrNull() ?: return@execute
+            val styles = runCatching { buildMtSoraStyles(raw, p) }.getOrNull() ?: return@execute
+            if (generation.get() == gen) receiver?.setStyles(this, styles)
+        }
+    }
+
+    override fun setReceiver(receiver: StyleReceiver?) {
+        this.receiver = receiver
+        sendBrackets()
+    }
+
+    override fun reset(content: ContentReference, extraArguments: Bundle) {
+        contentRef = content
+        sendBrackets()
+        schedule()
+    }
+
+    override fun insert(start: CharPosition, end: CharPosition, insertedContent: CharSequence) = schedule()
+    override fun delete(start: CharPosition, end: CharPosition, deletedContent: CharSequence) = schedule()
+    override fun rerun() = schedule()
+
+    override fun destroy() {
+        generation.incrementAndGet()
+        receiver = null
+        contentRef = null
+        runCatching { executor.shutdownNow() }
+    }
 }
 
 /** 供分析线程与 JVM 测试共用：MT token -> Sora Styles / 缩进块。 */
