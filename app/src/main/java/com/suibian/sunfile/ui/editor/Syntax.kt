@@ -129,6 +129,36 @@ object Syntax {
 
     // ---------------- 语言识别 ----------------
 
+    /** 根据手动选择的 MT 语法插件推断语言类型，供补全/自动缩进使用。 */
+    fun langForPlugin(plugin: SyntaxPlugin?): Lang? {
+        if (plugin == null) return null
+        val name = plugin.name.trim().lowercase()
+        val id = plugin.id.trim().lowercase()
+        Lang.values().firstOrNull { it != Lang.PLAIN && it.label.lowercase() == name }?.let { return it }
+        Lang.values().firstOrNull { it != Lang.PLAIN && it.name.lowercase() == id }?.let { return it }
+        val keys = listOf(
+            "typescript" to Lang.TYPESCRIPT, "javascript" to Lang.JAVASCRIPT,
+            "kotlin" to Lang.KOTLIN, "java" to Lang.JAVA,
+            "python" to Lang.PYTHON, "csharp" to Lang.CSHARP, "c++" to Lang.CPP,
+            "cpp" to Lang.CPP, "rust" to Lang.RUST, "golang" to Lang.GO, "go" to Lang.GO,
+            "php" to Lang.PHP, "ruby" to Lang.RUBY, "swift" to Lang.SWIFT,
+            "json" to Lang.JSON, "xml" to Lang.XML, "html" to Lang.HTML,
+            "css" to Lang.CSS, "sql" to Lang.SQL, "yaml" to Lang.YAML,
+            "properties" to Lang.PROPERTIES, "markdown" to Lang.MARKDOWN,
+            "smali" to Lang.SMALI, "gradle" to Lang.GRADLE, "lua" to Lang.LUA,
+            "dart" to Lang.DART, "dockerfile" to Lang.DOCKER, "shell" to Lang.SHELL,
+            "bash" to Lang.SHELL, "ini" to Lang.INI
+        )
+        val all = "$name $id"
+        for ((key, lang) in keys) if (all.contains(key)) return lang
+        if (id == "c" || name == "c") return Lang.C
+        for (ext in plugin.extensions) {
+            val detected = langFor("file.$ext")
+            if (detected != Lang.PLAIN) return detected
+        }
+        return null
+    }
+
     /** 按文件名后缀判断语言：只用于编辑器状态、补全与格式化入口，不再驱动任何自带着色。 */
     fun langFor(fileName: String): Lang {
         val name = fileName.lowercase()
