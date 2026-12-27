@@ -6,6 +6,9 @@ import android.graphics.Paint
 import android.graphics.RectF
 import android.graphics.Typeface
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -16,16 +19,11 @@ import androidx.compose.ui.viewinterop.AndroidView
 import io.github.rosemoe.sora.event.SelectionChangeEvent
 import io.github.rosemoe.sora.event.SubscriptionReceipt
 import io.github.rosemoe.sora.text.Content
-import io.github.rosemoe.sora.text.ContentLine
 import io.github.rosemoe.sora.text.ContentListener
 import io.github.rosemoe.sora.widget.CodeEditor
 import io.github.rosemoe.sora.widget.EditorRenderer
-import io.github.rosemoe.sora.widget.layout.Layout
 import io.github.rosemoe.sora.widget.layout.Row
-import io.github.rosemoe.sora.widget.layout.RowIterator
-import io.github.rosemoe.sora.widget.layout.WordwrapLayout
 import io.github.rosemoe.sora.widget.schemes.EditorColorScheme
-import android.util.SparseArray
 
 /**
  * 官方 Sora Editor（LGPL-2.1）的 Android View。
@@ -37,35 +35,6 @@ class SoraCodeEditor(context: Context) : CodeEditor(context) {
     private var lastEdge = 0
 
     override fun onCreateRenderer(): EditorRenderer = WrapGuideRenderer(this)
-
-    override fun createLayout(clearWordwrap: Boolean) {
-        if (!isWordwrap || width <= 0) {
-            super.createLayout(clearWordwrap)
-            return
-        }
-        try {
-            val previous = layout
-            val next = HangingIndentLayout(
-                this, text, isAntiWordBreaking, isWordwrapRtlDisplaySupport,
-                previous as? WordwrapLayout, clearWordwrap
-            )
-            if (installLayout(next)) {
-                runCatching { previous?.destroyLayout() }
-            } else {
-                runCatching { next.destroyLayout() }
-                super.createLayout(clearWordwrap)
-            }
-        } catch (_: Throwable) {
-            super.createLayout(clearWordwrap)
-        }
-    }
-
-    private fun installLayout(next: Layout): Boolean = runCatching {
-        val field = CodeEditor::class.java.getDeclaredField("layout")
-        field.isAccessible = true
-        field.set(this, next)
-        true
-    }.getOrDefault(false)
 
     override fun onScrollChanged(l: Int, t: Int, oldl: Int, oldt: Int) {
         super.onScrollChanged(l, t, oldl, oldt)
@@ -111,6 +80,10 @@ fun SoraCodeEditorView(
     plugin: SyntaxPlugin? = null,
     codeColors: CodeColors? = null,
     lang: Lang = Lang.PLAIN,
+    editorBackground: Color = Color(0xFFFFFFFF),
+    editorText: Color = Color(0xFF111111),
+    editorMuted: Color = Color(0xFF8A8A8A),
+    editorAccent: Color = Color(0xFF2F80FF),
     onScrollEdge: (Int) -> Unit = {}
 ) {
     // 读取文档版本，驱动 AndroidView 的 update 在每次文本/选区变化后执行
@@ -144,7 +117,11 @@ fun SoraCodeEditorView(
                 textRevision = textRevision,
                 plugin = plugin,
                 codeColors = codeColors,
-                lang = lang
+                lang = lang,
+                editorBackground = editorBackground,
+                editorText = editorText,
+                editorMuted = editorMuted,
+                editorAccent = editorAccent
             )
             view.onScrollEdge = { dir -> onScrollEdge(dir) }
         }
@@ -152,149 +129,90 @@ fun SoraCodeEditorView(
 }
 
 /**
- * 折行续行缩进：只对续行设置官方 Row.renderTranslateX，首行不动。
- * 行以 { / ( / [ 结尾时，续行对齐下一行（块体）的缩进，否则对齐当前行缩进。
- */
-private class HangingIndentLayout(
-    editor: CodeEditor,
-    text: Content,
-    antiWordBreaking: Boolean,
-    supportRtl: Boolean,
-    oldLayout: WordwrapLayout?,
-    clearCache: Boolean
-) : WordwrapLayout(editor, text, antiWordBreaking, supportRtl, oldLayout, clearCache) {
-
-    private fun leadingColumns(line: Int): Int {
-        if (line < 0 || line >= text.lineCount) return 0
-        val s = runCatching { text.getLineString(line) }.getOrNull() ?: return 0
-        var cols = 0
-        var i = 0
-        while (i < s.length && (s[i] == ' ' || s[i] == '\t')) {
-            cols += if (s[i] == '\t') editor.tabWidth.coerceAtLeast(1) else 1
-            i++
-        }
-        return cols
-    }
-
-    fun indentForLine(line: Int): Float {
-        val s = runCatching { text.getLineString(line) }.getOrNull() ?: return 0f
-        var cols = leadingColumns(line)
-        val trimmed = s.trimStart()
-        if (trimmed.endsWith("{") || trimmed.endsWith("(") || trimmed.endsWith("[")) {
-            var next = line + 1
-            while (next < text.lineCount && next <= line + 4) {
-                val nextText = runCatching { text.getLineString(next) }.getOrNull() ?: break
-                if (nextText.isNotBlank()) {
-                    cols = maxOf(cols, leadingColumns(next))
-                    break
-                }
-                next++
-            }
-        }
-        if (cols <= 0) return 0f
-        val maxIndent = (editor.width * 0.5f).coerceAtLeast(0f)
-        return (cols * editor.textPaint.spaceWidth).coerceAtMost(maxIndent)
-    }
-
-    fun isContinuationRow(row: Row): Boolean = !row.isLeadingRow
-
-    private fun applyIndent(row: Row) {
-        if (isContinuationRow(row)) row.renderTranslateX += indentForLine(row.lineIndex)
-    }
-
-    override fun getRowAt(rowIndex: Int): Row {
-        val row = super.getRowAt(rowIndex)
-        return row.also { applyIndent(it) }
-    }
-
-    override fun obtainRowIterator(initialRow: Int, preloadedLines: SparseArray<ContentLine>?): RowIterator {
-        val delegate = super.obtainRowIterator(initialRow, preloadedLines)
-        return object : RowIterator {
-            override fun next(): Row = delegate.next().also { applyIndent(it) }
-            override fun hasNext(): Boolean = delegate.hasNext()
-            override fun reset() = delegate.reset()
-        }
-    }
-
-    private fun isContinuation(line: Int, column: Int): Boolean {
-        if (rowCount <= 0 || line < 0 || line >= text.lineCount) return false
-        val safeCol = column.coerceIn(0, text.getColumnCount(line))
-        val firstRow = getRowIndexForPosition(text.getCharIndex(line, 0))
-        val targetRow = getRowIndexForPosition(text.getCharIndex(line, safeCol))
-        return targetRow > firstRow
-    }
-
-    override fun getCharLayoutOffset(line: Int, column: Int, dest: FloatArray?): FloatArray {
-        val out = super.getCharLayoutOffset(line, column, dest)
-        if (isContinuation(line, column)) out[1] += indentForLine(line)
-        return out
-    }
-
-    override fun getVisualPositionForLayoutOffset(offsetX: Float, offsetY: Float): Layout.VisualLocation {
-        val rowH = editor.rowHeight.coerceAtLeast(1).toFloat()
-        val rowIndex = (offsetY / rowH).toInt().coerceIn(0, (rowCount - 1).coerceAtLeast(0))
-        val row = runCatching { super.getRowAt(rowIndex) }.getOrNull()
-        if (row != null && isContinuationRow(row)) {
-            val indent = indentForLine(row.lineIndex)
-            return super.getVisualPositionForLayoutOffset((offsetX - indent).coerceAtLeast(0f), offsetY)
-        }
-        return super.getVisualPositionForLayoutOffset(offsetX, offsetY)
-    }
-}
-
-/**
- * 缩进参考线：每 4 空格一级，缩进 2 级画 1 条（列 4），3 级画 2 条（列 4、8）。
- * 自动换行时官方只画当前块侧边线，这里按行补画逐级参考线。
+ * 块级缩进参考线：每个括号块从首行第一个字母的列向下，到闭合括号行的上方。
+ * 外层块与内层块各一条；自动换行的续行不画线（官方续行顶格，避免压住文字）。
  */
 private class WrapGuideRenderer(private val owner: SoraCodeEditor) : EditorRenderer(owner) {
     private val rect = RectF()
 
     override fun drawSideBlockLine(canvas: Canvas) {
         if (!owner.props.drawSideBlockLine) return
-        val textOffset = -owner.offsetX + owner.measureTextRegionOffset()
-        drawIndentGuides(canvas, textOffset)
+        drawBlockGuides(canvas)
     }
 
     override fun drawBlockLines(canvas: Canvas, textOffset: Float) {
-        drawIndentGuides(canvas, textOffset)
+        drawBlockGuides(canvas)
     }
 
-    private fun drawIndentGuides(canvas: Canvas, textOffset: Float) {
+    private fun drawBlockGuides(canvas: Canvas) {
+        val blocks = owner.styles?.blocks ?: return
+        if (blocks.isEmpty()) return
         val layout = owner.layout ?: return
         val firstRow = owner.firstVisibleRow
         val lastRow = owner.lastVisibleRow
         if (lastRow < firstRow) return
-        val spaceWidth = owner.textPaint.spaceWidth
-        if (spaceWidth <= 0f) return
-        val half = (owner.dpUnit * 1.0f).coerceAtLeast(1f) * 0.5f
+        val text = owner.text
+        val textOffset = -owner.offsetX + owner.measureTextRegionOffset()
+        val half = owner.dpUnit * owner.blockLineWidth * 0.5f
         val color = owner.colorScheme.getColor(EditorColorScheme.BLOCK_LINE)
-        var lastLine = -1
-        var guideLevels = 0
-        for (r in firstRow..lastRow) {
-            val row = runCatching { layout.getRowAt(r) }.getOrNull() ?: continue
-            val line = row.lineIndex
-            if (line != lastLine) {
-                lastLine = line
-                val text = runCatching { owner.text.getLineString(line) }.getOrNull() ?: ""
-                var cols = 0
-                var i = 0
-                while (i < text.length && (text[i] == ' ' || text[i] == '\t')) {
-                    cols += if (text[i] == '\t') owner.tabWidth.coerceAtLeast(1) else 1
-                    i++
+        for (block in blocks) {
+            if (block == null) continue
+            try {
+                if (block.endLine <= block.startLine) continue
+                val startCount = text.getColumnCount(block.startLine)
+                val endCount = text.getColumnCount(block.endLine)
+                if (startCount <= 0 || endCount <= 0) continue
+                val x0 = layout.getCharLayoutOffset(block.startLine, block.startColumn.coerceIn(0, startCount))[1]
+                val x1 = layout.getCharLayoutOffset(block.endLine, block.endColumn.coerceIn(0, endCount))[1]
+                val centerX = textOffset + minOf(x0, x1)
+                val startLast = text.getCharIndex(block.startLine, startCount).coerceAtLeast(0)
+                val lastRowOfStart = layout.getRowIndexForPosition((startLast - 1).coerceAtLeast(text.getCharIndex(block.startLine, 0)))
+                val firstRowOfEnd = layout.getRowIndexForPosition(text.getCharIndex(block.endLine, 0))
+                val from = (lastRowOfStart + 1).coerceAtLeast(firstRow)
+                val to = (firstRowOfEnd - 1).coerceAtMost(lastRow)
+                for (r in from..to) {
+                    val row = runCatching { layout.getRowAt(r) }.getOrNull() ?: continue
+                    // 续行已经顶格，跳过避免竖线压住文字；即“该断开的断开”
+                    if (row.startColumn != 0) continue
+                    val top = (owner.getRowTop(r) - owner.offsetY).toFloat().coerceAtLeast(0f)
+                    val bottom = (owner.getRowBottom(r) - owner.offsetY).toFloat().coerceAtMost(owner.height.toFloat())
+                    if (bottom <= top) continue
+                    rect.set(centerX - half, top, centerX + half, bottom)
+                    drawColor(canvas, color, rect)
                 }
-                // 缩进 2 级(8列)只在列4画1条；缩进3级(12列)在列4、8画2条
-                guideLevels = (cols / 4) - 1
-            }
-            if (guideLevels <= 0) continue
-            val top = (owner.getRowTop(r) - owner.offsetY).toFloat()
-            val bottom = (owner.getRowBottom(r) - owner.offsetY).toFloat()
-            if (bottom <= top) continue
-            for (level in 1..guideLevels) {
-                val x = textOffset + level * 4 * spaceWidth
-                rect.set(x - half, top.coerceAtLeast(0f), x + half, bottom.coerceAtMost(owner.height.toFloat()))
-                drawColor(canvas, color, rect)
+            } catch (_: IndexOutOfBoundsException) {
             }
         }
+    }
+
+    override fun drawScrollBarVertical(canvas: Canvas) {
+        val h = owner.height.toFloat()
+        val maxY = owner.scrollMaxY
+        if (maxY <= 0 || h <= 0f) return
+        val all = maxY + h
+        val width = owner.dpUnit * 6f
+        val minLength = owner.dpUnit * 24f
+        val length = maxOf(h / all * h, minLength)
+        val top = owner.offsetY.toFloat() / maxY * (h - length)
+        rect.set(owner.width - width, top, owner.width.toFloat(), top + length)
+        paintGeneral.color = owner.colorScheme.getColor(EditorColorScheme.SCROLL_BAR_THUMB)
+        paintGeneral.style = Paint.Style.FILL
+        canvas.drawRoundRect(rect, width / 2f, width / 2f, paintGeneral)
+    }
+
+    override fun drawScrollBarHorizontal(canvas: Canvas) {
+        val w = owner.width.toFloat()
+        val maxX = owner.scrollMaxX
+        if (maxX <= 0 || w <= 0f) return
+        val all = maxX + w
+        val height = owner.dpUnit * 6f
+        val minLength = owner.dpUnit * 24f
+        val length = maxOf(w / all * w, minLength)
+        val left = owner.offsetX.toFloat() / maxX * (w - length)
+        rect.set(left, owner.height - height, left + length, owner.height.toFloat())
+        paintGeneral.color = owner.colorScheme.getColor(EditorColorScheme.SCROLL_BAR_THUMB)
+        paintGeneral.style = Paint.Style.FILL
+        canvas.drawRoundRect(rect, height / 2f, height / 2f, paintGeneral)
     }
 }
 
@@ -362,6 +280,7 @@ private class SoraBinding {
         v.setHighlightCurrentLine(true)
         v.setHighlightCurrentBlock(true)
         v.setLigatureEnabled(false)
+        v.setBlockLineWidth(1.6f)
         v.setHighlightBracketPair(true)
         v.setSoftKeyboardEnabled(true)
         selectionReceipt?.unsubscribe()
@@ -377,23 +296,7 @@ private class SoraBinding {
             }
         }
         view = v
-        colorScheme = EditorColorScheme().also { scheme ->
-            scheme.setColor(EditorColorScheme.WHOLE_BACKGROUND, android.graphics.Color.WHITE)
-            scheme.setColor(EditorColorScheme.TEXT_NORMAL, android.graphics.Color.BLACK)
-            scheme.setColor(EditorColorScheme.LINE_NUMBER, 0xFF8A8A8A.toInt())
-            scheme.setColor(EditorColorScheme.LINE_NUMBER_BACKGROUND, android.graphics.Color.WHITE)
-            scheme.setColor(EditorColorScheme.CURRENT_LINE, 0x12000000)
-            scheme.setColor(EditorColorScheme.SELECTED_TEXT_BACKGROUND, 0x332F80FF)
-            scheme.setColor(EditorColorScheme.SELECTION_HANDLE, 0xFF2F80FF.toInt())
-            scheme.setColor(EditorColorScheme.SELECTION_INSERT, 0xFF2F80FF.toInt())
-            scheme.setColor(EditorColorScheme.BLOCK_LINE, 0x55FF5A7A)
-            scheme.setColor(EditorColorScheme.BLOCK_LINE_CURRENT, 0xAAFF5A7A.toInt())
-            scheme.setColor(EditorColorScheme.SIDE_BLOCK_LINE, 0x55FF5A7A)
-            scheme.setColor(EditorColorScheme.SCROLL_BAR_THUMB, 0x88000000.toInt())
-            scheme.setColor(EditorColorScheme.SCROLL_BAR_TRACK, 0x22000000)
-            scheme.setColor(EditorColorScheme.SCROLL_BAR_THUMB_PRESSED, 0xCC000000.toInt())
-            scheme.setColor(EditorColorScheme.MATCHED_TEXT_BACKGROUND, 0x55FFC107)
-        }
+        colorScheme = EditorColorScheme()
     }
 
     fun bind(
@@ -407,11 +310,37 @@ private class SoraBinding {
         textRevision: Long,
         plugin: SyntaxPlugin?,
         codeColors: CodeColors?,
-        lang: Lang
+        lang: Lang,
+        editorBackground: Color,
+        editorText: Color,
+        editorMuted: Color,
+        editorAccent: Color
     ) {
         val stateChanged = this.state !== state
         this.state = state
-        colorScheme?.let { if (view.colorScheme !== it) view.colorScheme = it }
+        colorScheme?.let { scheme ->
+            if (view.colorScheme !== scheme) view.colorScheme = scheme
+            val bg = editorBackground.toArgb()
+            val fg = editorText.toArgb()
+            val muted = editorMuted.toArgb()
+            val dark = editorText.luminance() > 0.5f
+            scheme.setColor(EditorColorScheme.WHOLE_BACKGROUND, bg)
+            scheme.setColor(EditorColorScheme.TEXT_NORMAL, fg)
+            scheme.setColor(EditorColorScheme.LINE_NUMBER, muted)
+            scheme.setColor(EditorColorScheme.LINE_NUMBER_BACKGROUND, bg)
+            scheme.setColor(EditorColorScheme.CURRENT_LINE, if (dark) 0x14FFFFFF else 0x0F000000)
+            scheme.setColor(EditorColorScheme.SELECTED_TEXT_BACKGROUND, editorAccent.copy(alpha = 0.30f).toArgb())
+            scheme.setColor(EditorColorScheme.SELECTION_HANDLE, editorAccent.toArgb())
+            scheme.setColor(EditorColorScheme.SELECTION_INSERT, editorAccent.toArgb())
+            scheme.setColor(EditorColorScheme.BLOCK_LINE, 0x99FF5A7A.toInt())
+            scheme.setColor(EditorColorScheme.BLOCK_LINE_CURRENT, 0xCCFF5A7A.toInt())
+            scheme.setColor(EditorColorScheme.SIDE_BLOCK_LINE, 0x99FF5A7A.toInt())
+            scheme.setColor(EditorColorScheme.SCROLL_BAR_THUMB, if (dark) 0x99FFFFFF.toInt() else 0x99000000.toInt())
+            scheme.setColor(EditorColorScheme.SCROLL_BAR_TRACK, if (dark) 0x22FFFFFF else 0x22000000)
+            scheme.setColor(EditorColorScheme.SCROLL_BAR_THUMB_PRESSED, if (dark) 0xCCFFFFFF.toInt() else 0xCC000000.toInt())
+            scheme.setColor(EditorColorScheme.MATCHED_TEXT_BACKGROUND, 0x66FFC107)
+            runCatching { view.invalidate() }
+        }
 
         val fallback = if (plugin != null && codeColors != null) syntaxFallbackColors(codeColors) else emptyMap()
         val pluginKey = plugin?.id ?: "none"
