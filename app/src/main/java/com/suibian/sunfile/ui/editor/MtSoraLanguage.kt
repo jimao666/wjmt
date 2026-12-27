@@ -25,7 +25,7 @@ import io.github.rosemoe.sora.widget.schemes.EditorColorScheme
  * 分词仍然由我们的 SyntaxTokenizer 完成；Sora 只负责它的排版、绘制和样式应用。
  */
 class MtSoraLanguage(
-    private val plugin: SyntaxPlugin,
+    private val plugin: SyntaxPlugin?,
     private val fallback: Map<String, Color>,
     private val lang: Lang = Lang.PLAIN
 ) : EmptyLanguage() {
