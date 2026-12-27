@@ -190,10 +190,13 @@ private class HangingIndentLayout(
             i++
         }
         if (cols <= 0) return 0f
-        return cols * editor.textPaint.spaceWidth
+        // 不让极端缩进把续行推到屏幕外
+        val maxIndent = (editor.width * 0.5f).coerceAtLeast(0f)
+        return (cols * editor.textPaint.spaceWidth).coerceAtMost(maxIndent)
     }
 
-    fun isContinuationRow(row: Row): Boolean = !row.isLeadingRow || row.startColumn > 0
+    // 首行 startColumn=0；只有 startColumn>0 的续行才增加悬挂缩进
+    fun isContinuationRow(row: Row): Boolean = row.startColumn > 0
 
     fun applyIndent(row: Row) {
         if (isContinuationRow(row)) row.renderTranslateX += indentForLine(row.lineIndex)
@@ -253,6 +256,7 @@ private class SoraBinding {
     private var currentPluginKey: String? = null
     private var lastWrap: Boolean? = null
     private var lastLineNumbers: Boolean? = null
+    private var pendingStyles: Styles? = null
 
     private val listener = object : ContentListener {
         override fun beforeReplace(content: Content) = Unit
@@ -320,6 +324,8 @@ private class SoraBinding {
                 s.setSelection(left, right)
             }
         }
+        view = v
+        pendingStyles?.let { v.post { runCatching { v.setStyles(it) } } }
         colorScheme = EditorColorScheme().also { scheme ->
             scheme.setColor(EditorColorScheme.WHOLE_BACKGROUND, android.graphics.Color.WHITE)
             scheme.setColor(EditorColorScheme.TEXT_NORMAL, android.graphics.Color.BLACK)
@@ -389,6 +395,7 @@ private class SoraBinding {
                 view.setText(doc.snapshotText())
                 attachContentListener(view)
                 lastTextRevision = state.textRevision
+                pendingStyles?.let { view.setStyles(it) }
                 if (stateChanged) view.resetScrollEdge()
             } finally {
                 suppress = false
@@ -454,6 +461,7 @@ private class SoraBinding {
     }
 
     fun applyStyles(styles: Styles) {
+        pendingStyles = styles
         val v = view ?: return
         runCatching {
             if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
