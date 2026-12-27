@@ -12,7 +12,7 @@ val appVersionCode = (project.findProperty("appVersionCode") as String?)?.toInt(
 
 android {
     namespace = "com.suibian.sunfile"
-    compileSdk = 37
+    compileSdk = 36
 
     defaultConfig {
         applicationId = "com.suibian.sunfile"
