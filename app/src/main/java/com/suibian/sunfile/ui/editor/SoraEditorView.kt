@@ -5,29 +5,18 @@ import android.graphics.Paint
 import android.graphics.Typeface
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.viewinterop.AndroidView
-import io.github.rosemoe.sora.lang.styling.Styles
 import io.github.rosemoe.sora.event.SelectionChangeEvent
 import io.github.rosemoe.sora.event.SubscriptionReceipt
 import io.github.rosemoe.sora.text.Content
 import io.github.rosemoe.sora.text.ContentListener
 import io.github.rosemoe.sora.widget.CodeEditor
-import io.github.rosemoe.sora.widget.layout.Layout
-import io.github.rosemoe.sora.widget.layout.Row
-import io.github.rosemoe.sora.widget.layout.RowIterator
-import io.github.rosemoe.sora.widget.layout.WordwrapLayout
 import io.github.rosemoe.sora.widget.schemes.EditorColorScheme
-import android.util.SparseArray
-import io.github.rosemoe.sora.text.ContentLine
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.withContext
 
 /**
  * 官方 Sora Editor（LGPL-2.1）的 Android View。
@@ -37,36 +26,6 @@ class SoraCodeEditor(context: Context) : CodeEditor(context) {
     var onScrollEdge: ((Int) -> Unit)? = null
     private var awayFromEdge = false
     private var lastEdge = 0
-
-    override fun createLayout(clearWordwrap: Boolean) {
-        // 构造阶段尺寸可能还是 0，此时交给官方布局，等尺寸就绪后再替换。
-        if (!isWordwrap || width <= 0) {
-            super.createLayout(clearWordwrap)
-            return
-        }
-        try {
-            val previous = layout
-            val next = HangingIndentLayout(
-                this, text, isAntiWordBreaking, isWordwrapRtlDisplaySupport,
-                previous as? WordwrapLayout, clearWordwrap
-            )
-            if (installLayout(next)) {
-                runCatching { previous?.destroyLayout() }
-            } else {
-                runCatching { next.destroyLayout() }
-                super.createLayout(clearWordwrap)
-            }
-        } catch (_: Throwable) {
-            super.createLayout(clearWordwrap)
-        }
-    }
-
-    private fun installLayout(next: Layout): Boolean = runCatching {
-        val field = CodeEditor::class.java.getDeclaredField("layout")
-        field.isAccessible = true
-        field.set(this, next)
-        true
-    }.getOrDefault(false)
 
     override fun onScrollChanged(l: Int, t: Int, oldl: Int, oldt: Int) {
         super.onScrollChanged(l, t, oldl, oldt)
@@ -125,21 +84,6 @@ fun SoraCodeEditorView(
         onDispose { binding.dispose() }
     }
 
-    LaunchedEffect(state, textRevision, plugin?.id) {
-        val p = plugin ?: return@LaunchedEffect
-        val doc = state.document
-        if (doc.length > 600_000) {
-            binding.applyStyles(Styles())
-            return@LaunchedEffect
-        }
-        delay(80)
-        val raw = doc.snapshotText()
-        val styles = withContext(Dispatchers.Default) {
-            runCatching { buildMtSoraStyles(raw, p) }.getOrDefault(Styles())
-        }
-        binding.applyStyles(styles)
-    }
-
     AndroidView(
         modifier = modifier,
         factory = { context ->
@@ -167,84 +111,6 @@ fun SoraCodeEditorView(
     )
 }
 
-/**
- * 官方 Sora 0.24.7 已支持 Row.renderTranslateX，这里只用它做继承行缩进。
- * 官方 EditorRenderer 会自动把文字、选区、光标都按该平移绘制。
- */
-private class HangingIndentLayout(
-    editor: CodeEditor,
-    text: Content,
-    antiWordBreaking: Boolean,
-    supportRtl: Boolean,
-    oldLayout: WordwrapLayout?,
-    clearCache: Boolean
-) : WordwrapLayout(editor, text, antiWordBreaking, supportRtl, oldLayout, clearCache) {
-
-    fun indentForLine(line: Int): Float {
-        if (line < 0 || line >= text.lineCount) return 0f
-        val s = runCatching { text.getLineString(line) }.getOrNull() ?: return 0f
-        var cols = 0
-        var i = 0
-        while (i < s.length && (s[i] == ' ' || s[i] == '\t')) {
-            cols += if (s[i] == '\t') editor.tabWidth.coerceAtLeast(1) else 1
-            i++
-        }
-        if (cols <= 0) return 0f
-        // 不让极端缩进把续行推到屏幕外
-        val maxIndent = (editor.width * 0.5f).coerceAtLeast(0f)
-        return (cols * editor.textPaint.spaceWidth).coerceAtMost(maxIndent)
-    }
-
-    // 首行 startColumn=0；只有 startColumn>0 的续行才增加悬挂缩进
-    fun isContinuationRow(row: Row): Boolean = row.startColumn > 0
-
-    fun applyIndent(row: Row) {
-        if (isContinuationRow(row)) row.renderTranslateX += indentForLine(row.lineIndex)
-    }
-
-    private fun isContinuation(line: Int, column: Int): Boolean {
-        if (rowCount <= 0 || line < 0 || line >= text.lineCount) return false
-        val safeCol = column.coerceIn(0, text.getColumnCount(line))
-        val firstRow = getRowIndexForPosition(text.getCharIndex(line, 0))
-        val targetRow = getRowIndexForPosition(text.getCharIndex(line, safeCol))
-        return targetRow > firstRow
-    }
-
-    override fun getRowAt(rowIndex: Int): Row {
-        val row = super.getRowAt(rowIndex)
-        return row.also { applyIndent(it) }
-    }
-
-    override fun obtainRowIterator(initialRow: Int, preloadedLines: SparseArray<ContentLine>?): RowIterator {
-        val delegate = super.obtainRowIterator(initialRow, preloadedLines)
-        return object : RowIterator {
-            override fun next(): Row = delegate.next().also { applyIndent(it) }
-            override fun hasNext(): Boolean = delegate.hasNext()
-            override fun reset() = delegate.reset()
-        }
-    }
-
-    override fun getCharLayoutOffset(line: Int, column: Int, dest: FloatArray?): FloatArray {
-        val out = super.getCharLayoutOffset(line, column, dest)
-        if (isContinuation(line, column)) out[1] += indentForLine(line)
-        return out
-    }
-
-    override fun getVisualPositionForLayoutOffset(offsetX: Float, offsetY: Float): Layout.VisualLocation {
-        val rowH = editor.rowHeight.coerceAtLeast(1).toFloat()
-        val rowIndex = (offsetY / rowH).toInt().coerceIn(0, (rowCount - 1).coerceAtLeast(0))
-        val row = runCatching { super.getRowAt(rowIndex) }.getOrNull()
-        if (row != null && isContinuationRow(row)) {
-            val indent = indentForLine(row.lineIndex)
-            if (offsetX < indent) {
-                return super.getVisualPositionForLayoutOffset(0f, offsetY)
-            }
-            return super.getVisualPositionForLayoutOffset(offsetX - indent, offsetY)
-        }
-        return super.getVisualPositionForLayoutOffset(offsetX, offsetY)
-    }
-}
-
 private class SoraBinding {
     private var view: SoraCodeEditor? = null
     private var state: VirtualEditorState? = null
@@ -256,7 +122,6 @@ private class SoraBinding {
     private var currentPluginKey: String? = null
     private var lastWrap: Boolean? = null
     private var lastLineNumbers: Boolean? = null
-    private var pendingStyles: Styles? = null
 
     private val listener = object : ContentListener {
         override fun beforeReplace(content: Content) = Unit
@@ -325,7 +190,6 @@ private class SoraBinding {
             }
         }
         view = v
-        pendingStyles?.let { v.post { runCatching { v.setStyles(it) } } }
         colorScheme = EditorColorScheme().also { scheme ->
             scheme.setColor(EditorColorScheme.WHOLE_BACKGROUND, android.graphics.Color.WHITE)
             scheme.setColor(EditorColorScheme.TEXT_NORMAL, android.graphics.Color.BLACK)
@@ -395,7 +259,6 @@ private class SoraBinding {
                 view.setText(doc.snapshotText())
                 attachContentListener(view)
                 lastTextRevision = state.textRevision
-                pendingStyles?.let { view.setStyles(it) }
                 if (stateChanged) view.resetScrollEdge()
             } finally {
                 suppress = false
@@ -458,18 +321,6 @@ private class SoraBinding {
     private fun offsetFor(doc: VirtualDocument, line: Int, column: Int): Int {
         val safeLine = line.coerceIn(0, (doc.lineCount - 1).coerceAtLeast(0))
         return (doc.lineStart(safeLine) + column).coerceIn(0, doc.length)
-    }
-
-    fun applyStyles(styles: Styles) {
-        pendingStyles = styles
-        val v = view ?: return
-        runCatching {
-            if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
-                v.setStyles(styles)
-            } else {
-                v.post { runCatching { v.setStyles(styles) } }
-            }
-        }
     }
 
     fun dispose() {
