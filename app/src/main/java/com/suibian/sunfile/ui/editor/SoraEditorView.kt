@@ -17,7 +17,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.viewinterop.AndroidView
 import io.github.rosemoe.sora.event.SelectionChangeEvent
-import io.github.rosemoe.sora.lang.styling.Styles
 import io.github.rosemoe.sora.event.SubscriptionReceipt
 import io.github.rosemoe.sora.text.Content
 import io.github.rosemoe.sora.text.ContentListener
@@ -60,11 +59,6 @@ class SoraCodeEditor(context: Context) : CodeEditor(context) {
             m.invoke(r, measureLineNumber().toInt())
         } catch (_: Throwable) {
         }
-    }
-
-    override fun setStyles(styles: Styles?) {
-        super.setStyles(styles)
-        (layout as? HangingWrapLayout)?.updateBlockDepth(styles)
     }
 
     override fun createLayout(clearWordwrapCache: Boolean) {
@@ -367,8 +361,8 @@ private class WrapGuideRenderer(private val owner: SoraCodeEditor) : EditorRende
     }
 
     companion object {
-        private const val SCROLLBAR_WIDTH_DP = 12f
-        private const val SCROLLBAR_MARGIN_DP = 2f
+        private const val SCROLLBAR_WIDTH_DP = 11f
+        private const val SCROLLBAR_MARGIN_DP = 0f
     }
 }
 
