@@ -237,7 +237,7 @@ internal fun buildMtSoraStyles(
     val styles = Styles(spans)
     styles.indentCountMode = true
     val folds = runCatching {
-        computeFoldRegions(
+        val custom = computeFoldRegions(
             raw,
             plugin.lineComment,
             plugin.blockStart,
@@ -245,6 +245,19 @@ internal fun buildMtSoraStyles(
             plugin.foldStart,
             plugin.foldEnd
         )
+        val brackets = computeBracketRegions(
+            raw,
+            plugin.lineComment,
+            plugin.blockStart,
+            plugin.blockEnd
+        )
+        val seen = HashSet<Long>(custom.size + brackets.size)
+        val merged = ArrayList<FoldRegion>(custom.size + brackets.size)
+        for (r in custom + brackets) {
+            val key = (r.startLine.toLong() shl 32) or (r.endLine.toLong() and 0xFFFFFFFFL)
+            if (seen.add(key)) merged.add(r)
+        }
+        merged
     }.getOrDefault(emptyList())
     val lineStarts = buildLineStarts(raw)
     fun lineText(line: Int): String {
