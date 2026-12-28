@@ -28,9 +28,8 @@ import java.util.concurrent.atomic.AtomicInteger
  * 自动换行 + 悬挂续行缩进。
  *
  * 视觉规则：每行的首行永远从文本区左边开始，不额外平移；只有该行真正发生换行时，
- * 续行才按这一行已有的前导空白（空格/制表符）像素宽度右移。没有前导空白的行、
- * 纯空白行不产生悬挂缩进，续行按普通自动换行排。嵌套代码因此自然按每层已有的
- * 缩进累积（例如 2 空格缩进时，二级续行只右移 2 个空格，而不是再额外加 4 个）。
+ * 续行才按这一行自身的缩进宽度右移（空格/制表符像素宽度），与块首行第一个字母、
+ * 闭合括号所在的列对齐。没有缩进的顶层行续行不缩进，纯空白行不产生悬挂缩进。
  *
  * 实现方式：独立编写，仅使用官方 Sora 0.24.7 的公开/受保护扩展点：
  * 继承 WordwrapLayout 以满足 CodeEditor 内部的类型断言，重写行表相关方法；
@@ -188,13 +187,12 @@ internal class HangingWrapLayout(
             out.add(RowRec(lineIndex, 0, len, 0f))
             return
         }
-        val leading = leadingWhitespaceCount(line)
         val firstEnd = full[0].endColumn
-        if (leading <= 0 || firstEnd <= leading || firstEnd >= len) {
+        if (firstEnd >= len || isBlankContent(line)) {
             for (r in full) out.add(RowRec(lineIndex, r.startColumn, r.endColumn, 0f))
             return
         }
-        val rawIndent = leadingWhitespaceWidth(line, leading)
+        val rawIndent = leadingWhitespaceWidth(line)
         val minContinuation = maxOf(
             maxOf(1f, spaceWidthPx) * MIN_CONTINUATION_CHARS,
             minOf(viewportWidth * 0.35f, dpUnit * 48f)
@@ -245,25 +243,29 @@ internal class HangingWrapLayout(
         }
     }
 
-    private fun leadingWhitespaceCount(line: ContentLine): Int {
+    private fun isBlankContent(line: ContentLine): Boolean {
         val len = line.length
-        var i = 0
-        while (i < len) {
+        for (i in 0 until len) {
             val c = line[i]
-            if (c != ' ' && c != '\t') return i
-            i++
+            if (c != ' ' && c != '\t') return false
         }
-        return 0
+        return true
     }
 
-    private fun leadingWhitespaceWidth(line: ContentLine, count: Int): Float {
+    /** 行首空格/制表符的像素宽度；与块参考线列、闭合括号列一致。 */
+    private fun leadingWhitespaceWidth(line: ContentLine): Float {
+        val len = line.length
         var width = 0f
         var i = 0
-        while (i < count) {
-            width += if (line[i] == '\t') tabWidth * spaceWidthPx else spaceWidthPx
+        while (i < len) {
+            when (line[i]) {
+                ' ' -> width += spaceWidthPx
+                '\t' -> width += tabWidth * spaceWidthPx
+                else -> return width
+            }
             i++
         }
-        return width
+        return 0f
     }
 
     private fun rebuildRange(startLine: Int, endLine: Int) {
