@@ -8,6 +8,7 @@ import io.github.rosemoe.sora.lang.analysis.StyleUpdateRange
 import io.github.rosemoe.sora.lang.styling.Span
 import io.github.rosemoe.sora.lang.styling.SpanFactory
 import io.github.rosemoe.sora.lang.styling.TextStyle
+import io.github.rosemoe.sora.lang.styling.inlayHint.InlayHint
 import io.github.rosemoe.sora.text.Content
 import io.github.rosemoe.sora.text.ContentLine
 import io.github.rosemoe.sora.text.bidi.Directions
@@ -53,6 +54,7 @@ internal class HangingWrapLayout(
 
     private var rows: ArrayList<RowRec>? = null
     private var initialized = false
+    @Volatile
     private var buildToken = 0
     @Volatile
     private var destroyed = false
@@ -236,7 +238,7 @@ internal class HangingWrapLayout(
         maxWidth: Int
     ): List<TextRow.WordwrapRow> {
         return try {
-            textRow.set(line, start, end, wrapSpans, null, directions, paint, null, params)
+            textRow.set(line, start, end, wrapSpans, noInlayHints, directions, paint, null, params)
             textRow.breakText(maxWidth, antiWordBreaking)
         } finally {
             resetPaintStyle(paint)
@@ -420,6 +422,34 @@ internal class HangingWrapLayout(
     override fun getLayoutHeight(): Int {
         val host = editor ?: return 0
         return getRowCount() * host.rowHeight
+    }
+
+    /** 某逻辑行所有折行中第一行的顶部 Y（布局坐标）。 */
+    fun lineTopY(line: Int): Float {
+        val host = editor ?: return 0f
+        val content = text
+        val maxLine = maxOf(0, (content?.lineCount ?: 1) - 1)
+        val safeLine = line.coerceIn(0, maxLine)
+        val list = rows
+        if (list == null || list.isEmpty()) return host.getRowTop(safeLine).toFloat()
+        val first = firstRowForLine(list, safeLine)
+        if (first >= list.size || list[first].line != safeLine) return host.getRowTop(safeLine).toFloat()
+        return host.getRowTop(first).toFloat()
+    }
+
+    /** 某逻辑行所有折行中最后一行的底部 Y（布局坐标）。 */
+    fun lineBottomY(line: Int): Float {
+        val host = editor ?: return 0f
+        val content = text
+        val maxLine = maxOf(0, (content?.lineCount ?: 1) - 1)
+        val safeLine = line.coerceIn(0, maxLine)
+        val list = rows
+        if (list == null || list.isEmpty()) return host.getRowBottom(safeLine).toFloat()
+        val first = firstRowForLine(list, safeLine)
+        if (first >= list.size || list[first].line != safeLine) return host.getRowBottom(safeLine).toFloat()
+        val next = firstRowForLine(list, safeLine + 1)
+        val last = (next - 1).coerceAtLeast(first)
+        return host.getRowBottom(last.coerceAtMost(list.size - 1)).toFloat()
     }
 
     override fun getLayoutWidth(): Int = 0
@@ -620,6 +650,7 @@ internal class HangingWrapLayout(
             Thread(r, "HangingWrapBuild").apply { isDaemon = true }
         }
 
+        private val noInlayHints: List<InlayHint> = Collections.emptyList()
         private val wrapSpans: List<Span> = Collections.singletonList(
             SpanFactory.obtainNoExt(0, TextStyle.makeStyle(0, 0, true, true, false))
         )
