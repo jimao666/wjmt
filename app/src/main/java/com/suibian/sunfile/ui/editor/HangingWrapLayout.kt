@@ -27,9 +27,8 @@ import java.util.concurrent.atomic.AtomicInteger
 /**
  * 自动换行 + 悬挂续行缩进。
  *
- * 视觉规则：首行不额外平移；发生换行时，续行对齐该行自身前导缩进，再多缩进 1 个字符。
- * 加上首行第一个字母本身，总共是 2 个字符宽度；所有续行统一如此。
- * 纯空白行不做悬挂缩进。折行宽度按真实文本宽度对齐，避免缩进后内容被推出屏幕。
+ * 视觉规则：首行不额外平移；只有发生换行的续行统一缩进 1 个字符宽，不复制该行的前导空格，
+ * 也不根据代码块层级或行内容做判断。非换行行（包括注释）不额外缩进，纯空白行不做悬挂缩进。
  *
  * 实现方式：独立编写，仅使用官方 Sora 0.24.7 的公开/受保护扩展点：
  * 继承 WordwrapLayout 以满足 CodeEditor 内部的类型断言，重写行表相关方法；
@@ -192,9 +191,8 @@ internal class HangingWrapLayout(
             for (r in full) out.add(RowRec(lineIndex, r.startColumn, r.endColumn, 0f))
             return
         }
-        val baseIndent = leadingWhitespaceWidth(line)
-        // 续行比首行第一个字母再向右 1 个字符宽（首字母 + 1 = 视觉 2 个字符空位）。
-        val rawIndent = baseIndent + spaceWidthPx
+        // 续行统一只多缩进 1 个字符宽，不看代码块层级，也不复制该行的前导缩进。
+        val rawIndent = spaceWidthPx
         val minContinuation = maxOf(
             maxOf(1f, spaceWidthPx) * MIN_CONTINUATION_CHARS,
             minOf(viewportWidth * 0.35f, dpUnit * 48f)
@@ -252,22 +250,6 @@ internal class HangingWrapLayout(
             if (c != ' ' && c != '\t') return false
         }
         return true
-    }
-
-    /** 行首空格/制表符的像素宽度；与块参考线列、闭合括号列一致。 */
-    private fun leadingWhitespaceWidth(line: ContentLine): Float {
-        val len = line.length
-        var width = 0f
-        var i = 0
-        while (i < len) {
-            when (line[i]) {
-                ' ' -> width += spaceWidthPx
-                '\t' -> width += tabWidth * spaceWidthPx
-                else -> return width
-            }
-            i++
-        }
-        return 0f
     }
 
     private fun rebuildRange(startLine: Int, endLine: Int) {
