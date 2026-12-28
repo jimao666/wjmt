@@ -235,6 +235,7 @@ internal fun buildMtSoraStyles(
     val tokens = cachedTokens ?: runCatching { SyntaxTokenizer.tokenize(raw, plugin) }.getOrDefault(emptyList())
     val spans = TokenSpans(raw, tokens)
     val styles = Styles(spans)
+    styles.indentCountMode = true
     val folds = runCatching {
         computeFoldRegions(
             raw,
