@@ -5,6 +5,7 @@ import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.RectF
 import android.graphics.Typeface
+import android.os.SystemClock
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
@@ -32,6 +33,7 @@ class SoraCodeEditor(context: Context) : CodeEditor(context) {
     var onScrollEdge: ((Int) -> Unit)? = null
     private var awayFromEdge = false
     private var lastEdge = 0
+    private var lastScrollNotifyAt = 0L
     internal val scrollbarHeld: Boolean
         get() = runCatching { eventHandler.holdVerticalScrollBar() || eventHandler.holdHorizontalScrollBar() }.getOrDefault(false)
 
@@ -62,15 +64,18 @@ class SoraCodeEditor(context: Context) : CodeEditor(context) {
     }
 
     override fun createLayout(clearWordwrapCache: Boolean) {
-        if (!isWordwrap) {
-            super.createLayout(clearWordwrapCache)
-            return
-        }
+        val wrapEnabled = isWordwrap
         val expected = HangingWrapLayout.computeViewport(this)
         val previous = layout as? HangingWrapLayout
         if (!clearWordwrapCache && previous != null && previous.canReuse(text, expected)) return
         syncCachedLineNumberWidth()
-        val next = HangingWrapLayout(this, text, isAntiWordBreaking(), isWordwrapRtlDisplaySupport())
+        val next = HangingWrapLayout(
+            this,
+            text,
+            isAntiWordBreaking(),
+            isWordwrapRtlDisplaySupport(),
+            wrapEnabled
+        )
         if (!installLayout(next)) {
             next.destroyLayout()
             super.createLayout(clearWordwrapCache)
@@ -91,6 +96,12 @@ class SoraCodeEditor(context: Context) : CodeEditor(context) {
 
     override fun onScrollChanged(l: Int, t: Int, oldl: Int, oldt: Int) {
         super.onScrollChanged(l, t, oldl, oldt)
+        val now = SystemClock.uptimeMillis()
+        if (now - lastScrollNotifyAt >= 250L) {
+            lastScrollNotifyAt = now
+            runCatching { eventHandler.notifyScrolled() }
+            runCatching { invalidate() }
+        }
         val maxY = getScrollMaxY()
         val y = getOffsetY()
         val atTop = y <= 0
@@ -436,6 +447,7 @@ private class SoraBinding {
         v.setBlockLineWidth(1.6f)
         v.setHighlightBracketPair(true)
         v.setSoftKeyboardEnabled(true)
+        v.setHardwareAcceleratedDrawAllowed(false)
         selectionReceipt?.unsubscribe()
         selectionReceipt = v.subscribeEvent(SelectionChangeEvent::class.java) { event, _ ->
             if (suppress) return@subscribeEvent
