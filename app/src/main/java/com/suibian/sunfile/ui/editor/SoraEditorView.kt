@@ -65,13 +65,20 @@ class SoraCodeEditor(context: Context) : CodeEditor(context) {
 
     override fun createLayout(clearWordwrapCache: Boolean) {
         val wrapEnabled = isWordwrap
+        val content = text
+        if (content == null) {
+            // CodeEditor 构造过程中（text 还没建立）会先调用 createLayout，
+            // 此时不能把空内容交给自定义布局，否则打开界面就会空指针闪退。
+            super.createLayout(clearWordwrapCache)
+            return
+        }
         val expected = HangingWrapLayout.computeViewport(this)
         val previous = layout as? HangingWrapLayout
-        if (!clearWordwrapCache && previous != null && previous.canReuse(text, expected)) return
+        if (!clearWordwrapCache && previous != null && previous.canReuse(content, expected)) return
         syncCachedLineNumberWidth()
         val next = HangingWrapLayout(
             this,
-            text,
+            content,
             isAntiWordBreaking(),
             isWordwrapRtlDisplaySupport(),
             wrapEnabled
