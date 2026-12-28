@@ -63,18 +63,24 @@ class SoraCodeEditor(context: Context) : CodeEditor(context) {
         }
     }
 
+    // 父类构造器会在 setText 之前调用 createLayout。此时 JVM 字段仍为 false，
+    // 不能访问标注为 @NonNull、实际尚未初始化的 getText()。
+    private var editorReady = false
+
+    init {
+        editorReady = true
+    }
+
     override fun createLayout(clearWordwrapCache: Boolean) {
-        val wrapEnabled = isWordwrap
-        val content = text
-        if (content == null) {
-            // CodeEditor 构造过程中（text 还没建立）会先调用 createLayout，
-            // 此时不能把空内容交给自定义布局，否则打开界面就会空指针闪退。
+        if (!editorReady) {
             super.createLayout(clearWordwrapCache)
             return
         }
+        val wrapEnabled = isWordwrap
+        val content = text
         val expected = HangingWrapLayout.computeViewport(this)
-        val previous = layout as? HangingWrapLayout
-        if (!clearWordwrapCache && previous != null && previous.canReuse(content, expected)) return
+        val previous = layout
+        if (!clearWordwrapCache && previous is HangingWrapLayout && previous.canReuse(content, expected)) return
         syncCachedLineNumberWidth()
         val next = HangingWrapLayout(
             this,
@@ -103,6 +109,7 @@ class SoraCodeEditor(context: Context) : CodeEditor(context) {
 
     override fun onScrollChanged(l: Int, t: Int, oldl: Int, oldt: Int) {
         super.onScrollChanged(l, t, oldl, oldt)
+        if (!editorReady) return
         val now = SystemClock.uptimeMillis()
         if (now - lastScrollNotifyAt >= 250L) {
             lastScrollNotifyAt = now
