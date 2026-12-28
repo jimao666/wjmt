@@ -5,10 +5,8 @@ import io.github.rosemoe.sora.graphics.Paint as SoraPaint
 import io.github.rosemoe.sora.graphics.TextRow
 import io.github.rosemoe.sora.graphics.TextRowParams
 import io.github.rosemoe.sora.lang.analysis.StyleUpdateRange
-import io.github.rosemoe.sora.lang.styling.CodeBlock
 import io.github.rosemoe.sora.lang.styling.Span
 import io.github.rosemoe.sora.lang.styling.SpanFactory
-import io.github.rosemoe.sora.lang.styling.Styles
 import io.github.rosemoe.sora.lang.styling.TextStyle
 import io.github.rosemoe.sora.lang.styling.inlayHint.InlayHint
 import io.github.rosemoe.sora.text.Content
@@ -29,9 +27,9 @@ import java.util.concurrent.atomic.AtomicInteger
 /**
  * 自动换行 + 悬挂续行缩进。
  *
- * 视觉规则：首行不额外平移；发生换行时，续行先对齐该行自身的前导缩进，
- * 再按包裹层级增加少量偏移：最外层（一级分类）不追加，二级分类追加 1 个字符，
- * 三级及以上追加 2 个字符（封顶 2 个字符）。纯空白行不产生悬挂缩进。
+ * 视觉规则：首行不额外平移；发生换行时，续行对齐该行自身前导缩进，并额外缩进 2 个字符。
+ * 所有包裹内的续行统一只缩进 2 个字符（不是 4 个）；纯空白行不做悬挂缩进。
+ * 折行宽度按真实文本宽度对齐，避免缩进后内容被推出屏幕。
  *
  * 实现方式：独立编写，仅使用官方 Sora 0.24.7 的公开/受保护扩展点：
  * 继承 WordwrapLayout 以满足 CodeEditor 内部的类型断言，重写行表相关方法；
@@ -52,9 +50,6 @@ internal class HangingWrapLayout(
     private val dpUnit: Float = host.dpUnit
     private val helperPaint: SoraPaint = newWorkerPaint(host)
     private val rowParams: TextRowParams = host.renderer.createTextRowParams()
-
-    @Volatile
-    private var cappedExtra: IntArray = computeCappedDepths(host.styles?.blocks, host.text.lineCount)
 
     private var rows: ArrayList<RowRec>? = null
     private var initialized = false
@@ -197,8 +192,10 @@ internal class HangingWrapLayout(
             for (r in full) out.add(RowRec(lineIndex, r.startColumn, r.endColumn, 0f))
             return
         }
-        val depth = cappedExtra.getOrNull(lineIndex) ?: 0
-        val rawIndent = leadingWhitespaceWidth(line) + depth * spaceWidthPx
+        val baseIndent = leadingWhitespaceWidth(line)
+        // 所有包裹内的续行统一缩进 2 个字符宽；无包裹的续行只保持自身缩进。
+        val extraHanging = if (isWrappedLine(lineIndex)) 2f * spaceWidthPx else 0f
+        val rawIndent = baseIndent + extraHanging
         val minContinuation = maxOf(
             maxOf(1f, spaceWidthPx) * MIN_CONTINUATION_CHARS,
             minOf(viewportWidth * 0.35f, dpUnit * 48f)
@@ -274,14 +271,17 @@ internal class HangingWrapLayout(
         return 0f
     }
 
-    /** 语法样式更新后刷新每行的括号包裹层级；只有层级变化才重排，避免无谓重建。 */
-    fun updateBlockDepth(styles: Styles?) {
-        val content = text ?: return
-        if (destroyed) return
-        val next = computeCappedDepths(styles?.blocks, content.lineCount)
-        if (next.contentEquals(cappedExtra)) return
-        cappedExtra = next
-        rebuildAllRows()
+    /**
+     * 该行是否处在某个括号块内部（块首行和闭合行本身不算其自身块内部）。
+     * 直接读取当前 Styles 的 blocks，避免维护第二份层级数组。
+     */
+    private fun isWrappedLine(lineIndex: Int): Boolean {
+        val blocks = (editor?.styles?.blocks) ?: return false
+        for (i in blocks.indices) {
+            val b = blocks[i] ?: continue
+            if (b.startLine < lineIndex && lineIndex < b.endLine) return true
+        }
+        return false
     }
 
     private fun rebuildRange(startLine: Int, endLine: Int) {
@@ -663,36 +663,6 @@ internal class HangingWrapLayout(
         private const val BACKGROUND_CHUNK_LINES = 200
         private const val MIN_WRAP_WIDTH = 48
         private const val MIN_CONTINUATION_CHARS = 6f
-        private const val MAX_EXTRA_HANGING_CHARS = 2
-
-        /**
-         * 每行所在括号嵌套层级（块首行和闭合括号行不算在其自身块内）。
-         * 额外偏移 = 层级 - 1，限制在 0..2：一级分类 0，二级 1，三级及以上 2。
-         */
-        private fun computeCappedDepths(blocks: List<CodeBlock?>?, lineCount: Int): IntArray {
-            val out = IntArray(lineCount)
-            if (blocks == null || blocks.isEmpty() || lineCount <= 0) return out
-            val diff = IntArray(lineCount + 1)
-            for (i in blocks.indices) {
-                val block = blocks[i] ?: continue
-                val start = block.startLine
-                val end = block.endLine
-                if (start < 0 || end < 0 || end >= lineCount) continue
-                val a = start + 1
-                val b = end - 1
-                if (a <= b && a < lineCount) {
-                    diff[a]++
-                    if (b + 1 < diff.size) diff[b + 1]--
-                }
-            }
-            var running = 0
-            for (line in 0 until lineCount) {
-                running += diff[line]
-                out[line] = (running - 1).coerceIn(0, MAX_EXTRA_HANGING_CHARS)
-            }
-            return out
-        }
-
         private val backgroundPool = Executors.newFixedThreadPool(2) { r ->
             Thread(r, "HangingWrapBuild").apply { isDaemon = true }
         }
