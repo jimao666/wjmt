@@ -27,9 +27,9 @@ import java.util.concurrent.atomic.AtomicInteger
 /**
  * 自动换行 + 悬挂续行缩进。
  *
- * 视觉规则：首行不额外平移；发生换行时，续行对齐该行自身前导缩进，并额外缩进 2 个字符。
- * 所有包裹内的续行统一只缩进 2 个字符（不是 4 个）；纯空白行不做悬挂缩进。
- * 折行宽度按真实文本宽度对齐，避免缩进后内容被推出屏幕。
+ * 视觉规则：首行不额外平移；发生换行时，续行对齐该行自身前导缩进，再多缩进 1 个字符。
+ * 加上首行第一个字母本身，总共是 2 个字符宽度；所有续行统一如此。
+ * 纯空白行不做悬挂缩进。折行宽度按真实文本宽度对齐，避免缩进后内容被推出屏幕。
  *
  * 实现方式：独立编写，仅使用官方 Sora 0.24.7 的公开/受保护扩展点：
  * 继承 WordwrapLayout 以满足 CodeEditor 内部的类型断言，重写行表相关方法；
@@ -193,9 +193,8 @@ internal class HangingWrapLayout(
             return
         }
         val baseIndent = leadingWhitespaceWidth(line)
-        // 所有包裹内的续行统一缩进 2 个字符宽；无包裹的续行只保持自身缩进。
-        val extraHanging = if (isWrappedLine(lineIndex)) 2f * spaceWidthPx else 0f
-        val rawIndent = baseIndent + extraHanging
+        // 续行比首行第一个字母再向右 1 个字符宽（首字母 + 1 = 视觉 2 个字符空位）。
+        val rawIndent = baseIndent + spaceWidthPx
         val minContinuation = maxOf(
             maxOf(1f, spaceWidthPx) * MIN_CONTINUATION_CHARS,
             minOf(viewportWidth * 0.35f, dpUnit * 48f)
@@ -269,19 +268,6 @@ internal class HangingWrapLayout(
             i++
         }
         return 0f
-    }
-
-    /**
-     * 该行是否处在某个括号块内部（块首行和闭合行本身不算其自身块内部）。
-     * 直接读取当前 Styles 的 blocks，避免维护第二份层级数组。
-     */
-    private fun isWrappedLine(lineIndex: Int): Boolean {
-        val blocks = (editor?.styles?.blocks) ?: return false
-        for (i in blocks.indices) {
-            val b = blocks[i] ?: continue
-            if (b.startLine < lineIndex && lineIndex < b.endLine) return true
-        }
-        return false
     }
 
     private fun rebuildRange(startLine: Int, endLine: Int) {
