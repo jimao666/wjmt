@@ -182,7 +182,7 @@ fun SoraCodeEditorView(
 }
 
 /**
- * 参考线：只画块体里真正有内容的行；空行/纯空白行处断开（MP 式结构）。
+ * 参考线：块首行下方到闭合行上方连续绘制，空行也不断开。
  * 自动换行与不换行都画；块的竖直范围按布局行坐标计算，续行缩进由布局负责。
  */
 private class WrapGuideRenderer(private val owner: SoraCodeEditor) : EditorRenderer(owner) {
@@ -214,16 +214,6 @@ private class WrapGuideRenderer(private val owner: SoraCodeEditor) : EditorRende
         return layout.getCharLayoutOffset(line, len, offsetBuf)[0]
     }
 
-    private fun isBlankLine(text: Content, line: Int): Boolean {
-        val contentLine = runCatching { text.getLine(line) }.getOrNull() ?: return true
-        val len = contentLine.length
-        for (i in 0 until len) {
-            val c = contentLine[i]
-            if (c != ' ' && c != '\t') return false
-        }
-        return true
-    }
-
     private fun drawBlockGuides(canvas: Canvas) {
         val styles = owner.styles ?: return
         val blocks = styles.blocks ?: return
@@ -239,13 +229,11 @@ private class WrapGuideRenderer(private val owner: SoraCodeEditor) : EditorRende
         val visibleCount = lastLine - firstLine + 1
         val tops = FloatArray(visibleCount)
         val bottoms = FloatArray(visibleCount)
-        val blanks = BooleanArray(visibleCount)
         val offsetY = owner.offsetY
         for (line in firstLine..lastLine) {
             val k = line - firstLine
             tops[k] = lineTopY(line) - offsetY
             bottoms[k] = lineBottomY(line) - offsetY
-            blanks[k] = isBlankLine(text, line)
         }
         val indentCountMode = styles.isIndentCountMode()
         val spaceWidth = paintGeneral.spaceWidth
@@ -266,13 +254,11 @@ private class WrapGuideRenderer(private val owner: SoraCodeEditor) : EditorRende
                 val endLen = text.getColumnCount(endLine)
                 if (startLen <= 0 || endLen <= 0) continue
                 val startCol = block.startColumn.coerceIn(0, startLen)
-                val endCol = block.endColumn.coerceIn(0, endLen)
+                // 参考线固定对齐块首行第一个字母所在列；闭合括号通常也在同一列。
                 val localX = if (indentCountMode) {
-                    spaceWidth * minOf(startCol, endCol)
+                    spaceWidth * startCol
                 } else {
-                    val x0 = layout.getCharLayoutOffset(startLine, startCol, offsetBuf)[1]
-                    val x1 = layout.getCharLayoutOffset(endLine, endCol, offsetBuf)[1]
-                    minOf(x0, x1)
+                    layout.getCharLayoutOffset(startLine, startCol, offsetBuf)[1]
                 }
                 val guideX = textStartX + localX
                 if (guideX + half < 0f || guideX - half > viewWidth) continue
@@ -283,52 +269,13 @@ private class WrapGuideRenderer(private val owner: SoraCodeEditor) : EditorRende
                 val clippedTop = top.coerceAtLeast(0f)
                 val clippedBottom = bottom.coerceAtMost(viewHeight)
                 if (clippedBottom <= clippedTop) continue
-                val bodyStart = maxOf(startLine + 1, firstLine)
-                val bodyEnd = minOf(if (block.toBottomOfEndLine) endLine else endLine - 1, lastLine)
-                if (bodyStart > bodyEnd) continue
                 val color = owner.colorScheme.getColor(
                     if (i == currentBlock) EditorColorScheme.BLOCK_LINE_CURRENT else EditorColorScheme.BLOCK_LINE
                 )
                 if ((color ushr 24) == 0) continue
-                var runTop = Float.NaN
-                var runBottom = 0f
-                for (line in bodyStart..bodyEnd) {
-                    val k = line - firstLine
-                    val blank = blanks[k]
-                    if (blank) {
-                        if (!runTop.isNaN() && runBottom > runTop) {
-                            rect.set(guideX - half, runTop.coerceAtLeast(clippedTop), guideX + half, runBottom.coerceAtMost(clippedBottom))
-                            drawColor(canvas, color, rect)
-                        }
-                        runTop = Float.NaN
-                        continue
-                    }
-                    val lt = maxOf(tops[k], clippedTop)
-                    val lb = minOf(bottoms[k], clippedBottom)
-                    if (lb <= lt) {
-                        if (!runTop.isNaN() && runBottom > runTop) {
-                            rect.set(guideX - half, runTop.coerceAtLeast(clippedTop), guideX + half, runBottom.coerceAtMost(clippedBottom))
-                            drawColor(canvas, color, rect)
-                        }
-                        runTop = Float.NaN
-                        continue
-                    }
-                    if (runTop.isNaN()) {
-                        runTop = lt
-                        runBottom = lb
-                    } else if (lt <= runBottom + 0.5f) {
-                        if (lb > runBottom) runBottom = lb
-                    } else {
-                        rect.set(guideX - half, runTop.coerceAtLeast(clippedTop), guideX + half, runBottom.coerceAtMost(clippedBottom))
-                        drawColor(canvas, color, rect)
-                        runTop = lt
-                        runBottom = lb
-                    }
-                }
-                if (!runTop.isNaN() && runBottom > runTop) {
-                    rect.set(guideX - half, runTop.coerceAtLeast(clippedTop), guideX + half, runBottom.coerceAtMost(clippedBottom))
-                    drawColor(canvas, color, rect)
-                }
+                // 参考线保持连续，空行也不断开。
+                rect.set(guideX - half, clippedTop, guideX + half, clippedBottom)
+                drawColor(canvas, color, rect)
             } catch (_: IndexOutOfBoundsException) {
             }
         }
