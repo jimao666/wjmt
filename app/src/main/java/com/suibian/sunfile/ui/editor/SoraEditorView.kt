@@ -281,88 +281,91 @@ private class WrapGuideRenderer(private val owner: SoraCodeEditor) : EditorRende
         }
     }
 
-    private fun drawScrollShadow(canvas: Canvas, thumb: RectF, radius: Float) {
+    private fun drawScrollBarTrackVerticalOld(canvas: Canvas) {
         val dp = owner.dpUnit
+        val thickness = dp * SCROLLBAR_TRACK_DP
+        val pad = dp * SCROLLBAR_TRACK_PADDING_DP
+        rect.set(owner.width - thickness, pad, owner.width.toFloat(), owner.height - pad)
         scrollPaint.style = Paint.Style.FILL
-        // 外侧两层柔和阴影；先画大范围的浅色，再叠一层更靠近滑块的颜色。
-        scrollPaint.color = 0x22000000
-        rect.set(thumb.left - dp * 2f, thumb.top - dp * 1.5f, thumb.right + dp * 2f, thumb.bottom + dp * 1.5f)
-        canvas.drawRoundRect(rect, radius + dp * 1.5f, radius + dp * 1.5f, scrollPaint)
-        scrollPaint.color = 0x2E000000
-        rect.set(thumb.left - dp * 0.8f, thumb.top - dp * 0.6f, thumb.right + dp * 0.8f, thumb.bottom + dp * 0.6f)
-        canvas.drawRoundRect(rect, radius + dp * 0.6f, radius + dp * 0.6f, scrollPaint)
+        scrollPaint.color = owner.colorScheme.getColor(EditorColorScheme.SCROLL_BAR_TRACK)
+        canvas.drawRoundRect(rect, dp * 4f, dp * 4f, scrollPaint)
     }
 
     override fun drawScrollBarTrackVertical(canvas: Canvas) {
-        if (!runCatching { owner.eventHandler.holdVerticalScrollBar() }.getOrDefault(false)) return
-        val dp = owner.dpUnit
-        val width = dp * SCROLLBAR_WIDTH_DP
-        val margin = dp * SCROLLBAR_MARGIN_DP
-        rect.set(owner.width - margin - width, 0f, owner.width - margin, owner.height.toFloat())
-        scrollPaint.style = Paint.Style.FILL
-        scrollPaint.color = owner.colorScheme.getColor(EditorColorScheme.SCROLL_BAR_TRACK)
-        canvas.drawRoundRect(rect, width / 2f, width / 2f, scrollPaint)
+        // 旧版编辑器：轨道常驻显示；滑块拖动/滚动时也一起显示。
+        drawScrollBarTrackVerticalOld(canvas)
     }
 
     override fun drawScrollBarVertical(canvas: Canvas) {
         val h = owner.height.toFloat()
         val maxY = owner.scrollMaxY
         if (maxY <= 0 || h <= 0f) return
-        val all = maxY + h
         val dp = owner.dpUnit
-        val width = dp * SCROLLBAR_WIDTH_DP
-        val margin = dp * SCROLLBAR_MARGIN_DP
-        val minLength = dp * 24f
-        val length = maxOf(h / all * h, minLength).coerceAtMost(h)
-        val topY = owner.offsetY.coerceIn(0, maxY).toFloat() / maxY * (h - length)
-        val left = owner.width - margin - width
-        val right = owner.width - margin
-        val thumb = RectF(left, topY, right, topY + length)
-        // 让官方触摸/拖动命中也使用新宽度、新位置的滑块矩形。
+        val trackPadding = dp * SCROLLBAR_TRACK_PADDING_DP
+        val trackWidth = dp * SCROLLBAR_TRACK_DP
+        val thumbWidth = dp * SCROLLBAR_THUMB_WIDTH_DP
+        val trackTop = trackPadding
+        val trackBottom = h - trackPadding
+        val thumbLen = dp * SCROLLBAR_THUMB_LENGTH_DP
+        val travel = (trackBottom - trackTop - thumbLen).coerceAtLeast(0f)
+        val fraction = if (maxY > 0) owner.offsetY.coerceIn(0, maxY).toFloat() / maxY else 0f
+        val topY = trackTop + travel * fraction.coerceIn(0f, 1f)
+        val right = owner.width.toFloat()
+        val thumbLeft = right - (trackWidth - thumbWidth) * 0.5f - thumbWidth
+        val thumb = RectF(thumbLeft, topY, thumbLeft + thumbWidth, topY + thumbLen.coerceAtMost(trackBottom - trackTop))
         runCatching { owner.renderer.verticalScrollBarRect.set(thumb) }
-        drawScrollShadow(canvas, thumb, width / 2f)
+        scrollPaint.style = Paint.Style.FILL
         scrollPaint.color = owner.colorScheme.getColor(
             if (owner.scrollbarHeld) EditorColorScheme.SCROLL_BAR_THUMB_PRESSED else EditorColorScheme.SCROLL_BAR_THUMB
         )
-        canvas.drawRoundRect(thumb, width / 2f, width / 2f, scrollPaint)
+        val radius = thumbWidth / 2f
+        canvas.drawRoundRect(thumb, radius, radius, scrollPaint)
+    }
+
+    private fun drawScrollBarTrackHorizontalOld(canvas: Canvas) {
+        val dp = owner.dpUnit
+        val thickness = dp * SCROLLBAR_TRACK_DP
+        val start = owner.measureTextRegionOffset() + dp * SCROLLBAR_TRACK_PADDING_DP
+        val endPad = dp * SCROLLBAR_TRACK_PADDING_DP
+        rect.set(start, owner.height - thickness, owner.width - endPad, owner.height.toFloat())
+        scrollPaint.style = Paint.Style.FILL
+        scrollPaint.color = owner.colorScheme.getColor(EditorColorScheme.SCROLL_BAR_TRACK)
+        canvas.drawRoundRect(rect, dp * 4f, dp * 4f, scrollPaint)
     }
 
     override fun drawScrollBarTrackHorizontal(canvas: Canvas) {
-        if (!runCatching { owner.eventHandler.holdHorizontalScrollBar() }.getOrDefault(false)) return
-        val dp = owner.dpUnit
-        val height = dp * SCROLLBAR_WIDTH_DP
-        val margin = dp * SCROLLBAR_MARGIN_DP
-        rect.set(0f, owner.height - margin - height, owner.width.toFloat(), owner.height - margin)
-        scrollPaint.style = Paint.Style.FILL
-        scrollPaint.color = owner.colorScheme.getColor(EditorColorScheme.SCROLL_BAR_TRACK)
-        canvas.drawRoundRect(rect, height / 2f, height / 2f, scrollPaint)
+        drawScrollBarTrackHorizontalOld(canvas)
     }
 
     override fun drawScrollBarHorizontal(canvas: Canvas) {
         val w = owner.width.toFloat()
         val maxX = owner.scrollMaxX
         if (maxX <= 0 || w <= 0f) return
-        val all = maxX + w
         val dp = owner.dpUnit
-        val height = dp * SCROLLBAR_WIDTH_DP
-        val margin = dp * SCROLLBAR_MARGIN_DP
-        val minLength = dp * 24f
-        val length = maxOf(w / all * w, minLength).coerceAtMost(w)
-        val left = owner.offsetX.coerceIn(0, maxX).toFloat() / maxX * (w - length)
-        val top = owner.height - margin - height
-        val bottom = top + height
-        val thumb = RectF(left, top, left + length, bottom)
+        val trackStart = owner.measureTextRegionOffset() + dp * SCROLLBAR_TRACK_PADDING_DP
+        val trackEnd = w - dp * SCROLLBAR_TRACK_PADDING_DP
+        val trackHeight = dp * SCROLLBAR_TRACK_DP
+        val thumbThickness = dp * SCROLLBAR_THUMB_WIDTH_DP
+        val thumbLen = dp * SCROLLBAR_THUMB_LENGTH_DP
+        val travel = (trackEnd - trackStart - thumbLen).coerceAtLeast(0f)
+        val fraction = owner.offsetX.coerceIn(0, maxX).toFloat() / maxX
+        val left = trackStart + travel * fraction.coerceIn(0f, 1f)
+        val top = owner.height - (trackHeight - thumbThickness) * 0.5f - thumbThickness
+        val thumb = RectF(left, top, left + thumbLen.coerceAtMost(trackEnd - trackStart), top + thumbThickness)
         runCatching { owner.renderer.horizontalScrollBarRect.set(thumb) }
-        drawScrollShadow(canvas, thumb, height / 2f)
+        scrollPaint.style = Paint.Style.FILL
         scrollPaint.color = owner.colorScheme.getColor(
             if (owner.scrollbarHeld) EditorColorScheme.SCROLL_BAR_THUMB_PRESSED else EditorColorScheme.SCROLL_BAR_THUMB
         )
-        canvas.drawRoundRect(thumb, height / 2f, height / 2f, scrollPaint)
+        val radius = thumbThickness / 2f
+        canvas.drawRoundRect(thumb, radius, radius, scrollPaint)
     }
 
     companion object {
-        private const val SCROLLBAR_WIDTH_DP = 11f
-        private const val SCROLLBAR_MARGIN_DP = 0f
+        private const val SCROLLBAR_TRACK_DP = 11f
+        private const val SCROLLBAR_TRACK_PADDING_DP = 4f
+        private const val SCROLLBAR_THUMB_WIDTH_DP = 10f
+        private const val SCROLLBAR_THUMB_LENGTH_DP = 28f
     }
 }
 
@@ -509,8 +512,10 @@ private class SoraBinding {
         val px = fontSizeSp * view.resources.displayMetrics.scaledDensity
         if (view.textSizePx != px) view.textSizePx = px
         if (lastWrap != wrap) {
-            view.setWordwrap(wrap, false)
+            view.setWordwrap(wrap, true)
             lastWrap = wrap
+            // 打开换行时立即触发一次滚动条显示，避免旧版样式在首次滚动前不出现。
+            runCatching { view.invalidate() }
         }
         if (lastLineNumbers != lineNumbers) {
             view.setLineNumberEnabled(lineNumbers)
