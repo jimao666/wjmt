@@ -37,15 +37,16 @@ class SoraCodeEditor(context: Context) : CodeEditor(context) {
 
     override fun onCreateRenderer(): EditorRenderer = WrapGuideRenderer(this)
 
-    private fun installLayout(newLayout: io.github.rosemoe.sora.widget.layout.Layout) {
+    private fun installLayout(newLayout: io.github.rosemoe.sora.widget.layout.Layout): Boolean {
         try {
             val field = layoutField ?: CodeEditor::class.java.getDeclaredField("layout").also {
                 it.isAccessible = true
                 layoutField = it
             }
             field.set(this, newLayout)
+            return true
         } catch (_: Throwable) {
-            newLayout.destroyLayout()
+            return false
         }
     }
 
@@ -70,7 +71,12 @@ class SoraCodeEditor(context: Context) : CodeEditor(context) {
         if (!clearWordwrapCache && previous != null && previous.canReuse(text, expected)) return
         syncCachedLineNumberWidth()
         val next = HangingWrapLayout(this, text, isAntiWordBreaking(), isWordwrapRtlDisplaySupport())
-        installLayout(next)
+        if (!installLayout(next)) {
+            next.destroyLayout()
+            super.createLayout(clearWordwrapCache)
+            invalidate()
+            return
+        }
         previous?.destroyLayout()
         eventHandler?.scrollBy(0f, 0f)
         invalidate()
@@ -176,16 +182,13 @@ fun SoraCodeEditorView(
 }
 
 /**
- * 块级缩进参考线：每个括号块从首行第一个字母的列向下，到闭合括号行的上方。
- * 外层块与内层块各一条；自动换行的续行不画线（官方续行顶格，避免压住文字）。
- */
-/**
- * 参考线：按块画从首行第一个字母往下到闭合括号上方，自动换行与不换行都画。
- * 不逐行遍历块、不做命中测试，避免大文件绘制卡顿。
+ * 参考线：只画块体里真正有内容的行；空行/纯空白行处断开（MP 式结构）。
+ * 自动换行与不换行都画；块的竖直范围按布局行坐标计算，续行缩进由布局负责。
  */
 private class WrapGuideRenderer(private val owner: SoraCodeEditor) : EditorRenderer(owner) {
     private val rect = RectF()
     private val offsetBuf = FloatArray(2)
+    private val scrollPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
 
     override fun drawSideBlockLine(canvas: Canvas) {
         if (!owner.props.drawSideBlockLine) return
@@ -194,6 +197,31 @@ private class WrapGuideRenderer(private val owner: SoraCodeEditor) : EditorRende
 
     override fun drawBlockLines(canvas: Canvas, textOffset: Float) {
         drawBlockGuides(canvas)
+    }
+
+    private fun lineTopY(line: Int): Float {
+        val layout = owner.layout ?: return 0f
+        if (layout is HangingWrapLayout) return layout.lineTopY(line)
+        if (!owner.isWordwrap) return owner.getRowTop(line).toFloat()
+        return layout.getCharLayoutOffset(line, 0, offsetBuf)[0] - owner.rowHeight
+    }
+
+    private fun lineBottomY(line: Int): Float {
+        val layout = owner.layout ?: return 0f
+        if (layout is HangingWrapLayout) return layout.lineBottomY(line)
+        if (!owner.isWordwrap) return owner.getRowBottom(line).toFloat()
+        val len = owner.text.getColumnCount(line).coerceAtLeast(0)
+        return layout.getCharLayoutOffset(line, len, offsetBuf)[0]
+    }
+
+    private fun isBlankLine(text: Content, line: Int): Boolean {
+        val contentLine = runCatching { text.getLine(line) }.getOrNull() ?: return true
+        val len = contentLine.length
+        for (i in 0 until len) {
+            val c = contentLine[i]
+            if (c != ' ' && c != '\t') return false
+        }
+        return true
     }
 
     private fun drawBlockGuides(canvas: Canvas) {
@@ -208,63 +236,125 @@ private class WrapGuideRenderer(private val owner: SoraCodeEditor) : EditorRende
         val lastRow = owner.lastVisibleRow.coerceAtLeast(firstRow)
         val firstLine = layout.getLineNumberForRow(firstRow).coerceIn(0, lineCount - 1)
         val lastLine = layout.getLineNumberForRow(lastRow).coerceIn(firstLine, lineCount - 1)
+        val visibleCount = lastLine - firstLine + 1
+        val tops = FloatArray(visibleCount)
+        val bottoms = FloatArray(visibleCount)
+        val blanks = BooleanArray(visibleCount)
+        val offsetY = owner.offsetY
+        for (line in firstLine..lastLine) {
+            val k = line - firstLine
+            tops[k] = lineTopY(line) - offsetY
+            bottoms[k] = lineBottomY(line) - offsetY
+            blanks[k] = isBlankLine(text, line)
+        }
         val indentCountMode = styles.isIndentCountMode()
         val spaceWidth = paintGeneral.spaceWidth
         val textStartX = owner.measureTextRegionOffset() - owner.offsetX
         val half = (owner.dpUnit * owner.blockLineWidth).coerceAtLeast(1f) * 0.5f
+        val viewHeight = owner.height.toFloat()
+        val viewWidth = owner.width.toFloat()
         val currentBlock = owner.currentCursorBlock
-        val clampedFirst = firstLine.coerceIn(0, lineCount - 1)
-        var startIdx = 0
-        var lo = 0
-        var hi = blocks.size - 1
-        while (lo <= hi) {
-            val mid = (lo + hi) ushr 1
-            val b = blocks[mid] ?: break
-            if (b.endLine < clampedFirst) lo = mid + 1 else hi = mid - 1
-        }
-        startIdx = lo
-        if (startIdx < 0) startIdx = 0
-        var drawn = 0
-        for (i in startIdx until blocks.size) {
+        for (i in blocks.indices) {
             val block = blocks[i] ?: continue
-            if (block.endLine < firstLine || block.startLine > lastLine) {
-                if (drawn >= 2) break
-                continue
-            }
-            if (block.startLine !in 0 until lineCount || block.endLine !in 0 until lineCount) continue
-            if (block.endLine < block.startLine) continue
+            val startLine = block.startLine
+            val endLine = block.endLine
+            if (endLine < firstLine || startLine > lastLine) continue
+            if (startLine !in 0 until lineCount || endLine !in 0 until lineCount) continue
+            if (endLine < startLine) continue
             try {
-                val startLen = text.getColumnCount(block.startLine)
-                val endLen = text.getColumnCount(block.endLine)
+                val startLen = text.getColumnCount(startLine)
+                val endLen = text.getColumnCount(endLine)
                 if (startLen <= 0 || endLen <= 0) continue
                 val startCol = block.startColumn.coerceIn(0, startLen)
                 val endCol = block.endColumn.coerceIn(0, endLen)
                 val localX = if (indentCountMode) {
                     spaceWidth * minOf(startCol, endCol)
                 } else {
-                    val x0 = layout.getCharLayoutOffset(block.startLine, startCol, offsetBuf)[1]
-                    val x1 = layout.getCharLayoutOffset(block.endLine, endCol, offsetBuf)[1]
+                    val x0 = layout.getCharLayoutOffset(startLine, startCol, offsetBuf)[1]
+                    val x1 = layout.getCharLayoutOffset(endLine, endCol, offsetBuf)[1]
                     minOf(x0, x1)
                 }
                 val guideX = textStartX + localX
-                val top = (layout.getCharLayoutOffset(block.startLine, startLen, offsetBuf)[0] - owner.offsetY)
-                    .coerceAtLeast(0f)
-                val bottom = if (block.toBottomOfEndLine) {
-                    layout.getCharLayoutOffset(block.endLine, endLen, offsetBuf)[0] - owner.offsetY
-                } else {
-                    layout.getCharLayoutOffset(block.endLine, 0, offsetBuf)[0] - owner.rowHeight - owner.offsetY
-                }.coerceAtMost(owner.height.toFloat())
-                if (bottom <= top) continue
+                if (guideX + half < 0f || guideX - half > viewWidth) continue
+                val top = if (startLine >= firstLine) bottoms[startLine - firstLine] else 0f
+                val bottom = if (endLine <= lastLine) {
+                    if (block.toBottomOfEndLine) bottoms[endLine - firstLine] else tops[endLine - firstLine]
+                } else viewHeight
+                val clippedTop = top.coerceAtLeast(0f)
+                val clippedBottom = bottom.coerceAtMost(viewHeight)
+                if (clippedBottom <= clippedTop) continue
+                val bodyStart = maxOf(startLine + 1, firstLine)
+                val bodyEnd = minOf(if (block.toBottomOfEndLine) endLine else endLine - 1, lastLine)
+                if (bodyStart > bodyEnd) continue
                 val color = owner.colorScheme.getColor(
                     if (i == currentBlock) EditorColorScheme.BLOCK_LINE_CURRENT else EditorColorScheme.BLOCK_LINE
                 )
                 if ((color ushr 24) == 0) continue
-                rect.set(guideX - half, top, guideX + half, bottom)
-                drawColor(canvas, color, rect)
-                drawn++
+                var runTop = Float.NaN
+                var runBottom = 0f
+                for (line in bodyStart..bodyEnd) {
+                    val k = line - firstLine
+                    val blank = blanks[k]
+                    if (blank) {
+                        if (!runTop.isNaN() && runBottom > runTop) {
+                            rect.set(guideX - half, runTop.coerceAtLeast(clippedTop), guideX + half, runBottom.coerceAtMost(clippedBottom))
+                            drawColor(canvas, color, rect)
+                        }
+                        runTop = Float.NaN
+                        continue
+                    }
+                    val lt = maxOf(tops[k], clippedTop)
+                    val lb = minOf(bottoms[k], clippedBottom)
+                    if (lb <= lt) {
+                        if (!runTop.isNaN() && runBottom > runTop) {
+                            rect.set(guideX - half, runTop.coerceAtLeast(clippedTop), guideX + half, runBottom.coerceAtMost(clippedBottom))
+                            drawColor(canvas, color, rect)
+                        }
+                        runTop = Float.NaN
+                        continue
+                    }
+                    if (runTop.isNaN()) {
+                        runTop = lt
+                        runBottom = lb
+                    } else if (lt <= runBottom + 0.5f) {
+                        if (lb > runBottom) runBottom = lb
+                    } else {
+                        rect.set(guideX - half, runTop.coerceAtLeast(clippedTop), guideX + half, runBottom.coerceAtMost(clippedBottom))
+                        drawColor(canvas, color, rect)
+                        runTop = lt
+                        runBottom = lb
+                    }
+                }
+                if (!runTop.isNaN() && runBottom > runTop) {
+                    rect.set(guideX - half, runTop.coerceAtLeast(clippedTop), guideX + half, runBottom.coerceAtMost(clippedBottom))
+                    drawColor(canvas, color, rect)
+                }
             } catch (_: IndexOutOfBoundsException) {
             }
         }
+    }
+
+    private fun drawScrollShadow(canvas: Canvas, thumb: RectF, radius: Float) {
+        val dp = owner.dpUnit
+        scrollPaint.style = Paint.Style.FILL
+        // 外侧两层柔和阴影；先画大范围的浅色，再叠一层更靠近滑块的颜色。
+        scrollPaint.color = 0x22000000
+        rect.set(thumb.left - dp * 2f, thumb.top - dp * 1.5f, thumb.right + dp * 2f, thumb.bottom + dp * 1.5f)
+        canvas.drawRoundRect(rect, radius + dp * 1.5f, radius + dp * 1.5f, scrollPaint)
+        scrollPaint.color = 0x2E000000
+        rect.set(thumb.left - dp * 0.8f, thumb.top - dp * 0.6f, thumb.right + dp * 0.8f, thumb.bottom + dp * 0.6f)
+        canvas.drawRoundRect(rect, radius + dp * 0.6f, radius + dp * 0.6f, scrollPaint)
+    }
+
+    override fun drawScrollBarTrackVertical(canvas: Canvas) {
+        if (!runCatching { owner.eventHandler.holdVerticalScrollBar() }.getOrDefault(false)) return
+        val dp = owner.dpUnit
+        val width = dp * SCROLLBAR_WIDTH_DP
+        val margin = dp * SCROLLBAR_MARGIN_DP
+        rect.set(owner.width - margin - width, 0f, owner.width - margin, owner.height.toFloat())
+        scrollPaint.style = Paint.Style.FILL
+        scrollPaint.color = owner.colorScheme.getColor(EditorColorScheme.SCROLL_BAR_TRACK)
+        canvas.drawRoundRect(rect, width / 2f, width / 2f, scrollPaint)
     }
 
     override fun drawScrollBarVertical(canvas: Canvas) {
@@ -272,21 +362,33 @@ private class WrapGuideRenderer(private val owner: SoraCodeEditor) : EditorRende
         val maxY = owner.scrollMaxY
         if (maxY <= 0 || h <= 0f) return
         val all = maxY + h
-        val width = owner.dpUnit * 8f
-        val minLength = owner.dpUnit * 24f
-        val length = maxOf(h / all * h, minLength)
-        val top = owner.offsetY.toFloat() / maxY * (h - length)
-        rect.set(owner.width - width, top, owner.width.toFloat(), top + length)
-        val paint = paintGeneral
-        paint.style = Paint.Style.FILL
-        paint.color = 0x20000000
-        canvas.drawRoundRect(rect, width / 2f, width / 2f, paint)
-        val inset = owner.dpUnit * 1f
-        rect.inset(inset, inset)
-        paint.color = owner.colorScheme.getColor(
+        val dp = owner.dpUnit
+        val width = dp * SCROLLBAR_WIDTH_DP
+        val margin = dp * SCROLLBAR_MARGIN_DP
+        val minLength = dp * 24f
+        val length = maxOf(h / all * h, minLength).coerceAtMost(h)
+        val topY = owner.offsetY.coerceIn(0, maxY).toFloat() / maxY * (h - length)
+        val left = owner.width - margin - width
+        val right = owner.width - margin
+        val thumb = RectF(left, topY, right, topY + length)
+        // 让官方触摸/拖动命中也使用新宽度、新位置的滑块矩形。
+        runCatching { owner.renderer.verticalScrollBarRect.set(thumb) }
+        drawScrollShadow(canvas, thumb, width / 2f)
+        scrollPaint.color = owner.colorScheme.getColor(
             if (owner.scrollbarHeld) EditorColorScheme.SCROLL_BAR_THUMB_PRESSED else EditorColorScheme.SCROLL_BAR_THUMB
         )
-        canvas.drawRoundRect(rect, width / 2f, width / 2f, paint)
+        canvas.drawRoundRect(thumb, width / 2f, width / 2f, scrollPaint)
+    }
+
+    override fun drawScrollBarTrackHorizontal(canvas: Canvas) {
+        if (!runCatching { owner.eventHandler.holdHorizontalScrollBar() }.getOrDefault(false)) return
+        val dp = owner.dpUnit
+        val height = dp * SCROLLBAR_WIDTH_DP
+        val margin = dp * SCROLLBAR_MARGIN_DP
+        rect.set(0f, owner.height - margin - height, owner.width.toFloat(), owner.height - margin)
+        scrollPaint.style = Paint.Style.FILL
+        scrollPaint.color = owner.colorScheme.getColor(EditorColorScheme.SCROLL_BAR_TRACK)
+        canvas.drawRoundRect(rect, height / 2f, height / 2f, scrollPaint)
     }
 
     override fun drawScrollBarHorizontal(canvas: Canvas) {
@@ -294,20 +396,26 @@ private class WrapGuideRenderer(private val owner: SoraCodeEditor) : EditorRende
         val maxX = owner.scrollMaxX
         if (maxX <= 0 || w <= 0f) return
         val all = maxX + w
-        val height = owner.dpUnit * 8f
-        val minLength = owner.dpUnit * 24f
-        val length = maxOf(w / all * w, minLength)
-        val left = owner.offsetX.toFloat() / maxX * (w - length)
-        rect.set(left, owner.height - height, left + length, owner.height.toFloat())
-        val paint = paintGeneral
-        paint.style = Paint.Style.FILL
-        paint.color = 0x20000000
-        canvas.drawRoundRect(rect, height / 2f, height / 2f, paint)
-        rect.inset(owner.dpUnit * 1f, owner.dpUnit * 1f)
-        paint.color = owner.colorScheme.getColor(
+        val dp = owner.dpUnit
+        val height = dp * SCROLLBAR_WIDTH_DP
+        val margin = dp * SCROLLBAR_MARGIN_DP
+        val minLength = dp * 24f
+        val length = maxOf(w / all * w, minLength).coerceAtMost(w)
+        val left = owner.offsetX.coerceIn(0, maxX).toFloat() / maxX * (w - length)
+        val top = owner.height - margin - height
+        val bottom = top + height
+        val thumb = RectF(left, top, left + length, bottom)
+        runCatching { owner.renderer.horizontalScrollBarRect.set(thumb) }
+        drawScrollShadow(canvas, thumb, height / 2f)
+        scrollPaint.color = owner.colorScheme.getColor(
             if (owner.scrollbarHeld) EditorColorScheme.SCROLL_BAR_THUMB_PRESSED else EditorColorScheme.SCROLL_BAR_THUMB
         )
-        canvas.drawRoundRect(rect, height / 2f, height / 2f, paint)
+        canvas.drawRoundRect(thumb, height / 2f, height / 2f, scrollPaint)
+    }
+
+    companion object {
+        private const val SCROLLBAR_WIDTH_DP = 12f
+        private const val SCROLLBAR_MARGIN_DP = 2f
     }
 }
 
