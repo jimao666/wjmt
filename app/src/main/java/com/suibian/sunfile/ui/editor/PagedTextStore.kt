@@ -48,6 +48,135 @@ class PagedTextStore private constructor(
 
     private val modifiedPages = HashSet<Int>()
     private var closed = false
+    private var version = 0L
+    private var history: Batch? = null
+    private var usingTemporaryPages = false
+    private val obsolete = HashSet<File>()
+
+    // Only drop inactive versions, never the files used by a later batch.
+    private fun dropHistory() {
+        val old = history ?: return
+        val inactive = if (old.applied) old.before else old.after
+        for ((page, item) in inactive) {
+            if (item.file != pageFiles[page] && item.file.name.startsWith("edit-")) obsolete.add(item.file)
+        }
+        history = null
+    }
+
+    internal fun cleanObsolete() {
+        val files = synchronized(this) { obsolete.toList().also { obsolete.clear() } }
+        for (file in files) file.delete()
+    }
+
+    internal data class PageVersion(val file: File, val lines: Int)
+    internal class Batch(
+        val before: Map<Int, PageVersion>, val after: Map<Int, PageVersion>,
+        val page: Int, val offset: Int, val count: Int,
+        var cleanSide: Boolean?, var applied: Boolean = false
+    )
+    internal class Prepared(
+        val version: Long, val batch: Batch, val forward: Boolean, val text: String,
+        val staged: List<File> = emptyList()
+    ) {
+        var committed = false
+        fun discard() { if (!committed) staged.forEach { it.delete() } }
+    }
+
+    @Synchronized
+    internal fun canReplay(redo: Boolean): Boolean = !closed && history?.applied == !redo
+
+    // Stage only changed pages on disk. No editor-visible mutations until commit().
+    internal fun prepareBatch(
+        current: Int, live: String, checkActive: () -> Unit,
+        replace: (String) -> Triple<String, Int, Int>
+    ): Prepared? {
+        val stamp = synchronized(this) { check(!closed); version }
+        val staged = ArrayList<File>()
+        fun stage(text: String): PageVersion {
+            val file = File.createTempFile("edit-", ".txt", pagesDir)
+            staged.add(file)
+            file.writeText(text, Charsets.UTF_8)
+            return PageVersion(file, text.count { it == '\n' })
+        }
+        val before = HashMap<Int, PageVersion>()
+        val after = HashMap<Int, PageVersion>()
+        var first = -1
+        var offset = 0
+        var firstText = ""
+        var count = 0
+        var dirty = isModified
+        var ready = false
+        try {
+            for (page in 0 until pageCount) {
+                checkActive()
+                val original = synchronized(this) {
+                    check(!closed && stamp == version)
+                    PageVersion(pageFiles[page], pageLineCounts[page])
+                }
+                val disk = original.file.readText(Charsets.UTF_8)
+                val text = if (page == current) live else disk
+                val (result, hits, start) = replace(text)
+                if (hits > 0 && first < 0) {
+                    first = page
+                    offset = start
+                    firstText = result
+                }
+                count += hits
+                if (text == disk && result == text) continue
+                if (text != disk) dirty = true
+                val old = if (text == disk) original else stage(text)
+                before[page] = old
+                after[page] = if (result == text) old else stage(result)
+            }
+            if (first < 0) return null
+            val batch = Batch(before, after, first, offset, count, if (dirty) null else false)
+            val prepared = Prepared(stamp, batch, true, firstText, staged)
+            ready = true
+            return prepared
+        } finally {
+            if (!ready) staged.forEach { it.delete() }
+        }
+    }
+
+    @Synchronized
+    internal fun prepareReplay(redo: Boolean, current: Int, live: String): Prepared? {
+        val batch = history ?: return null
+        if (!canReplay(redo) || live != readPage(current)) return null
+        val target = if (redo) batch.after else batch.before
+        val file = target[batch.page]?.file ?: pageFiles[batch.page]
+        return Prepared(version, batch, redo, file.readText(Charsets.UTF_8))
+    }
+
+    @Synchronized
+    internal fun commit(change: Prepared): Boolean {
+        if (closed || version != change.version || change.committed) return false
+        val batch = change.batch
+        val target = if (change.forward) batch.after else batch.before
+        if (history !== batch) {
+            dropHistory()
+            for ((page, old) in batch.before) {
+                val replaced = pageFiles[page]
+                if (replaced != old.file && replaced.name.startsWith("edit-")) obsolete.add(replaced)
+            }
+        }
+        for ((page, replacement) in target) {
+            pageFiles[page] = replacement.file
+            pageLineCounts[page] = replacement.lines
+        }
+        cache.clear()
+        cache[batch.page] = change.text
+        for (page in 1 until pageCount) {
+            pageStartLines[page] = pageStartLines[page - 1] + pageLineCounts[page - 1]
+        }
+        history = batch
+        batch.applied = change.forward
+        modifiedPages.clear()
+        if (batch.cleanSide != batch.applied) modifiedPages.add(batch.page)
+        change.committed = true
+        usingTemporaryPages = true
+        version++
+        return true
+    }
 
     val pageCount: Int get() = pageFiles.size
     val isModified: Boolean get() = modifiedPages.isNotEmpty()
@@ -99,6 +228,10 @@ class PagedTextStore private constructor(
     fun writePage(index: Int, textIn: String) {
         val i = index.coerceIn(0, pageCount - 1)
         val text = textIn.replace("\r\n", "\n")
+        check(!closed)
+        if (readPage(i) == text) return
+        dropHistory()
+        version++
         val file = pageFiles[i]
         val parent = file.parentFile
         if (parent != null && !parent.exists()) parent.mkdirs()
@@ -142,6 +275,8 @@ class PagedTextStore private constructor(
             out.flush()
         }
         synchronized(this) {
+            version++
+            history?.let { it.cleanSide = it.applied }
             modifiedPages.clear()
             sourcePath = target.absolutePath
             runCatching { writeMetadata(target) }
@@ -232,11 +367,15 @@ class PagedTextStore private constructor(
         if (closed) return
         closed = true
         cache.clear()
-        if (discardSession) runCatching { sessionDir.deleteRecursively() }
+        if (discardSession || usingTemporaryPages) runCatching { sessionDir.deleteRecursively() }
     }
 
     @Synchronized
     private fun writeMetadata(source: File) {
+        if (usingTemporaryPages) {
+            File(sessionDir, "session.properties").delete()
+            return
+        }
         val props = Properties()
         props.setProperty("sourcePath", source.absolutePath)
         props.setProperty("sourceSize", source.length().toString())
