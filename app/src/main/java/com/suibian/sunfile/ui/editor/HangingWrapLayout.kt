@@ -220,6 +220,12 @@ internal class HangingWrapLayout(
         return compactIndent(columns, spaceWidthPx, viewportWidth, miniGraphWidth)
     }
 
+    fun clearWidth(lineIndex: Int): Float {
+        val line = text.getLine(lineIndex)
+        val start = firstNonWhitespace(line, 0, line.length)
+        return if (start == line.length) Float.POSITIVE_INFINITY else indentWidth(line, start)
+    }
+
     fun guideOffset(lineIndex: Int): Float? {
         val line = text.getLine(lineIndex)
         val x = indentWidth(line, firstNonWhitespace(line, 0, line.length))
