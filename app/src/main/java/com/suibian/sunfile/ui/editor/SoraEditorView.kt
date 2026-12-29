@@ -74,7 +74,7 @@ class SoraCodeEditor(context: Context) : CodeEditor(context) {
 
     override fun onSizeChanged(w: Int, h: Int, oldWidth: Int, oldHeight: Int) {
         super.onSizeChanged(w, h, oldWidth, oldHeight)
-        if (findTick != 0 && !isFocused) pendingReveal = true
+        if (findTick != 0) pendingReveal = true
     }
 
     override fun onDraw(canvas: Canvas) {
