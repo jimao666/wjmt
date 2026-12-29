@@ -27,7 +27,7 @@ import java.util.concurrent.atomic.AtomicInteger
 /**
  * 自动换行 + 悬挂续行缩进。
  *
- * 首行保留可编辑的源文件缩进，参考线对齐首个非空白字符。
+ * 仅压缩行首空白的显示宽度，参考线对齐首个非空白字符。
  * 续行在该缩进基础上多留一个空格，深层嵌套时保留最小可读宽度。
  *
  * 实现方式：独立编写，仅使用官方 Sora 0.24.7 的公开/受保护扩展点：
@@ -47,7 +47,6 @@ internal class HangingWrapLayout(
     private val fontSizePx: Float = host.textPaint.textSize
     private val spaceWidthPx: Float = host.textPaint.spaceWidth
     private val tabWidth: Int = host.tabWidth
-    private val dpUnit: Float = host.dpUnit
     private val helperPaint: SoraPaint = newWorkerPaint(host)
     private val rowParams: TextRowParams = host.renderer.createTextRowParams()
 
@@ -77,7 +76,7 @@ internal class HangingWrapLayout(
         if (destroyed || currentText == null || currentText !== text) return false
         val ed = editor ?: return false
         if (wrapEnabled != ed.isWordwrap()) return false
-        if (wrapEnabled && viewportWidth != expectedWidth) return false
+        if (viewportWidth != expectedWidth) return false
         val paint = ed.textPaint
         return paint.textSize == fontSizePx &&
             paint.spaceWidth == spaceWidthPx &&
@@ -185,28 +184,29 @@ internal class HangingWrapLayout(
             out.add(RowRec(lineIndex, 0, 0, 0f))
             return
         }
+        // 前导空白只参与视觉缩进，不再按原宽计入折行，否则深层会产生整行空白。
+        val start = firstNonWhitespace(line, 0, len)
+        val indent = indentWidth(line, start)
+        if (start == len) {
+            out.add(RowRec(lineIndex, len, len, indent, indent.toInt()))
+            return
+        }
         val textRow = TextRow()
         if (!wrapEnabled || viewportWidth <= 0) {
-            val width = if (wrapEnabled) 0 else measureRowWidth(textRow, line, 0, len, directions, paint, params)
-            out.add(RowRec(lineIndex, 0, len, 0f, width))
+            val width = if (wrapEnabled) 0 else measureRowWidth(textRow, line, start, len, directions, paint, params)
+            out.add(RowRec(lineIndex, start, len, indent, width + indent.toInt()))
             return
         }
-        val full = breakRange(textRow, line, 0, len, directions, paint, params, viewportWidth)
+        val firstWidth = (viewportWidth - indent).toInt().coerceAtLeast(1)
+        val full = breakRange(textRow, line, start, len, directions, paint, params, firstWidth)
         val firstEnd = full.firstOrNull()?.endColumn ?: len
-        if (full.size <= 1 || firstEnd !in 1 until len) {
-            out.add(RowRec(lineIndex, 0, len, 0f))
+        if (full.size <= 1 || firstEnd <= start || firstEnd >= len) {
+            out.add(RowRec(lineIndex, start, len, indent))
             return
         }
-        val start = firstNonWhitespace(line, 0, len)
-        if (start >= firstEnd) {
-            for (r in full) out.add(RowRec(lineIndex, r.startColumn, r.endColumn, 0f))
-            return
-        }
-        val indent = indentWidth(line, start)
-        val reserve = minOf(viewportWidth * 0.5f, maxOf(MIN_CONTINUATION_CHARS * spaceWidthPx, 48f * dpUnit))
-        val hanging = minOf(indent + spaceWidthPx, (viewportWidth - reserve - miniGraphWidth).coerceAtLeast(0f))
+        val hanging = minOf(indent + spaceWidthPx, (viewportWidth / 3f - miniGraphWidth).coerceAtLeast(0f))
         val contWidth = (viewportWidth - hanging - miniGraphWidth).toInt().coerceAtLeast(1)
-        out.add(RowRec(lineIndex, 0, firstEnd, 0f))
+        out.add(RowRec(lineIndex, start, firstEnd, indent))
         val rest = breakRange(textRow, line, firstEnd, len, directions, paint, params, contWidth)
         if (rest.isEmpty()) out.add(RowRec(lineIndex, firstEnd, len, hanging))
         for (r in rest) {
@@ -217,12 +217,14 @@ internal class HangingWrapLayout(
     private fun indentWidth(line: ContentLine, end: Int): Float {
         var columns = 0
         for (i in 0 until end) columns += if (line[i] == '\t') tabWidth else 1
-        return columns * spaceWidthPx
+        return compactIndent(columns, spaceWidthPx, viewportWidth, miniGraphWidth)
     }
 
-    fun guideOffset(lineIndex: Int): Float {
+    fun guideOffset(lineIndex: Int): Float? {
         val line = text.getLine(lineIndex)
-        return indentWidth(line, firstNonWhitespace(line, 0, line.length))
+        val x = indentWidth(line, firstNonWhitespace(line, 0, line.length))
+        // 达到上限时子行不再右移，停画该层，避免竖线压住正文。
+        return x.takeIf { it + spaceWidthPx + miniGraphWidth + 2f < viewportWidth / 3f }
     }
 
     private fun measureRowWidth(
@@ -379,10 +381,10 @@ internal class HangingWrapLayout(
             row.lineIndex = line
             row.isLeadingRow = true
             row.isTrailingRow = true
-            row.startColumn = 0
+            row.startColumn = if (cl == null) 0 else firstNonWhitespace(cl, 0, len)
             row.endColumn = len
             row.inlayHints = Collections.emptyList()
-            row.renderTranslateX = 0f
+            row.renderTranslateX = if (cl == null) 0f else indentWidth(cl, row.startColumn)
             return row
         }
         val safe = rowIndex.coerceIn(0, list.size - 1)
@@ -544,7 +546,7 @@ internal class HangingWrapLayout(
             val lineCount = maxOf(1, text?.lineCount ?: 1)
             val line = (offsetY / rowHeight).toInt().coerceIn(0, lineCount - 1)
             val tr = host.renderer.createTextRow(line)
-            val pos = tr.getElementPositionForCursorOffset(offsetX)
+            val pos = tr.getElementPositionForCursorOffset(offsetX - getRowAt(line).renderTranslateX)
             return Layout.VisualLocation(line, pos.textOffset, pos.element, pos.isInElementBounds)
         }
         val row = (offsetY / rowHeight).toInt().coerceIn(0, list.size - 1)
@@ -571,7 +573,7 @@ internal class HangingWrapLayout(
             val row = getRowAt(safeLine)
             val col = safeCol.coerceIn(row.startColumn, row.endColumn)
             out[0] = host.getRowBottom(safeLine).toFloat()
-            out[1] = host.renderer.createTextRow(safeLine).getCursorOffsetForIndex(col)
+            out[1] = row.renderTranslateX + host.renderer.createTextRow(safeLine).getCursorOffsetForIndex(col)
             return out
         }
         var row = firstRowForLine(list, safeLine)
@@ -636,12 +638,12 @@ internal class HangingWrapLayout(
                 val cl = text?.getLine(line)
                 val len = cl?.length ?: 0
                 reusable.lineIndex = line
-                reusable.startColumn = 0
+                reusable.startColumn = if (cl == null) 0 else firstNonWhitespace(cl, 0, len)
                 reusable.endColumn = len
                 reusable.isLeadingRow = true
                 reusable.isTrailingRow = true
                 reusable.inlayHints = Collections.emptyList()
-                reusable.renderTranslateX = 0f
+                reusable.renderTranslateX = if (cl == null) 0f else indentWidth(cl, reusable.startColumn)
                 current++
                 return reusable
             }
@@ -675,7 +677,7 @@ internal class HangingWrapLayout(
         private const val SYNC_LINE_LIMIT = 1200
         private const val SYNC_CHAR_LIMIT = 400_000
         private const val BACKGROUND_CHUNK_LINES = 200
-        private const val MIN_CONTINUATION_CHARS = 6f
+
         private val backgroundPool = Executors.newFixedThreadPool(2) { r ->
             Thread(r, "HangingWrapBuild").apply { isDaemon = true }
         }
@@ -709,4 +711,11 @@ internal class HangingWrapLayout(
             paint.setTextSkewX(0f)
         }
     }
+}
+// 4 列原始缩进显示为 1.4 个字宽。为续行预留一个字符，深层缩进不超过视口的三分之一。
+internal fun compactIndent(columns: Int, space: Float, viewport: Int, marker: Float): Float {
+    val natural = columns * space * 0.35f
+    if (viewport <= 0) return natural
+    val limit = (viewport / 3f - marker - space).coerceAtLeast(0f)
+    return minOf(natural, limit)
 }
