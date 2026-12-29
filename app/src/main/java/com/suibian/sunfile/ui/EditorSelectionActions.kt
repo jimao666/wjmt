@@ -1,6 +1,6 @@
 package com.suibian.sunfile.ui
 
-import android.app.AlertDialog
+import android.app.Dialog
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -10,7 +10,15 @@ import android.graphics.Path
 import android.net.Uri
 import android.view.View
 import android.widget.ImageButton
-import android.widget.PopupMenu
+import android.widget.PopupWindow
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.TextView
+import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.ColorDrawable
+import android.view.Gravity
+import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
+import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.widget.Toast
 import io.github.rosemoe.sora.event.SelectionChangeEvent
 import io.github.rosemoe.sora.widget.CodeEditor
@@ -66,7 +74,7 @@ internal fun CodeEditor.installSelectionMore(dispatch: (EditorSelectionAction) -
     // Sora 原生工具栏上限 230dp：四个 45dp 操作 + 45dp 更多，固定在滚动区外。
     val side = (45 * dpUnit).roundToInt()
     panel.view.addView(button, side, side)
-    var menu: PopupMenu? = null
+    var menu: PopupWindow? = null
     createSubEventManager().subscribeAlways(SelectionChangeEvent::class.java) {
         menu?.dismiss()
         button.visibility = if (cursor.isSelected) View.VISIBLE else View.GONE
@@ -74,18 +82,83 @@ internal fun CodeEditor.installSelectionMore(dispatch: (EditorSelectionAction) -
     panel.popup.setOnDismissListener { menu?.dismiss() }
     button.setOnClickListener {
         if (!cursor.isSelected || menu != null) return@setOnClickListener
-        val popup = PopupMenu(context, button)
-        val actions = EditorSelectionAction.values()
-        actions.forEachIndexed { i, action -> popup.menu.add(0, i, i, action.label) }
-        popup.setOnDismissListener { menu = null }
-        popup.setOnMenuItemClickListener { item ->
-            panel.dismiss()
-            dispatch(actions[item.itemId])
-            true
+        val card = EditorCard(context)
+        val width = card.px(136)
+        val popup = PopupWindow(card, width, WRAP_CONTENT, true).apply {
+            setBackgroundDrawable(card.background)
+            elevation = card.px(7).toFloat()
+            isOutsideTouchable = true
+            setOnDismissListener { menu = null }
+        }
+        EditorSelectionAction.values().forEach { action ->
+            card.item(action.label) {
+                popup.dismiss()
+                panel.dismiss()
+                dispatch(action)
+            }
         }
         menu = popup
-        popup.show()
+        popup.showAsDropDown(button, button.width - width, card.px(5))
+        card.enter(if (popup.isAboveAnchor) 1f else 0f)
     }
+}
+
+private class EditorCard(context: Context) : LinearLayout(context) {
+    fun px(dp: Int) = (dp * resources.displayMetrics.density).roundToInt()
+    init {
+        orientation = VERTICAL
+        setPadding(0, px(4), 0, px(4))
+        background = GradientDrawable().apply {
+            setColor(0xffffffff.toInt())
+            cornerRadius = px(12).toFloat()
+            setStroke(1, 0xffe8ebf0.toInt())
+        }
+        clipToOutline = true
+    }
+    fun item(label: String, color: Int = 0xff242933.toInt(), click: (() -> Unit)? = null) {
+        val row = TextView(context).apply {
+            text = label
+            textSize = 13f
+            setTextColor(color)
+            gravity = Gravity.CENTER_VERTICAL or Gravity.START
+            minHeight = px(40)
+            setPadding(px(16), px(8), px(16), px(8))
+            if (click != null) {
+                background = android.graphics.drawable.RippleDrawable(
+                    android.content.res.ColorStateList.valueOf(0x202169d5), null, ColorDrawable(-1))
+                setOnClickListener { click() }
+            }
+        }
+        addView(row, MATCH_PARENT, WRAP_CONTENT)
+    }
+    fun enter(origin: Float) {
+        alpha = 0f
+        scaleX = .95f
+        scaleY = .88f
+        post {
+            pivotX = width * (if (origin == .5f) .5f else .87f)
+            pivotY = height * origin
+            animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(160).start()
+        }
+    }
+}
+
+private fun editorDialog(context: Context, title: String, content: EditorCard.(Dialog) -> Unit) {
+    val dialog = Dialog(context)
+    dialog.requestWindowFeature(android.view.Window.FEATURE_NO_TITLE)
+    val card = EditorCard(context)
+    card.item(title, 0xff697484.toInt())
+    card.content(dialog)
+    card.item("取消", 0xff697484.toInt()) { dialog.dismiss() }
+    dialog.setContentView(ScrollView(context).apply { addView(card, MATCH_PARENT, WRAP_CONTENT) })
+    dialog.window?.apply {
+        setBackgroundDrawable(ColorDrawable(0))
+        setDimAmount(.22f)
+        setLayout(minOf(card.px(258), (context.resources.displayMetrics.widthPixels * .86f).toInt()), WRAP_CONTENT)
+    }
+    dialog.setCanceledOnTouchOutside(true)
+    dialog.show()
+    card.enter(.5f)
 }
 
 private val translationName = Regex("翻译|翻譯|互译|译文|translate|translator|translation|papago|deepl|有道词典|金山词霸|翻訳|번역", RegexOption.IGNORE_CASE)
@@ -107,23 +180,27 @@ internal fun translateEditorText(context: Context, text: String) {
         (if (app == label) app else "$app · $label") to Intent(process).setClassName(activity.packageName, activity.name)
     }.distinctBy { it.second.component }
     fun web() {
-        AlertDialog.Builder(context).setTitle("用浏览器翻译？")
-            .setMessage("将把选中的 ${text.length} 个字符发送到百度翻译。请勿提交密码或私密内容。")
-            .setNegativeButton("取消", null).setPositiveButton("打开") { _, _ ->
+        editorDialog(context, "用浏览器翻译？") { dialog ->
+            item("将把选中的 ${text.length} 个字符发送到百度翻译。请勿提交密码或私密内容。")
+            item("打开百度翻译", 0xff2169d5.toInt()) {
+                dialog.dismiss()
                 val dest = if (text.any { it in '\u4e00'..'\u9fff' }) "en" else "zh"
                 val url = "https://fanyi.baidu.com/mtpe-individual/multimodal?lang=auto2$dest&query=${Uri.encode(text)}"
                 if (url.length > 8000) {
                     Toast.makeText(context, "选区过长，请分段翻译", Toast.LENGTH_SHORT).show()
                 } else runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
                     .onFailure { Toast.makeText(context, "没有可用的浏览器", Toast.LENGTH_SHORT).show() }
-            }.show()
+            }
+        }
     }
     fun launch(index: Int) {
         runCatching { context.startActivity(targets[index].second) }.onFailure { web() }
     }
     if (targets.isEmpty()) web()
-    else AlertDialog.Builder(context).setTitle("翻译")
-        .setItems((targets.map { it.first } + "浏览器翻译").toTypedArray()) { _, i ->
-            if (i == targets.size) web() else launch(i)
-        }.setNegativeButton("取消", null).show()
+    else editorDialog(context, "选择翻译方式") { dialog ->
+        targets.forEachIndexed { index, target ->
+            item(target.first) { dialog.dismiss(); launch(index) }
+        }
+        item("浏览器翻译", 0xff2169d5.toInt()) { dialog.dismiss(); web() }
+    }
 }
