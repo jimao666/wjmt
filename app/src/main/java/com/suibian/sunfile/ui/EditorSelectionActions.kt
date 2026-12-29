@@ -97,6 +97,12 @@ internal fun CodeEditor.installSelectionMore(dispatch: (EditorSelectionAction) -
                 dispatch(action)
             }
         }
+        val prefs = context.getSharedPreferences("editor_translation", Context.MODE_PRIVATE)
+        if (prefs.contains("default")) card.item("清除默认翻译") {
+            prefs.edit().remove("default").apply()
+            popup.dismiss()
+            Toast.makeText(context, "下次翻译时重新选择", Toast.LENGTH_SHORT).show()
+        }
         menu = popup
         popup.showAsDropDown(button, button.width - width, card.px(5))
         card.enter(if (popup.isAboveAnchor) 1f else 0f)
@@ -115,7 +121,7 @@ private class EditorCard(context: Context) : LinearLayout(context) {
         }
         clipToOutline = true
     }
-    fun item(label: String, color: Int = 0xff242933.toInt(), click: (() -> Unit)? = null) {
+    fun item(label: String, color: Int = 0xff242933.toInt(), icon: android.graphics.drawable.Drawable? = null, click: (() -> Unit)? = null) {
         val row = TextView(context).apply {
             text = label
             textSize = 13f
@@ -123,6 +129,11 @@ private class EditorCard(context: Context) : LinearLayout(context) {
             gravity = Gravity.CENTER_VERTICAL or Gravity.START
             minHeight = px(40)
             setPadding(px(16), px(8), px(16), px(8))
+            icon?.let {
+                it.setBounds(0, 0, px(23), px(23))
+                setCompoundDrawablesRelative(it, null, null, null)
+                compoundDrawablePadding = px(10)
+            }
             if (click != null) {
                 background = android.graphics.drawable.RippleDrawable(
                     android.content.res.ColorStateList.valueOf(0x202169d5), null, ColorDrawable(-1))
@@ -163,23 +174,53 @@ private fun editorDialog(context: Context, title: String, content: EditorCard.(D
 
 private val translationName = Regex("翻译|翻譯|互译|译文|translate|translator|translation|papago|deepl|有道词典|金山词霸|翻訳|번역", RegexOption.IGNORE_CASE)
 
+private val knownTranslators = setOf(
+    "com.baidu.baidutranslate", "com.youdao.translator", "com.youdao.dict",
+    "com.qb.qtranslator", "com.google.android.apps.translate", "com.microsoft.translator",
+    "com.deepl.mobiletranslator", "com.naver.labs.translator", "com.kingsoft",
+    "com.eusoft.eudic"
+)
+
+private data class TranslationTarget(val pkg: String, val label: String, val intent: Intent, val priority: Int) {
+    val key get() = "$priority:${intent.component?.flattenToString()}"
+}
+
 @Suppress("DEPRECATION")
-internal fun translateEditorText(context: Context, text: String) {
+private fun discoverTranslators(context: Context): List<TranslationTarget> {
     val pm = context.packageManager
-    val process = Intent(Intent.ACTION_PROCESS_TEXT).setType("text/plain")
-        .putExtra(Intent.EXTRA_PROCESS_TEXT_READONLY, true)
-        .putExtra(Intent.EXTRA_PROCESS_TEXT, text)
-    // PROCESS_TEXT 还包含搜索、笔记等功能，不能无筛选地发送选区。
-    val targets = pm.queryIntentActivities(process, PackageManager.MATCH_DEFAULT_ONLY).mapNotNull { info ->
-        val activity = info.activityInfo ?: return@mapNotNull null
-        if (!activity.exported || activity.packageName == context.packageName) return@mapNotNull null
-        val label = info.loadLabel(pm).toString()
-        val app = activity.applicationInfo.loadLabel(pm).toString()
-        if (!translationName.containsMatchIn("$label ${activity.name}") &&
-            !(label == app && translationName.containsMatchIn(app))) return@mapNotNull null
-        (if (app == label) app else "$app · $label") to Intent(process).setClassName(activity.packageName, activity.name)
-    }.distinctBy { it.second.component }
-    fun web() {
+    val found = mutableListOf<TranslationTarget>()
+    for (action in listOf(Intent.ACTION_PROCESS_TEXT, Intent.ACTION_SEND)) {
+        val query = Intent(action).setType("text/plain")
+        for (info in pm.queryIntentActivities(query, if (action == Intent.ACTION_SEND) PackageManager.MATCH_DEFAULT_ONLY else 0)) {
+            val a = info.activityInfo ?: continue
+            val pkg = a.packageName
+            if (!a.exported || !a.enabled || pkg == context.packageName ||
+                (a.permission != null && context.checkSelfPermission(a.permission) != PackageManager.PERMISSION_GRANTED)) continue
+            val app = a.applicationInfo.loadLabel(pm).toString()
+            val label = info.loadLabel(pm).toString()
+            val specific = translationName.containsMatchIn(label) || translationName.containsMatchIn(a.name.substringAfterLast('.'))
+            if (!specific && pkg !in knownTranslators && !translationName.containsMatchIn(app)) continue
+            val rank = (if (action == Intent.ACTION_PROCESS_TEXT) 0 else 2) + (if (specific) 0 else 1)
+            found += TranslationTarget(pkg, app, Intent(query).setClassName(pkg, a.name), rank)
+        }
+    }
+    for (pkg in knownTranslators) {
+        if (found.any { it.pkg == pkg }) continue
+        val intent = pm.getLaunchIntentForPackage(pkg) ?: continue
+        val app = runCatching { pm.getApplicationInfo(pkg, 0) }.getOrNull() ?: continue
+        found += TranslationTarget(pkg, app.loadLabel(pm).toString(), intent, 4)
+    }
+    return found.sortedBy { it.priority }.distinctBy { it.pkg }.sortedBy { it.label }
+}
+
+internal fun translateEditorText(context: Context, text: String) {
+    val prefs = context.getSharedPreferences("editor_translation", Context.MODE_PRIVATE)
+    val targets = discoverTranslators(context)
+    val saved = prefs.getString("default", null)
+    fun rememberChoice(key: String, save: Boolean) {
+        if (save) prefs.edit().putString("default", key).apply()
+    }
+    fun web(save: Boolean) {
         editorDialog(context, "用浏览器翻译？") { dialog ->
             item("将把选中的 ${text.length} 个字符发送到百度翻译。请勿提交密码或私密内容。")
             item("打开百度翻译", 0xff2169d5.toInt()) {
@@ -189,18 +230,56 @@ internal fun translateEditorText(context: Context, text: String) {
                 if (url.length > 8000) {
                     Toast.makeText(context, "选区过长，请分段翻译", Toast.LENGTH_SHORT).show()
                 } else runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
-                    .onFailure { Toast.makeText(context, "没有可用的浏览器", Toast.LENGTH_SHORT).show() }
+                    .onSuccess { rememberChoice("web", save) }
+                    .onFailure { prefs.edit().remove("default").apply(); Toast.makeText(context, "没有可用的浏览器", Toast.LENGTH_SHORT).show() }
             }
         }
     }
-    fun launch(index: Int) {
-        runCatching { context.startActivity(targets[index].second) }.onFailure { web() }
-    }
-    if (targets.isEmpty()) web()
-    else editorDialog(context, "选择翻译方式") { dialog ->
-        targets.forEachIndexed { index, target ->
-            item(target.first) { dialog.dismiss(); launch(index) }
+    fun launch(target: TranslationTarget, save: Boolean) {
+        fun send() {
+            runCatching {
+                val intent = Intent(target.intent)
+                when (intent.action) {
+                    Intent.ACTION_PROCESS_TEXT -> intent.putExtra(Intent.EXTRA_PROCESS_TEXT_READONLY, true)
+                        .putExtra(Intent.EXTRA_PROCESS_TEXT, text)
+                    Intent.ACTION_SEND -> intent.putExtra(Intent.EXTRA_TEXT, text)
+                    else -> (context.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager)
+                        .setPrimaryClip(android.content.ClipData.newPlainText("翻译", text))
+                }
+                context.startActivity(intent)
+            }.onSuccess { rememberChoice(target.key, save) }.onFailure {
+                prefs.edit().remove("default").apply()
+                Toast.makeText(context, "无法打开该应用，请重新选择或缩短选区", Toast.LENGTH_SHORT).show()
+            }
         }
-        item("浏览器翻译", 0xff2169d5.toInt()) { dialog.dismiss(); web() }
+        if (target.priority < 4) send() else editorDialog(context, "复制并打开？") { dialog ->
+            item("将选中的 ${text.length} 个字符复制到系统剪贴板并打开${target.label}，请手动粘贴。")
+            item("复制并打开", 0xff2169d5.toInt()) { dialog.dismiss(); send() }
+        }
+    }
+    if (saved == "web") return web(false)
+    targets.firstOrNull { it.key == saved }?.let { return launch(it, false) }
+    if (saved != null) prefs.edit().remove("default").apply()
+    if (targets.isEmpty()) return web(false)
+    editorDialog(context, "选择翻译方式") { dialog ->
+        val check = android.widget.CheckBox(context).apply {
+            this.text = "记住我的选择"
+            textSize = 13f
+            setTextColor(0xff364152.toInt())
+            buttonTintList = android.content.res.ColorStateList.valueOf(0xff2169d5.toInt())
+        }
+        targets.forEach { target ->
+            val icon = runCatching { context.packageManager.getApplicationIcon(target.pkg) }.getOrNull()
+            val suffix = when (target.priority) {
+                4 -> " · 复制并打开"
+                2, 3 -> " · 分享文字"
+                else -> ""
+            }
+            item(target.label + suffix, icon = icon) { dialog.dismiss(); launch(target, check.isChecked) }
+        }
+        item("浏览器翻译", 0xff2169d5.toInt(), context.getDrawable(android.R.drawable.ic_menu_compass)) {
+            dialog.dismiss(); web(check.isChecked)
+        }
+        addView(check, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { marginStart = px(10) })
     }
 }
