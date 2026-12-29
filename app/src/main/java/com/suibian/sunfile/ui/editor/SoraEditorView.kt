@@ -23,6 +23,7 @@ import io.github.rosemoe.sora.text.Content
 import io.github.rosemoe.sora.text.ContentListener
 import io.github.rosemoe.sora.widget.CodeEditor
 import io.github.rosemoe.sora.widget.EditorRenderer
+import io.github.rosemoe.sora.widget.style.SelectionHandleStyle
 import io.github.rosemoe.sora.widget.schemes.EditorColorScheme
 
 /**
@@ -47,6 +48,52 @@ class SoraCodeEditor(context: Context) : CodeEditor(context) {
             positions.add(io.github.rosemoe.sora.util.IntPair.pack(start, end))
         }
     }
+    private var findTick = 0
+    private var pendingReveal = false
+    private var findOffset = -1
+    private val caretPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+
+    internal fun updateFindCursor(request: Int) {
+        if (request == findTick) return
+        findTick = request
+        pendingReveal = request != 0
+        findOffset = if (pendingReveal) cursor.left else -1
+        invalidate()
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        // 长文档的折行在后台完成。只在真实行坐标可用之后消费一次定位请求。
+        if (pendingReveal && isEditable && width > 0 && height > 0) {
+            pendingReveal = false
+            val line = cursor.leftLine
+            val col = cursor.leftColumn
+            scroller.forceFinished(true)
+            ensurePositionVisible(line, col, true)
+            val y = getCharOffsetY(line, col)
+            val x = getCharOffsetX(line, col)
+            val gutter = measureTextRegionOffset()
+            val margin = rowHeight.toFloat()
+            val dx = if (!isWordwrap && (x < gutter + margin || x > width - margin))
+                x - (gutter + (width - gutter) / 3f) else 0f
+            eventHandler.scrollBy(dx, y - (height + rowHeight) / 2f)
+            eventHandler.notifyLater()
+        }
+        super.onDraw(canvas)
+        // 查找输入框持有焦点时，Sora 跳过光标绘制。沿用原生手柄样式及命中区域。
+        if (findOffset < 0 || pendingReveal || isFocused || !isEditable ||
+            cursor.left != findOffset || cursor.isSelected) return
+        val x = getCharOffsetX(cursor.leftLine, cursor.leftColumn)
+        val y = getCharOffsetY(cursor.leftLine, cursor.leftColumn)
+        if (x < measureTextRegionOffset() - 1f || x > width || y <= 0 || y - rowHeight >= height) return
+        caretPaint.color = colorScheme.getColor(EditorColorScheme.SELECTION_INSERT)
+        caretPaint.strokeWidth = insertSelectionWidth
+        canvas.drawLine(x, y - rowHeight, x, y, caretPaint)
+        if (eventHandler.shouldDrawInsertHandle()) {
+            handleStyle.draw(canvas, SelectionHandleStyle.HANDLE_TYPE_INSERT, x, y, rowHeight,
+                colorScheme.getColor(EditorColorScheme.SELECTION_HANDLE), insertHandleDescriptor)
+        }
+    }
+
     private var awayFromEdge = false
     private var lastEdge = 0
     private var lastScrollNotifyAt = 0L
@@ -179,6 +226,8 @@ fun SoraCodeEditorView(
     editorMuted: Color = Color(0xFF8A8A8A),
     editorAccent: Color = Color(0xFF2F80FF),
     searchRanges: List<IntRange> = emptyList(),
+    findOpen: Boolean = false,
+    findCursorRequest: Int = 0,
     onScrollEdge: (Int) -> Unit = {}
 ) {
     // 读取文档版本，驱动 AndroidView 的 update 在每次文本/选区变化后执行
@@ -210,6 +259,7 @@ fun SoraCodeEditorView(
                 lineNumbers = lineNumbers,
                 initialLine = initialLine,
                 focusRequest = focusRequest,
+                findOpen = findOpen,
                 textRevision = textRevision,
                 plugin = plugin,
                 codeColors = codeColors,
@@ -219,6 +269,7 @@ fun SoraCodeEditorView(
                 editorMuted = editorMuted,
                 editorAccent = editorAccent
             )
+            view.updateFindCursor(if (findOpen) findCursorRequest else 0)
             view.onScrollEdge = { dir -> onScrollEdge(dir) }
         }
     )
@@ -524,6 +575,7 @@ private class SoraBinding {
         lineNumbers: Boolean,
         @Suppress("UNUSED_PARAMETER") initialLine: Int,
         focusRequest: Int,
+        findOpen: Boolean,
         textRevision: Long,
         plugin: SyntaxPlugin?,
         codeColors: CodeColors?,
@@ -608,7 +660,7 @@ private class SoraBinding {
             lastFocusRequest = focusRequest
             if (focusRequest > 0) {
                 // 查找导航只滚动正文，避免从查找/替换输入框抢走键盘焦点。
-                if (view.searchRanges.isEmpty()) view.requestFocus()
+                if (!findOpen) view.requestFocus()
                 view.post { view.ensureSelectionVisible() }
             }
         }
