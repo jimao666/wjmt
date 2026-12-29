@@ -280,7 +280,9 @@ private class WrapGuideRenderer(private val owner: SoraCodeEditor) : EditorRende
                 if (startLen <= 0 || endLen <= 0) continue
                 val startCol = block.startColumn.coerceIn(0, startLen)
                 // 参考线固定对齐块首行第一个字母所在列；闭合括号通常也在同一列。
-                val localX = if (indentCountMode) {
+                val localX = if (layout is HangingWrapLayout) {
+                    layout.guideOffset(startLine)
+                } else if (indentCountMode) {
                     spaceWidth * startCol
                 } else {
                     layout.getCharLayoutOffset(startLine, startCol, offsetBuf)[1]
@@ -458,7 +460,9 @@ private class SoraBinding {
         v.setHighlightCurrentLine(true)
         v.setHighlightCurrentBlock(true)
         v.setLigatureEnabled(false)
-        v.setBlockLineWidth(1.6f)
+        v.setBlockLineEnabled(true)
+        v.props.drawSideBlockLine = true
+        v.setBlockLineWidth(1.1f)
         v.setHighlightBracketPair(true)
         v.setSoftKeyboardEnabled(true)
         v.setHardwareAcceleratedDrawAllowed(false)
@@ -511,9 +515,9 @@ private class SoraBinding {
             scheme.setColor(EditorColorScheme.SELECTED_TEXT_BACKGROUND, editorAccent.copy(alpha = 0.30f).toArgb())
             scheme.setColor(EditorColorScheme.SELECTION_HANDLE, editorAccent.toArgb())
             scheme.setColor(EditorColorScheme.SELECTION_INSERT, editorAccent.toArgb())
-            scheme.setColor(EditorColorScheme.BLOCK_LINE, 0x99FF5A7A.toInt())
-            scheme.setColor(EditorColorScheme.BLOCK_LINE_CURRENT, 0xCCFF5A7A.toInt())
-            scheme.setColor(EditorColorScheme.SIDE_BLOCK_LINE, 0x99FF5A7A.toInt())
+            scheme.setColor(EditorColorScheme.BLOCK_LINE, if (dark) 0xFFE0A5AC.toInt() else 0xFFB37A81.toInt())
+            scheme.setColor(EditorColorScheme.BLOCK_LINE_CURRENT, if (dark) 0xFFFFBCC4.toInt() else 0xFF9E5963.toInt())
+            scheme.setColor(EditorColorScheme.SIDE_BLOCK_LINE, if (dark) 0xFFE0A5AC.toInt() else 0xFFB37A81.toInt())
             scheme.setColor(EditorColorScheme.SCROLL_BAR_THUMB, if (dark) 0x99FFFFFF.toInt() else 0x99000000.toInt())
             scheme.setColor(EditorColorScheme.SCROLL_BAR_TRACK, if (dark) 0x22FFFFFF else 0x22000000)
             scheme.setColor(EditorColorScheme.SCROLL_BAR_THUMB_PRESSED, if (dark) 0xCCFFFFFF.toInt() else 0xCC000000.toInt())
