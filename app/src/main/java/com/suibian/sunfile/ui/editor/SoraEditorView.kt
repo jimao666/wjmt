@@ -281,7 +281,7 @@ private class WrapGuideRenderer(private val owner: SoraCodeEditor) : EditorRende
                 val startCol = block.startColumn.coerceIn(0, startLen)
                 // 参考线固定对齐块首行第一个字母所在列；闭合括号通常也在同一列。
                 val localX = if (layout is HangingWrapLayout) {
-                    layout.guideOffset(startLine)
+                    layout.guideOffset(startLine) ?: continue
                 } else if (indentCountMode) {
                     spaceWidth * startCol
                 } else {
