@@ -27,10 +27,26 @@ import io.github.rosemoe.sora.widget.schemes.EditorColorScheme
 
 /**
  * 官方 Sora Editor（LGPL-2.1）的 Android View。
- * 只在这里做滚动边缘监听，不复制 MP-Manager 的 GPL 代码。
+ * 接入滚动边缘监听、分页查找结果和自定义排版。
  */
 class SoraCodeEditor(context: Context) : CodeEditor(context) {
     var onScrollEdge: ((Int) -> Unit)? = null
+    internal var searchRanges: List<IntRange> = emptyList()
+        set(value) {
+            if (field === value) return
+            field = value
+            invalidate()
+        }
+
+    override fun computeMatchedPositions(line: Int, positions: io.github.rosemoe.sora.util.LongArrayList) {
+        positions.clear()
+        if (searchRanges.isEmpty()) return
+        val left = text.getCharIndex(line, 0)
+        val right = left + text.getColumnCount(line)
+        forEachLineMatch(searchRanges, left, right) { start, end ->
+            positions.add(io.github.rosemoe.sora.util.IntPair.pack(start, end))
+        }
+    }
     private var awayFromEdge = false
     private var lastEdge = 0
     private var lastScrollNotifyAt = 0L
@@ -162,6 +178,7 @@ fun SoraCodeEditorView(
     editorText: Color = Color(0xFF111111),
     editorMuted: Color = Color(0xFF8A8A8A),
     editorAccent: Color = Color(0xFF2F80FF),
+    searchRanges: List<IntRange> = emptyList(),
     onScrollEdge: (Int) -> Unit = {}
 ) {
     // 读取文档版本，驱动 AndroidView 的 update 在每次文本/选区变化后执行
@@ -184,6 +201,7 @@ fun SoraCodeEditorView(
             }
         },
         update = { view ->
+            view.searchRanges = searchRanges
             binding.bind(
                 view = view,
                 state = state,
@@ -254,11 +272,13 @@ private class WrapGuideRenderer(private val owner: SoraCodeEditor) : EditorRende
         val visibleCount = lastLine - firstLine + 1
         val tops = FloatArray(visibleCount)
         val bottoms = FloatArray(visibleCount)
+        val clearWidths = FloatArray(visibleCount) { Float.POSITIVE_INFINITY }
         val offsetY = owner.offsetY
         for (line in firstLine..lastLine) {
             val k = line - firstLine
             tops[k] = lineTopY(line) - offsetY
             bottoms[k] = lineBottomY(line) - offsetY
+            if (layout is HangingWrapLayout) clearWidths[k] = layout.clearWidth(line)
         }
         val indentCountMode = styles.isIndentCountMode()
         val spaceWidth = paintGeneral.spaceWidth
@@ -300,9 +320,23 @@ private class WrapGuideRenderer(private val owner: SoraCodeEditor) : EditorRende
                     if (i == currentBlock) EditorColorScheme.BLOCK_LINE_CURRENT else EditorColorScheme.BLOCK_LINE
                 )
                 if ((color ushr 24) == 0) continue
-                // 参考线保持连续，空行也不断开。
-                rect.set(guideX - half, clippedTop, guideX + half, clippedBottom)
-                drawColor(canvas, color, rect)
+                // 只在空白区画线。退格的注释、多行字符串及闭合括号不会被竖线穿过。
+                val x = kotlin.math.round(guideX - half)
+                val right = x + kotlin.math.round(half * 2f).coerceAtLeast(1f)
+                var from = clippedTop
+                for (k in clearWidths.indices) {
+                    if (tops[k] >= clippedBottom) break
+                    if (bottoms[k] <= from || clearWidths[k] > localX + half + owner.dpUnit) continue
+                    if (tops[k] > from) {
+                        rect.set(x, from, right, tops[k])
+                        drawColor(canvas, color, rect)
+                    }
+                    from = bottoms[k]
+                }
+                if (from < clippedBottom) {
+                    rect.set(x, from, right, clippedBottom)
+                    drawColor(canvas, color, rect)
+                }
             } catch (_: IndexOutOfBoundsException) {
             }
         }
@@ -521,7 +555,8 @@ private class SoraBinding {
             scheme.setColor(EditorColorScheme.SCROLL_BAR_THUMB, if (dark) 0x99FFFFFF.toInt() else 0x99000000.toInt())
             scheme.setColor(EditorColorScheme.SCROLL_BAR_TRACK, if (dark) 0x22FFFFFF else 0x22000000)
             scheme.setColor(EditorColorScheme.SCROLL_BAR_THUMB_PRESSED, if (dark) 0xCCFFFFFF.toInt() else 0xCC000000.toInt())
-            scheme.setColor(EditorColorScheme.MATCHED_TEXT_BACKGROUND, 0x66FFC107)
+            scheme.setColor(EditorColorScheme.MATCHED_TEXT_BACKGROUND, if (dark) 0xFF235570.toInt() else 0xFFA5DBFD.toInt())
+            scheme.setColor(EditorColorScheme.MATCHED_TEXT_BORDER, 0)
             runCatching { view.invalidate() }
         }
 
@@ -572,7 +607,8 @@ private class SoraBinding {
         if (focusRequest != lastFocusRequest) {
             lastFocusRequest = focusRequest
             if (focusRequest > 0) {
-                view.requestFocus()
+                // 查找导航只滚动正文，避免从查找/替换输入框抢走键盘焦点。
+                if (view.searchRanges.isEmpty()) view.requestFocus()
                 view.post { view.ensureSelectionVisible() }
             }
         }
