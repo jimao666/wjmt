@@ -26,6 +26,14 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.*
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInWindow
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.foundation.border
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.ui.semantics.Role
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -169,6 +177,11 @@ internal fun EditorFindPanel(
                 }
                 Box(Modifier.size(34.dp, 44.dp).clickable { historyFor = isReplace }, contentAlignment = Alignment.Center) {
                     Icon(Icons.Default.ArrowDropDown, if (isReplace) "替换记录" else "查找记录", tint = ink)
+                    HistoryPopup(historyFor == isReplace, isReplace, history, { historyFor = null }) { value ->
+                        update(isReplace, TextFieldValue(value, TextRange(0, value.length)))
+                        historyFor = null
+                        (if (isReplace) replaceFocus else findFocus).requestFocus()
+                    }
                 }
             }
         }
@@ -196,38 +209,98 @@ internal fun EditorFindPanel(
             }
         }
     }
-    historyFor?.let { replace ->
-        var entries by remember(replace) { mutableStateOf(history.read(replace)) }
-        var selected by remember(replace) { mutableStateOf(emptySet<String>()) }
-        AlertDialog(onDismissRequest = { historyFor = null }, title = { Text(if (replace) "替换记录" else "查找记录") }, text = {
-            if (entries.isEmpty()) Text("暂无记录") else LazyColumn(Modifier.heightIn(max = 360.dp)) {
-                items(entries, key = { it }) { value ->
-                    val checked = value in selected
-                    fun toggle() { selected = if (checked) selected - value else selected + value }
-                    Row(Modifier.fillMaxWidth().clickable {
-                        if (selected.isNotEmpty()) toggle() else {
-                            update(replace, TextFieldValue(value, TextRange(0, value.length)))
-                            historyFor = null
-                            (if (replace) replaceFocus else findFocus).requestFocus()
+}
+
+private val historyInk = Color(0xff242933)
+private val historyMuted = Color(0xff697484)
+private val historyBlue = Color(0xff2169d5)
+
+@Composable
+private fun HistoryPopup(open: Boolean, replace: Boolean, history: EditorFindHistory,
+    dismiss: () -> Unit, choose: (String) -> Unit) {
+    val state = remember { MutableTransitionState(false) }
+    state.targetState = open
+    if (state.isIdle && !open && !state.currentState) return
+    val motion = updateTransition(state, label = "记录面板")
+    val progress by motion.animateFloat({ tween(if (targetState) 175 else 105) }, label = "展开") {
+        if (it) 1f else 0f
+    }
+    var entries by remember(replace) { mutableStateOf(history.read(replace)) }
+    var selected by remember { mutableStateOf(emptySet<String>()) }
+    val density = LocalDensity.current
+    var room by remember { mutableStateOf(260.dp) }
+    Spacer(Modifier.size(1.dp).onGloballyPositioned { room = with(density) { it.positionInWindow().y.toDp() - 64.dp } })
+    val position = remember {
+        object : PopupPositionProvider {
+            override fun calculatePosition(anchorBounds: IntRect, windowSize: IntSize,
+                layoutDirection: LayoutDirection, popupContentSize: IntSize) = IntOffset(
+                (anchorBounds.right - popupContentSize.width).coerceIn(0, (windowSize.width - popupContentSize.width).coerceAtLeast(0)),
+                (anchorBounds.top - popupContentSize.height).coerceAtLeast(0))
+        }
+    }
+    Popup(position, onDismissRequest = dismiss, properties = PopupProperties(focusable = true)) {
+        val shape = RoundedCornerShape(12.dp)
+        Surface(Modifier.padding(8.dp).width(236.dp).heightIn(max = room.coerceIn(114.dp, 260.dp))
+            .graphicsLayer {
+                transformOrigin = TransformOrigin(.96f, 1f)
+                alpha = progress
+                scaleX = .94f + .06f * progress
+                scaleY = .84f + .16f * progress
+                translationY = 6.dp.toPx() * (1 - progress)
+            }.border(1.dp, Color(0xffe8ebf0), shape), shape = shape, color = Color.White,
+            contentColor = historyInk, shadowElevation = 6.dp) {
+            Column {
+                Row(Modifier.fillMaxWidth().padding(start = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text(if (replace) "替换记录" else "查找记录", fontSize = 13.sp,
+                        fontWeight = androidx.compose.ui.text.font.FontWeight.Medium)
+                    Text("  ${entries.size}", fontSize = 11.sp, color = historyMuted)
+                    Spacer(Modifier.weight(1f))
+                    Box(Modifier.size(38.dp).clickable(onClick = dismiss), contentAlignment = Alignment.Center) {
+                        Icon(Icons.Default.Close, "关闭记录", Modifier.size(16.dp), tint = historyMuted)
+                    }
+                }
+                HorizontalDivider(color = Color(0xffedf0f4))
+                if (entries.isEmpty()) {
+                    Text("暂无记录", Modifier.align(Alignment.CenterHorizontally).padding(vertical = 18.dp),
+                        color = historyMuted, fontSize = 13.sp)
+                } else {
+                    LazyColumn(Modifier.weight(1f, fill = false)) {
+                        items(entries, key = { it }) { value ->
+                            val checked = value in selected
+                            fun toggle() { selected = if (checked) selected - value else selected + value }
+                            Row(Modifier.fillMaxWidth().background(if (checked) Color(0xffedf5ff) else Color.White)
+                                .clickable { if (selected.isEmpty()) choose(value) else toggle() }
+                                .padding(start = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Text(value, Modifier.weight(1f).padding(vertical = 7.dp), maxLines = 2,
+                                    fontSize = 13.sp, lineHeight = 18.sp, overflow = TextOverflow.Ellipsis)
+                                Box(Modifier.size(40.dp).toggleable(checked, role = Role.Checkbox) { toggle() },
+                                    contentAlignment = Alignment.Center) {
+                                    val box = RoundedCornerShape(5.dp)
+                                    Box(Modifier.size(16.dp).background(if (checked) historyBlue else Color.White, box)
+                                        .border(1.dp, if (checked) historyBlue else Color(0xffbbc4d1), box),
+                                        contentAlignment = Alignment.Center) {
+                                        if (checked) Icon(Icons.Default.Check, null, Modifier.size(13.dp), tint = Color.White)
+                                    }
+                                }
+                            }
                         }
-                    }, verticalAlignment = Alignment.CenterVertically) {
-                        Text(value, Modifier.weight(1f), maxLines = 2, overflow = TextOverflow.Ellipsis)
-                        Checkbox(checked, { toggle() })
+                    }
+                    HorizontalDivider(color = Color(0xffedf0f4))
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        val all = selected.size == entries.size
+                        Text(if (all) "取消全选" else "全选", Modifier.clickable {
+                            selected = if (all) emptySet() else entries.toSet()
+                        }.padding(horizontal = 14.dp, vertical = 10.dp), color = historyBlue, fontSize = 12.sp)
+                        Text(if (selected.isEmpty()) "删除" else "删除 (${selected.size})", Modifier.clickable(selected.isNotEmpty()) {
+                            entries = entries.filterNot { it in selected }
+                            history.save(replace, entries)
+                            selected = emptySet()
+                        }.padding(horizontal = 14.dp, vertical = 10.dp), fontSize = 12.sp,
+                            color = if (selected.isEmpty()) Color(0xffa6afbb) else Color(0xffcf4046))
                     }
                 }
             }
-        }, confirmButton = {
-            TextButton(onClick = { historyFor = null }) { Text("关闭") }
-        }, dismissButton = {
-            Row {
-                TextButton(enabled = entries.isNotEmpty(), onClick = { selected = if (selected.size == entries.size) emptySet() else entries.toSet() }) { Text(if (entries.isNotEmpty() && selected.size == entries.size) "取消全选" else "全选") }
-                TextButton(enabled = selected.isNotEmpty(), onClick = {
-                    entries = entries.filterNot { it in selected }
-                    history.save(replace, entries)
-                    selected = emptySet()
-                }) { Text("删除(${selected.size})") }
-            }
-        })
+        }
     }
 }
 
