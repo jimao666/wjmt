@@ -1,6 +1,17 @@
 package com.suibian.sunfile.ui
 
 import android.content.Context
+import androidx.compose.animation.core.MutableTransitionState
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.updateTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.unit.*
+import androidx.compose.ui.window.Popup
+import androidx.compose.ui.window.PopupPositionProvider
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -31,6 +42,7 @@ import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.PopupProperties
 import com.suibian.sunfile.ui.theme.SunColors
 import org.json.JSONArray
 import java.util.regex.Pattern
@@ -173,13 +185,13 @@ internal fun EditorFindPanel(
                 Box(Modifier.size(40.dp, 42.dp).clickable { menu = true }, contentAlignment = Alignment.Center) {
                     Icon(Icons.Default.MoreVert, "查找选项", tint = ink)
                 }
-                DropdownMenu(expanded = menu, onDismissRequest = { menu = false }, modifier = Modifier.width(192.dp).background(SunColors.Surface1)) {
+                FindOptionsPopup(menu, { menu = false }) {
                     listOf("正则表达式" to options.regex, "全词匹配" to options.whole, "区分大小写" to options.caseSensitive).forEachIndexed { i, (name, checked) ->
-                        DropdownMenuItem(text = { Text(name, color = ink, fontSize = 16.sp) }, trailingIcon = { Checkbox(checked, null) }, onClick = {
+                        DropdownMenuItem(modifier = Modifier.height(38.dp), contentPadding = PaddingValues(horizontal = 12.dp), text = { Text(name, color = ink, fontSize = 13.sp) }, trailingIcon = { Checkbox(checked, null, Modifier.size(18.dp)) }, onClick = {
                             onOptions(when (i) { 0 -> options.copy(regex = !checked); 1 -> options.copy(whole = !checked); else -> options.copy(caseSensitive = !checked) })
                         })
                     }
-                    DropdownMenuItem(text = { Text("关闭", color = ink, fontSize = 16.sp) }, onClick = { menu = false; onClose() })
+                    DropdownMenuItem(modifier = Modifier.height(38.dp), contentPadding = PaddingValues(horizontal = 12.dp), text = { Text("关闭", color = ink, fontSize = 13.sp) }, onClick = { menu = false; onClose() })
                 }
             }
         }
@@ -216,5 +228,40 @@ internal fun EditorFindPanel(
                 }) { Text("删除(${selected.size})") }
             }
         })
+    }
+}
+
+@Composable
+private fun FindOptionsPopup(open: Boolean, dismiss: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
+    val state = remember { MutableTransitionState(false) }
+    state.targetState = open
+    if (!state.currentState && !state.targetState && state.isIdle) return
+    val transition = updateTransition(state, label = "查找菜单")
+    val progress by transition.animateFloat({ tween(if (targetState) 160 else 110) }, label = "展开") {
+        if (it) 1f else 0f
+    }
+    val gap = with(androidx.compose.ui.platform.LocalDensity.current) { 6.dp.roundToPx() }
+    val position = remember(gap) {
+        object : PopupPositionProvider {
+            override fun calculatePosition(anchorBounds: IntRect, windowSize: IntSize,
+                layoutDirection: LayoutDirection, popupContentSize: IntSize): IntOffset {
+                val x = if (layoutDirection == LayoutDirection.Ltr) anchorBounds.right - popupContentSize.width
+                    else anchorBounds.left
+                return IntOffset(x.coerceIn(0, (windowSize.width - popupContentSize.width).coerceAtLeast(0)),
+                    (anchorBounds.top - popupContentSize.height - gap).coerceAtLeast(0))
+            }
+        }
+    }
+    Popup(popupPositionProvider = position, onDismissRequest = dismiss, properties = PopupProperties(focusable = true)) {
+        val layoutDirection = androidx.compose.ui.platform.LocalLayoutDirection.current
+        Surface(modifier = Modifier.padding(horizontal = 6.dp).width(154.dp).graphicsLayer {
+            transformOrigin = TransformOrigin(if (layoutDirection == LayoutDirection.Ltr) .9f else .1f, 1f)
+            alpha = progress
+            scaleX = .92f + .08f * progress
+            scaleY = .84f + .16f * progress
+            translationY = gap * (1f - progress)
+        }, shape = RoundedCornerShape(4.dp), color = SunColors.Surface1, shadowElevation = 5.dp) {
+            Column(Modifier.verticalScroll(rememberScrollState()).padding(vertical = 4.dp), content = content)
+        }
     }
 }
