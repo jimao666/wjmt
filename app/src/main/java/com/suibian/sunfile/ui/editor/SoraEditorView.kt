@@ -1,6 +1,8 @@
 package com.suibian.sunfile.ui.editor
 
 import android.content.Context
+import com.suibian.sunfile.ui.EditorSelectionAction
+import com.suibian.sunfile.ui.installSelectionMore
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.RectF
@@ -23,7 +25,7 @@ import io.github.rosemoe.sora.text.Content
 import io.github.rosemoe.sora.text.ContentListener
 import io.github.rosemoe.sora.widget.CodeEditor
 import io.github.rosemoe.sora.widget.EditorRenderer
-import io.github.rosemoe.sora.widget.style.SelectionHandleStyle
+import io.github.rosemoe.sora.util.IntPair
 import io.github.rosemoe.sora.widget.schemes.EditorColorScheme
 
 /**
@@ -50,48 +52,45 @@ class SoraCodeEditor(context: Context) : CodeEditor(context) {
     }
     private var findTick = 0
     private var pendingReveal = false
-    private var findOffset = -1
-    private val caretPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private var activeMatch: IntRange? = null
+    internal var activeFill = 0
 
-    internal fun updateFindCursor(request: Int) {
-        if (request == findTick) return
+    override fun computeHighlightPositions(line: Int, positions: androidx.collection.MutableLongLongMap) {
+        super.computeHighlightPositions(line, positions)
+        val hit = activeMatch ?: return
+        val base = text.getCharIndex(line, 0)
+        val start = maxOf(0, hit.first - base)
+        val end = minOf(text.getColumnCount(line), hit.last + 1 - base)
+        if (start < end) positions.put(IntPair.pack(start, end), IntPair.pack(activeFill, 0))
+    }
+
+    internal fun updateFindCursor(request: Int, match: IntRange?) {
+        if (request == findTick && match == activeMatch) return
         findTick = request
+        activeMatch = match
         pendingReveal = request != 0
-        findOffset = if (pendingReveal) cursor.left else -1
         invalidate()
     }
 
+    override fun onSizeChanged(w: Int, h: Int, oldWidth: Int, oldHeight: Int) {
+        super.onSizeChanged(w, h, oldWidth, oldHeight)
+        if (findTick != 0 && !isFocused) pendingReveal = true
+    }
+
     override fun onDraw(canvas: Canvas) {
-        // 长文档的折行在后台完成。只在真实行坐标可用之后消费一次定位请求。
         if (pendingReveal && isEditable && width > 0 && height > 0) {
             pendingReveal = false
-            val line = cursor.leftLine
-            val col = cursor.leftColumn
+            val offset = (activeMatch?.first ?: cursor.left).coerceIn(0, text.length)
+            val pos = text.indexer.getCharPosition(offset)
             scroller.forceFinished(true)
-            ensurePositionVisible(line, col, true)
-            val y = getCharOffsetY(line, col)
-            val x = getCharOffsetX(line, col)
+            val y = getCharOffsetY(pos.line, pos.column)
+            val x = getCharOffsetX(pos.line, pos.column)
             val gutter = measureTextRegionOffset()
-            val margin = rowHeight.toFloat()
-            val dx = if (!isWordwrap && (x < gutter + margin || x > width - margin))
+            val dx = if (!isWordwrap && (x < gutter + rowHeight || x > width - rowHeight))
                 x - (gutter + (width - gutter) / 3f) else 0f
             eventHandler.scrollBy(dx, y - (height + rowHeight) / 2f)
-            eventHandler.notifyLater()
         }
         super.onDraw(canvas)
-        // 查找输入框持有焦点时，Sora 跳过光标绘制。沿用原生手柄样式及命中区域。
-        if (findOffset < 0 || pendingReveal || isFocused || !isEditable ||
-            cursor.left != findOffset || cursor.isSelected) return
-        val x = getCharOffsetX(cursor.leftLine, cursor.leftColumn)
-        val y = getCharOffsetY(cursor.leftLine, cursor.leftColumn)
-        if (x < measureTextRegionOffset() - 1f || x > width || y <= 0 || y - rowHeight >= height) return
-        caretPaint.color = colorScheme.getColor(EditorColorScheme.SELECTION_INSERT)
-        caretPaint.strokeWidth = insertSelectionWidth
-        canvas.drawLine(x, y - rowHeight, x, y, caretPaint)
-        if (eventHandler.shouldDrawInsertHandle()) {
-            handleStyle.draw(canvas, SelectionHandleStyle.HANDLE_TYPE_INSERT, x, y, rowHeight,
-                colorScheme.getColor(EditorColorScheme.SELECTION_HANDLE), insertHandleDescriptor)
-        }
     }
 
     private var awayFromEdge = false
@@ -226,16 +225,17 @@ fun SoraCodeEditorView(
     editorMuted: Color = Color(0xFF8A8A8A),
     editorAccent: Color = Color(0xFF2F80FF),
     searchRanges: List<IntRange> = emptyList(),
+    activeMatch: IntRange? = null,
     findOpen: Boolean = false,
     findCursorRequest: Int = 0,
+    onSelectionAction: (EditorSelectionAction) -> Unit = {},
     onScrollEdge: (Int) -> Unit = {}
 ) {
     // 读取文档版本，驱动 AndroidView 的 update 在每次文本/选区变化后执行
     val textRevision = state.textRevision
     // 读取 revision/selection 让外层重组，具体值由 binding 从 state 中读取
-    state.revision
-    state.document.selection
     val binding = remember { SoraBinding() }
+    val selectionAction = androidx.compose.runtime.rememberUpdatedState(onSelectionAction)
 
     DisposableEffect(binding) {
         onDispose { binding.dispose() }
@@ -246,10 +246,13 @@ fun SoraCodeEditorView(
         factory = { context ->
             SoraCodeEditor(context).also { view ->
                 binding.attachView(view)
+                view.installSelectionMore { selectionAction.value(it) }
                 view.onScrollEdge = { dir -> onScrollEdge(dir) }
             }
         },
         update = { view ->
+            // 让仅选区变化也触发 AndroidView 更新。
+            state.revision
             view.searchRanges = searchRanges
             binding.bind(
                 view = view,
@@ -269,7 +272,7 @@ fun SoraCodeEditorView(
                 editorMuted = editorMuted,
                 editorAccent = editorAccent
             )
-            view.updateFindCursor(if (findOpen) findCursorRequest else 0)
+            view.updateFindCursor(if (findOpen) findCursorRequest else 0, activeMatch)
             view.onScrollEdge = { dir -> onScrollEdge(dir) }
         }
     )
@@ -609,6 +612,7 @@ private class SoraBinding {
             scheme.setColor(EditorColorScheme.SCROLL_BAR_THUMB_PRESSED, if (dark) 0xCCFFFFFF.toInt() else 0xCC000000.toInt())
             scheme.setColor(EditorColorScheme.MATCHED_TEXT_BACKGROUND, if (dark) 0xFF235570.toInt() else 0xFFA5DBFD.toInt())
             scheme.setColor(EditorColorScheme.MATCHED_TEXT_BORDER, 0)
+            view.activeFill = if (dark) 0xFF92551D.toInt() else 0xFFFFBC58.toInt()
             runCatching { view.invalidate() }
         }
 
@@ -651,17 +655,19 @@ private class SoraBinding {
             } finally {
                 suppress = false
             }
-            syncSelection(force = stateChanged)
+            syncSelection(force = stateChanged, reveal = !findOpen)
         } else {
-            syncSelection(force = false)
+            syncSelection(force = false, reveal = !findOpen)
         }
 
         if (focusRequest != lastFocusRequest) {
             lastFocusRequest = focusRequest
             if (focusRequest > 0) {
                 // 查找导航只滚动正文，避免从查找/替换输入框抢走键盘焦点。
-                if (!findOpen) view.requestFocus()
-                view.post { view.ensureSelectionVisible() }
+                if (!findOpen) {
+                    view.requestFocus()
+                    view.post { view.ensureSelectionVisible() }
+                }
             }
         }
     }
@@ -672,7 +678,7 @@ private class SoraBinding {
         runCatching { v.text.addContentListener(listener) }
     }
 
-    private fun syncSelection(force: Boolean) {
+    private fun syncSelection(force: Boolean, reveal: Boolean) {
         val s = state ?: return
         val v = view ?: return
         val doc = s.document
@@ -686,7 +692,7 @@ private class SoraBinding {
         suppress = true
         try {
             if (sel.collapsed) {
-                v.setSelection(leftLine, leftCol, true)
+                v.setSelection(leftLine, leftCol, reveal)
             } else {
                 v.setSelectionRegion(leftLine, leftCol, rightLine, rightCol, true)
             }
