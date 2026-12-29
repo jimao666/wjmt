@@ -103,6 +103,7 @@ import com.suibian.sunfile.ui.theme.*
 import com.suibian.sunfile.vm.EditorViewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
@@ -155,6 +156,51 @@ private data class SearchHit(
     val end: Int
 )
 
+// 连续、等距、等长的匹配压缩为一段；只为当前页提供惰性高亮视图。
+private class SearchResults : AbstractList<SearchHit>() {
+    private class Run(val base: Int, val page: Int, val start: Int, val length: Int, var step: Int = 0)
+    private val runs = ArrayList<Run>()
+    override var size = 0
+        private set
+    fun append(page: Int, start: Int, end: Int) {
+        val last = runs.lastOrNull()
+        if (last != null && last.page == page && last.length == end - start && size - last.base == 1)
+            last.step = start - last.start
+        if (last == null || last.page != page || last.length != end - start ||
+            start != last.start + (size - last.base) * last.step) {
+            runs.add(Run(size, page, start, end - start))
+        }
+        size++
+    }
+    override fun get(index: Int): SearchHit {
+        require(index in indices)
+        val pos = runs.binarySearchBy(index) { it.base }
+        val run = runs[if (pos >= 0) pos else -pos - 2]
+        val start = run.start + (index - run.base) * run.step
+        return SearchHit(run.page, start, start + run.length)
+    }
+    fun ranges(page: Int): List<IntRange> {
+        fun lowerBound(target: Int): Int {
+            var lo = 0
+            var hi = runs.size
+            while (lo < hi) {
+                val mid = (lo + hi) ushr 1
+                if (runs[mid].page < target) lo = mid + 1 else hi = mid
+            }
+            return runs.getOrNull(lo)?.base ?: size
+        }
+        val base = lowerBound(page)
+        val count = lowerBound(page + 1) - base
+        return object : AbstractList<IntRange>() {
+            override val size = count
+            override fun get(index: Int): IntRange {
+                val hit = this@SearchResults[base + index]
+                return hit.start until hit.end
+            }
+        }
+    }
+}
+
 private data class CrossHit(
     val session: VirtualFileSession,
     val page: Int,
@@ -186,6 +232,73 @@ private fun buildSideTree(root: File, expanded: Set<String>, limit: Int = 3000):
     }
     walk(root, 0)
     return out
+}
+
+@Composable
+private fun SideTreeHeader(root: File, onNavigate: (File) -> Unit) {
+    val context = LocalContext.current
+    val parent = root.absoluteFile.parentFile
+    var children by remember { mutableStateOf<List<File>>(emptyList()) }
+    var loading by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    fun enter(dir: File) {
+        children = emptyList()
+        loading = true
+        scope.launch {
+            val accessible = withContext(Dispatchers.IO) {
+                runCatching { dir.isDirectory && dir.canRead() && dir.canExecute() }.getOrDefault(false)
+            }
+            loading = false
+            if (accessible) onNavigate(dir)
+            else Toast.makeText(context, "目录不存在或无权访问", Toast.LENGTH_SHORT).show()
+        }
+    }
+    Row(Modifier.fillMaxWidth().padding(start = 14.dp, end = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text("文件树", color = SunColors.TextTertiary, fontSize = 10.sp, modifier = Modifier.weight(1f))
+        TextButton(enabled = parent != null && !loading, onClick = { parent?.let { enter(it) } }, contentPadding = PaddingValues(horizontal = 5.dp)) {
+            Icon(Icons.Default.KeyboardArrowUp, null, modifier = Modifier.size(16.dp))
+            Text("上级", fontSize = 11.sp)
+        }
+        TextButton(enabled = !loading, contentPadding = PaddingValues(horizontal = 5.dp), onClick = {
+            loading = true
+            scope.launch {
+                // 单独枚举直属目录，避免展开的子树占满文件树条数上限。
+                val dirs = withContext(Dispatchers.IO) {
+                    runCatching { root.listFiles()?.filter { it.isDirectory }?.sortedBy { it.name.lowercase() } }.getOrNull()
+                }
+                loading = false
+                when {
+                    dirs == null -> Toast.makeText(context, "无法读取目录", Toast.LENGTH_SHORT).show()
+                    dirs.isEmpty() -> Toast.makeText(context, "没有下级目录", Toast.LENGTH_SHORT).show()
+                    dirs.size == 1 -> enter(dirs.first())
+                    else -> children = dirs
+                }
+            }
+        }) {
+            Icon(Icons.Default.KeyboardArrowDown, null, modifier = Modifier.size(16.dp))
+            Text("下级", fontSize = 11.sp)
+        }
+    }
+    if (children.isNotEmpty()) {
+        val dirs = children
+        AlertDialog(
+            onDismissRequest = { children = emptyList() },
+            title = { Text("选择下级目录") },
+            text = {
+                LazyColumn(Modifier.fillMaxWidth().heightIn(max = 360.dp)) {
+                    items(count = dirs.size, key = { dirs[it].absolutePath }) { index ->
+                        val dir = dirs[index]
+                        Row(Modifier.fillMaxWidth().clickable { enter(dir) }.padding(vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Outlined.Folder, null, tint = SunColors.Folder, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text(dir.name, fontSize = 14.sp)
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { children = emptyList() }) { Text("取消") } }
+        )
+    }
 }
 
 /** 多文件版本的高性能编辑器界面；每个标签页拥有独立的全文文档、选区与撤销栈。 */
@@ -224,7 +337,7 @@ fun VirtualEditorWorkspaceOverlay(
     var visible by remember { mutableStateOf(false) }
     var sidebarOpen by remember { mutableStateOf(false) }
     var expandedDirs by remember(file) { mutableStateOf(setOf(rootDir.absolutePath)) }
-    var treeItems by remember(file) { mutableStateOf<List<SideTreeItem>>(emptyList()) }
+    var treeItems by remember(file, rootDir) { mutableStateOf<List<SideTreeItem>>(emptyList()) }
     var treeReload by remember { mutableIntStateOf(0) }
     var fontSize by remember(file) { mutableIntStateOf(prefs.editorFontSize) }
     var wrap by remember(file) { mutableStateOf(prefs.editorWrap) }
@@ -235,6 +348,8 @@ fun VirtualEditorWorkspaceOverlay(
     var menuOpen by remember { mutableStateOf(false) }
     var showFind by remember { mutableStateOf(false) }
     var replaceOpen by remember { mutableStateOf(false) }
+    var findOptions by remember { mutableStateOf(EditorFindOptions()) }
+    val findHistory = remember(context) { EditorFindHistory(context) }
     var findQuery by remember { mutableStateOf("") }
     var replaceQuery by remember { mutableStateOf("") }
     var findIndex by remember { mutableIntStateOf(0) }
@@ -646,6 +761,7 @@ fun VirtualEditorWorkspaceOverlay(
     LaunchedEffect(activeIndex) {
         showFind = false
         replaceOpen = false
+        findIndex = -1
         findQuery = ""
         matches = emptyList()
         replaceQuery = ""
@@ -790,35 +906,36 @@ fun VirtualEditorWorkspaceOverlay(
         val safe = ((index % matches.size) + matches.size) % matches.size
         findIndex = safe
         val hit = matches[safe]
-        val store = session.paged
-        if (store != null && hit.page != session.pagedPage) {
+        fun locate() {
+            val at = hit.start.coerceIn(0, editor.document.length)
+            editor.setSelection(at, at)
+        }
+        if (session.paged != null && hit.page != session.pagedPage) {
             scope.launch {
                 switchToPage(session, hit.page)
-                val length = editor.document.length
-                editor.setSelection(hit.start.coerceIn(0, length), hit.end.coerceIn(0, length))
-                session.focusRequestTick++
+                if (session.pagedPage == hit.page) locate()
             }
-        } else {
-            val length = editor.document.length
-            editor.setSelection(hit.start.coerceIn(0, length), hit.end.coerceIn(0, length))
-            session.focusRequestTick++
-        }
+        } else locate()
     }
 
     fun replaceCurrentMatch() {
-        if (findQuery.isEmpty() || matches.isEmpty() || findIndex !in matches.indices) return
-        val hit = matches[findIndex]
+        if (findQuery.isEmpty() || matches.isEmpty()) return
+        val index = findIndex.coerceIn(matches.indices)
+        val hit = matches[index]
         val replacement = replaceQuery
+        val pattern = runCatching { findOptions.pattern(findQuery) }.getOrNull() ?: return
         fun apply() {
-            val length = editor.document.length
-            val start = hit.start.coerceIn(0, length)
-            val end = hit.end.coerceIn(start, length)
+            if (session.paged != null && session.pagedPage != hit.page) return
+            val start = hit.start
+            val end = hit.end
+            val matcher = pattern.matcher(snapshot())
+            if (start > editor.document.length || !matcher.find(start) || matcher.start() != start || matcher.end() != end) return
             editor.replaceRange(
                 start, end, replacement,
                 VirtualSelection(start + replacement.length, start + replacement.length)
             )
-            findIndex = (findIndex + 1).coerceAtMost((matches.size - 1).coerceAtLeast(0))
-            session.focusRequestTick++
+            findIndex = index + if (pattern.matcher(replacement).find()) 1 else 0
+            matches = emptyList()
             searchEpoch++
         }
         val store = session.paged
@@ -836,22 +953,25 @@ fun VirtualEditorWorkspaceOverlay(
         val query = findQuery
         if (query.isEmpty()) return
         val replacement = replaceQuery
+        val pattern = runCatching { findOptions.pattern(query) }.getOrNull() ?: return
+        fun replaceIn(text: String): Pair<String, Int> {
+            val matcher = pattern.matcher(text)
+            if (!matcher.find()) return text to 0
+            val out = StringBuilder()
+            var offset = 0
+            var count = 0
+            do {
+                out.append(text, offset, matcher.start()).append(replacement)
+                offset = matcher.end()
+                count++
+            } while (matcher.find())
+            return out.append(text, offset, text.length).toString() to count
+        }
         val store = session.paged
         if (store == null) {
-            val oldText = snapshot()
-            val sb = StringBuilder()
-            var i = 0
-            var count = 0
-            while (i <= oldText.length - query.length) {
-                val at = oldText.indexOf(query, i, ignoreCase = true)
-                if (at < 0) break
-                sb.append(oldText, i, at).append(replacement)
-                i = at + query.length
-                count++
-            }
+            val (newText, count) = replaceIn(snapshot())
             if (count > 0) {
-                sb.append(oldText, i, oldText.length)
-                editor.replaceRange(0, editor.document.length, sb.toString(), VirtualSelection(0, 0))
+                editor.replaceRange(0, editor.document.length, newText, VirtualSelection(0, 0))
                 searchEpoch++
                 Toast.makeText(context, "已替换 $count 处", Toast.LENGTH_SHORT).show()
             } else {
@@ -867,19 +987,8 @@ fun VirtualEditorWorkspaceOverlay(
                 var newCurrent: String? = null
                 for (page in 0 until store.pageCount) {
                     val text = if (page == currentPage) currentLive else store.readPage(page)
-                    val sb = StringBuilder()
-                    var i = 0
-                    var count = 0
-                    while (i <= text.length - query.length) {
-                        val at = text.indexOf(query, i, ignoreCase = true)
-                        if (at < 0) break
-                        sb.append(text, i, at).append(replacement)
-                        i = at + query.length
-                        count++
-                    }
+                    val (newText, count) = replaceIn(text)
                     if (count > 0) {
-                        sb.append(text, i, text.length)
-                        val newText = sb.toString()
                         total += count
                         if (page == currentPage) newCurrent = newText else store.writePage(page, newText)
                     }
@@ -953,47 +1062,31 @@ fun VirtualEditorWorkspaceOverlay(
         session.cursorHistoryIndex = session.cursorHistory.lastIndex
     }
 
-    LaunchedEffect(showFind, findQuery, currentTextRevision, activeIndex, session.paged, session.pagedPage, searchEpoch) {
+    LaunchedEffect(showFind, findQuery, findOptions, currentTextRevision, activeIndex, session.paged, session.pagedPage, searchEpoch) {
+        matches = emptyList()
         if (!showFind || findQuery.isEmpty()) {
-            matches = emptyList()
+            findIndex = -1
             return@LaunchedEffect
         }
         delay(if (doc.length > 200_000) 220 else 70)
-        val query = findQuery
+        val pattern = runCatching { findOptions.pattern(findQuery) }.getOrNull() ?: return@LaunchedEffect
         val store = session.paged
-        if (store != null) {
-            // 跨页搜索：所有页都扫描；当前页用编辑器的未保存文本覆盖
-            val currentPage = session.pagedPage
-            val liveText = snapshot()
-            matches = withContext(Dispatchers.IO) {
-                runCatching {
-                    store.findAll(
-                        query = query,
-                        matchCase = false,
-                        maxResults = 500,
-                        overridePage = currentPage,
-                        overrideText = liveText
-                    ).map { SearchHit(it.page, it.startOffset, it.endOffset) }
-                }.getOrDefault(emptyList())
+        val currentPage = if (store == null) 0 else session.pagedPage
+        val liveText = snapshot()
+        matches = withContext(if (store == null) Dispatchers.Default else Dispatchers.IO) {
+            val out = SearchResults()
+            for (page in 0 until (store?.pageCount ?: 1)) {
+                ensureActive()
+                val text = if (page == currentPage) liveText else runCatching { store!!.readPage(page) }.getOrNull() ?: continue
+                val matcher = pattern.matcher(text)
+                while (matcher.find()) {
+                    ensureActive()
+                    out.append(page, matcher.start(), matcher.end())
+                }
             }
-        } else {
-            val text = snapshot()
-            matches = withContext(Dispatchers.Default) {
-                runCatching {
-                    val out = ArrayList<SearchHit>()
-                    var i = 0
-                    while (i <= text.length - query.length) {
-                        val at = text.indexOf(query, i, ignoreCase = true)
-                        if (at < 0) break
-                        out.add(SearchHit(0, at, at + query.length))
-                        if (out.size >= 5000) break
-                        i = at + query.length.coerceAtLeast(1)
-                    }
-                    out
-                }.getOrDefault(emptyList())
-            }
+            out
         }
-        if (findIndex !in matches.indices) findIndex = 0
+        if (findIndex >= matches.size) findIndex = -1
     }
 
     LaunchedEffect(crossSearchOpen, crossQuery, sessions.size, activeIndex, currentTextRevision) {
@@ -1104,7 +1197,7 @@ fun VirtualEditorWorkspaceOverlay(
             batchOpen -> batchOpen = false
             historyOpen -> historyOpen = false
             previewOpen -> previewOpen = false
-            replaceOpen -> replaceOpen = false
+            showFind && replaceOpen -> replaceOpen = false
             showFind -> showFind = false
             menuOpen -> menuOpen = false
             editToolsOpen -> editToolsOpen = false
@@ -1407,13 +1500,12 @@ fun VirtualEditorWorkspaceOverlay(
                         Text(session.error ?: "读取失败", color = SunColors.TextSecondary, fontSize = 13.sp, modifier = Modifier.align(Alignment.Center))
                     } else {
                         val searchPage = session.paged?.let { session.pagedPage } ?: 0
-                        val searchRanges = if (showFind) {
-                            matches.filter { it.page == searchPage }.map { it.start until it.end }
-                        } else {
-                            emptyList()
+                        val searchRanges = remember(showFind, matches, searchPage) {
+                            if (showFind) (matches as? SearchResults)?.ranges(searchPage).orEmpty() else emptyList()
                         }
                         SoraCodeEditorView(
                             state = editor,
+                            searchRanges = searchRanges,
                             modifier = Modifier.fillMaxSize(),
                             fontSizeSp = fontSize,
                             wrap = wrap,
@@ -1545,8 +1637,12 @@ fun VirtualEditorWorkspaceOverlay(
                                     DropdownMenuItem(text = { Text("剪切", fontSize = 12.sp) }, onClick = { selectionMoreOpen = false; cutSelection() })
                                     DropdownMenuItem(text = { Text("搜索", fontSize = 12.sp) }, onClick = {
                                         selectionMoreOpen = false
-                                        findQuery = selectedText()
+                                        val selected = selectedText()
+                                        if (findQuery != selected) matches = emptyList()
+                                        findQuery = selected
                                         replaceOpen = false
+                                        findIndex = -1
+                                        editor.setSelection(doc.selection.start, doc.selection.start)
                                         showFind = true
                                         selectionMenu = false
                                     })
@@ -1560,66 +1656,17 @@ fun VirtualEditorWorkspaceOverlay(
                 }
 
                 if (showFind) {
-                    Column(Modifier.fillMaxWidth().background(palette.Surface2).padding(horizontal = 6.dp, vertical = 4.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Box(
-                                Modifier.weight(1f).background(Color(0xFFF5F5F5), RoundedCornerShape(4.dp))
-                                    .padding(horizontal = 8.dp, vertical = 6.dp)
-                            ) {
-                                if (findQuery.isEmpty()) Text("查找", color = Color.Gray, fontSize = 13.sp)
-                                BasicTextField(
-                                    value = findQuery,
-                                    onValueChange = { findQuery = it; findIndex = 0 },
-                                    textStyle = TextStyle(fontSize = 13.sp, color = Color.Black),
-                                    singleLine = true,
-                                    cursorBrush = SolidColor(SunColors.Accent),
-                                    modifier = Modifier.fillMaxWidth()
-                                )
-                            }
-                            Spacer(Modifier.width(6.dp))
-                            Text(
-                                if (matches.isEmpty()) "0/0" else "${findIndex.coerceIn(matches.indices) + 1}/${matches.size}",
-                                color = Color.Gray, fontSize = 11.sp
-                            )
-                            IconButton(onClick = { if (matches.isNotEmpty()) jumpToMatch(findIndex - 1) }, modifier = Modifier.size(28.dp)) {
-                                Icon(Icons.Default.KeyboardArrowUp, "上一个", tint = Color.DarkGray, modifier = Modifier.size(18.dp))
-                            }
-                            IconButton(onClick = { if (matches.isNotEmpty()) jumpToMatch(findIndex + 1) }, modifier = Modifier.size(28.dp)) {
-                                Icon(Icons.Default.KeyboardArrowDown, "下一个", tint = Color.DarkGray, modifier = Modifier.size(18.dp))
-                            }
-                            IconButton(onClick = { replaceOpen = !replaceOpen }, modifier = Modifier.size(28.dp)) {
-                                Icon(Icons.Default.FindReplace, "替换", tint = if (replaceOpen) SunColors.Accent else Color.DarkGray, modifier = Modifier.size(18.dp))
-                            }
-                            IconButton(onClick = { showFind = false; replaceOpen = false }, modifier = Modifier.size(28.dp)) {
-                                Icon(Icons.Default.Close, "关闭", tint = Color.Gray, modifier = Modifier.size(18.dp))
-                            }
-                        }
-                        if (replaceOpen) {
-                            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 4.dp)) {
-                                Box(
-                                    Modifier.weight(1f).background(Color(0xFFF5F5F5), RoundedCornerShape(4.dp))
-                                        .padding(horizontal = 8.dp, vertical = 6.dp)
-                                ) {
-                                    if (replaceQuery.isEmpty()) Text("替换为", color = Color.Gray, fontSize = 13.sp)
-                                    BasicTextField(
-                                        value = replaceQuery,
-                                        onValueChange = { replaceQuery = it },
-                                        textStyle = TextStyle(fontSize = 13.sp, color = Color.Black),
-                                        singleLine = true,
-                                        cursorBrush = SolidColor(SunColors.Accent),
-                                        modifier = Modifier.fillMaxWidth()
-                                    )
-                                }
-                                Spacer(Modifier.width(6.dp))
-                                TextButton(onClick = { replaceCurrentMatch() }) {
-                                    Text("替换", color = SunColors.Accent, fontSize = 12.sp)
-                                }
-                                TextButton(onClick = { replaceAllMatches() }) {
-                                    Text("全部替换", color = SunColors.Accent, fontSize = 12.sp)
-                                }
-                            }
-                        }
-                    }
+                    EditorFindPanel(
+                        findQuery, replaceQuery, replaceOpen, findOptions, findHistory,
+                        findIndex, matches.size, showSymbolBar,
+                        onFind = { if (findQuery != it) { findQuery = it; findIndex = -1; matches = emptyList() } },
+                        onReplace = { replaceQuery = it },
+                        onOptions = { findOptions = it; findIndex = -1; matches = emptyList() },
+                        onMove = { delta -> jumpToMatch(if (findIndex < 0 && delta < 0) -1 else findIndex + delta) },
+                        onSingle = { if (replaceOpen) replaceCurrentMatch() else replaceOpen = true },
+                        onAll = { replaceAllMatches() },
+                        onClose = { showFind = false; replaceOpen = false }
+                    )
                 }
 
                 val bookmarkLines = session.bookmarks.sorted()
@@ -1650,7 +1697,7 @@ fun VirtualEditorWorkspaceOverlay(
                     }
                 }
 
-                if (showSymbolBar) {
+                if (showSymbolBar && !showFind) {
                     val symbols = listOf("\n", "{", "}", "[", "]", "(", ")", "<", ">", "=", "\"", "'", ";", ":", ".", ",", "+", "-", "*", "/", "|", "&", "_", "!", "?")
                     LazyRow(
                         modifier = Modifier.fillMaxWidth().background(palette.Surface2).padding(vertical = 2.dp),
@@ -1749,10 +1796,18 @@ fun VirtualEditorWorkspaceOverlay(
                             }
                         }
                         HorizontalDivider(color = SunColors.TextTertiary.copy(alpha = 0.2f))
-                        Text("文件树", color = SunColors.TextTertiary, fontSize = 10.sp, modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp))
-                        LazyColumn(Modifier.weight(1f).fillMaxWidth()) {
-                            items(count = treeItems.size, key = { treeItems[it].file.absolutePath }) { i ->
-                                val item = treeItems[i]
+                        androidx.compose.runtime.key(rootDir, treeReload) {
+                            SideTreeHeader(rootDir) { dir ->
+                                treeMenuPath = null
+                                rootDir = dir
+                                expandedDirs = setOf(dir.absolutePath)
+                            }
+                        }
+                        val visibleTree = treeItems
+                        val treeScroll = remember(rootDir) { androidx.compose.foundation.lazy.LazyListState() }
+                        LazyColumn(Modifier.weight(1f).fillMaxWidth(), state = treeScroll) {
+                            items(count = visibleTree.size, key = { visibleTree[it].file.absolutePath }) { i ->
+                                val item = visibleTree[i]
                                 Row(
                                     Modifier.fillMaxWidth().padding(start = (10 + item.depth * 14).dp, end = 2.dp),
                                     verticalAlignment = Alignment.CenterVertically
