@@ -2275,7 +2275,7 @@ fun VirtualEditorWorkspaceOverlay(
     }
 
     xiaojiBubble?.let { snippet ->
-        EditorXiaojiBubble(snippet, prefs, { xiaojiBubble = null }) { xiaojiFull = it }
+        EditorXiaojiBubble(snippet, prefs, { xiaojiBubble = null }, onMerge = { editor.insertAtCaret(it) }) { xiaojiFull = it }
     }
     xiaojiFull?.let { text ->
         BackHandler { xiaojiFull = null }
