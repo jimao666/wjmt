@@ -357,9 +357,6 @@ internal fun LegacyEditorOverlay(
     var saveAsOpen by remember { mutableStateOf(false) }
     var xiaojiBubble by remember { mutableStateOf<String?>(null) }
     var xiaojiFull by remember { mutableStateOf<String?>(null) }
-    var xiaojiQuestion by remember { mutableStateOf("") }
-    var xiaojiReply by remember { mutableStateOf("") }
-    var xiaojiAsking by remember { mutableStateOf(false) }
     var showHistory by remember { mutableStateOf(false) }
     var commandOpen by remember { mutableStateOf(false) }
     var pluginInfo by remember { mutableStateOf(false) }
@@ -1524,14 +1521,22 @@ internal fun LegacyEditorOverlay(
                             value = value.copy(selection = TextRange(0, value.text.length))
                         }
                         MenuItem("复制", SunColors.TextPrimary) {
-                            clipboard.setPrimaryClip(ClipData.newPlainText("text", selectedText()))
-                            Toast.makeText(context, "已复制", Toast.LENGTH_SHORT).show()
-                            hide()
+                            if (sel.max - sel.min > 200_000) {
+                                Toast.makeText(context, "选中内容超过 20 万字符，无法复制", Toast.LENGTH_SHORT).show()
+                            } else {
+                                clipboard.setPrimaryClip(ClipData.newPlainText("text", selectedText()))
+                                Toast.makeText(context, "已复制", Toast.LENGTH_SHORT).show()
+                                hide()
+                            }
                         }
                         MenuItem("剪切", SunColors.TextPrimary) {
-                            clipboard.setPrimaryClip(ClipData.newPlainText("text", selectedText()))
-                            commit(TextFieldValue(value.text.removeRange(sel.min, sel.max), TextRange(sel.min)))
-                            hide()
+                            if (sel.max - sel.min > 200_000) {
+                                Toast.makeText(context, "选中内容超过 20 万字符，无法剪切", Toast.LENGTH_SHORT).show()
+                            } else {
+                                clipboard.setPrimaryClip(ClipData.newPlainText("text", selectedText()))
+                                commit(TextFieldValue(value.text.removeRange(sel.min, sel.max), TextRange(sel.min)))
+                                hide()
+                            }
                         }
                         MenuItem("粘贴", SunColors.TextPrimary) {
                             val clip = runCatching { clipboard.primaryClip?.getItemAt(0)?.text?.toString() }.getOrNull()
@@ -1560,9 +1565,6 @@ internal fun LegacyEditorOverlay(
                             if (snippet.length <= 2000) {
                                 // 短文本先用气泡就地对话，不打断编辑。
                                 xiaojiBubble = snippet
-                                xiaojiQuestion = ""
-                                xiaojiReply = ""
-                                xiaojiAsking = false
                             } else if (editedDirty) {
                                 // 超长文本需要整页助手；先保存，保存成功才离开编辑器。
                                 saveGuarded { ok ->
@@ -1876,118 +1878,7 @@ internal fun LegacyEditorOverlay(
         }
     }
     xiaojiBubble?.let { snippet ->
-        Dialog(
-            onDismissRequest = { xiaojiBubble = null },
-            properties = DialogProperties(usePlatformDefaultWidth = false)
-        ) {
-            Box(Modifier.fillMaxSize().padding(12.dp), contentAlignment = Alignment.BottomCenter) {
-            Column(
-                Modifier.fillMaxWidth().clip(SunShapes.Dialog).background(SunColors.Surface4).padding(16.dp)
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("小记 AI", color = SunColors.TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.Medium)
-                    Spacer(Modifier.weight(1f))
-                    Text(
-                        "×", color = SunColors.TextTertiary, fontSize = 18.sp,
-                        modifier = Modifier.clickable { xiaojiBubble = null }.padding(4.dp)
-                    )
-                }
-                Spacer(Modifier.height(8.dp))
-                Text("已选中 ${snippet.length} 字符", color = SunColors.TextTertiary, fontSize = 10.sp)
-                Spacer(Modifier.height(6.dp))
-                Box(
-                    Modifier.fillMaxWidth().heightIn(max = 220.dp)
-                        .clip(RoundedCornerShape(8.dp)).background(SunColors.Surface2).padding(10.dp)
-                ) {
-                    Text(
-                        snippet, color = SunColors.TextPrimary, fontSize = 10.5.sp,
-                        fontFamily = FontFamily.Monospace, lineHeight = 15.sp,
-                        modifier = Modifier.verticalScroll(rememberScrollState())
-                    )
-                }
-                Spacer(Modifier.height(8.dp))
-                BasicTextField(
-                    value = xiaojiQuestion,
-                    onValueChange = { xiaojiQuestion = it },
-                    textStyle = TextStyle(color = SunColors.TextPrimary, fontSize = 12.sp),
-                    cursorBrush = androidx.compose.ui.graphics.SolidColor(SunColors.Accent),
-                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp))
-                        .background(SunColors.Surface3).padding(horizontal = 10.dp, vertical = 8.dp)
-                )
-                if (xiaojiReply.isNotEmpty()) {
-                    Spacer(Modifier.height(8.dp))
-                    Box(
-                        Modifier.fillMaxWidth().heightIn(max = 160.dp)
-                            .clip(RoundedCornerShape(8.dp)).background(SunColors.Surface2).padding(10.dp)
-                    ) {
-                        Text(
-                            xiaojiReply, color = SunColors.TextPrimary, fontSize = 11.sp,
-                            lineHeight = 16.sp,
-                            modifier = Modifier.verticalScroll(rememberScrollState())
-                        )
-                    }
-                }
-                if (xiaojiAsking) {
-                    Spacer(Modifier.height(6.dp))
-                    Text("小记正在思考…", color = SunColors.TextTertiary, fontSize = 10.sp)
-                }
-                Spacer(Modifier.height(8.dp))
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                    TextButton(onClick = {
-                        clipboard.setPrimaryClip(ClipData.newPlainText("text", if (xiaojiReply.isNotEmpty()) xiaojiReply else snippet))
-                        Toast.makeText(context, "已复制", Toast.LENGTH_SHORT).show()
-                    }) { Text("复制", color = SunColors.TextSecondary, fontSize = 12.sp) }
-                    TextButton(onClick = {
-                        val q = xiaojiQuestion.trim()
-                        if (q.isEmpty() || xiaojiAsking) return@TextButton
-                        val profileStore = context.getSharedPreferences("xiaoji_ai_profiles", android.content.Context.MODE_PRIVATE)
-                        val profiles = loadProfiles(profileStore)
-                        val activeId = profileStore.getLong("active", profiles.firstOrNull()?.id ?: 0L)
-                        val profile = profiles.firstOrNull { it.id == activeId } ?: profiles.firstOrNull()
-                            ?: AiProfile(0L, "默认供应商", prefs.aiBaseUrl, prefs.aiApiKey, prefs.aiModel,
-                                prefs.aiTemperature, prefs.aiMaxTokens, prefs.aiMaxRetries)
-                        if (profile.baseUrl.isBlank() || profile.model.isBlank()) {
-                            Toast.makeText(context, "请先在小记设置里配置接口地址和模型", Toast.LENGTH_SHORT).show()
-                            return@TextButton
-                        }
-                        xiaojiAsking = true
-                        xiaojiReply = ""
-                        scope.launch {
-                            val body = JSONObject().apply {
-                                put("model", profile.model)
-                                put("stream", false)
-                                put("temperature", profile.temperature.toDouble())
-                                put("max_tokens", profile.maxTokens)
-                                when (profile.reasoning) {
-                                    "低" -> put("reasoning_effort", "low")
-                                    "中" -> put("reasoning_effort", "medium")
-                                    "高" -> put("reasoning_effort", "high")
-                                }
-                                put("messages", JSONArray().apply {
-                                    put(JSONObject().put("role", "user").put("content",
-                                        "选中的代码：\n```\n$snippet\n```\n\n问题：$q"))
-                                })
-                            }
-                            val base = profile.baseUrl.trim().trimEnd('/')
-                            val result = withContext(Dispatchers.IO) {
-                                requestChat(base, profile.apiKey, body) { }
-                            }
-                            xiaojiAsking = false
-                            xiaojiReply = if (result.ok) result.fullText else "请求失败：${result.error}"
-                        }
-                    }) { Text("发送", color = SunColors.Accent, fontSize = 12.sp) }
-                    TextButton(onClick = {
-                        xiaojiBubble = null
-                        val combined = buildString {
-                            append(snippet)
-                            if (xiaojiQuestion.isNotBlank()) append("\n\n").append(xiaojiQuestion.trim())
-                        }
-                        xiaojiFull = combined
-                    }) { Text("打开小记助手", color = SunColors.Accent, fontSize = 12.sp) }
-                }
-            }
-            }
-        }
+        EditorXiaojiBubble(snippet, prefs, { xiaojiBubble = null }) { xiaojiFull = it }
     }
 
     if (batchOpOpen) {
@@ -2630,5 +2521,128 @@ private fun shiftStops(old: String, new: String, stops: List<IntRange>): List<In
         val a = map(r.first)
         val b = map(r.last)
         a..b.coerceAtLeast(a)
+    }
+}
+@Composable
+internal fun EditorXiaojiBubble(
+    snippet: String, prefs: AppPrefs, onDismiss: () -> Unit, onOpenFull: (String) -> Unit
+) {
+    val context = LocalContext.current
+    val clipboard = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as ClipboardManager
+    val scope = rememberCoroutineScope()
+    var xiaojiQuestion by remember { mutableStateOf("") }
+    var xiaojiReply by remember { mutableStateOf("") }
+    var xiaojiAsking by remember { mutableStateOf(false) }
+    Dialog(
+        onDismissRequest = { onDismiss() },
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Box(Modifier.fillMaxSize().imePadding().padding(12.dp), contentAlignment = Alignment.BottomCenter) {
+        Column(
+                Modifier.fillMaxWidth().clip(SunShapes.Dialog).background(SunColors.Surface4).verticalScroll(rememberScrollState()).padding(16.dp)
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("小记 AI", color = SunColors.TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                    Spacer(Modifier.weight(1f))
+                    Text(
+                        "×", color = SunColors.TextTertiary, fontSize = 18.sp,
+                        modifier = Modifier.clickable { onDismiss() }.padding(4.dp)
+                    )
+                }
+                Spacer(Modifier.height(8.dp))
+                Text("已选中 ${snippet.length} 字符", color = SunColors.TextTertiary, fontSize = 10.sp)
+                Spacer(Modifier.height(6.dp))
+                Box(
+                    Modifier.fillMaxWidth().heightIn(max = 220.dp)
+                        .clip(RoundedCornerShape(8.dp)).background(SunColors.Surface2).padding(10.dp)
+                ) {
+                    Text(
+                        snippet, color = SunColors.TextPrimary, fontSize = 10.5.sp,
+                        fontFamily = FontFamily.Monospace, lineHeight = 15.sp,
+                        modifier = Modifier.verticalScroll(rememberScrollState())
+                    )
+                }
+                Spacer(Modifier.height(8.dp))
+                BasicTextField(
+                    value = xiaojiQuestion,
+                    onValueChange = { xiaojiQuestion = it },
+                    textStyle = TextStyle(color = SunColors.TextPrimary, fontSize = 12.sp),
+                    cursorBrush = androidx.compose.ui.graphics.SolidColor(SunColors.Accent),
+                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp))
+                        .background(SunColors.Surface3).padding(horizontal = 10.dp, vertical = 8.dp)
+                )
+                if (xiaojiReply.isNotEmpty()) {
+                    Spacer(Modifier.height(8.dp))
+                    Box(
+                        Modifier.fillMaxWidth().heightIn(max = 160.dp)
+                            .clip(RoundedCornerShape(8.dp)).background(SunColors.Surface2).padding(10.dp)
+                    ) {
+                        Text(
+                            xiaojiReply, color = SunColors.TextPrimary, fontSize = 11.sp,
+                            lineHeight = 16.sp,
+                            modifier = Modifier.verticalScroll(rememberScrollState())
+                        )
+                    }
+                }
+                if (xiaojiAsking) {
+                    Spacer(Modifier.height(6.dp))
+                    Text("小记正在思考…", color = SunColors.TextTertiary, fontSize = 10.sp)
+                }
+                Spacer(Modifier.height(8.dp))
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                    TextButton(onClick = {
+                        clipboard.setPrimaryClip(ClipData.newPlainText("text", if (xiaojiReply.isNotEmpty()) xiaojiReply else snippet))
+                        Toast.makeText(context, "已复制", Toast.LENGTH_SHORT).show()
+                    }) { Text("复制", color = SunColors.TextSecondary, fontSize = 12.sp) }
+                    TextButton(onClick = {
+                        val q = xiaojiQuestion.trim()
+                        if (q.isEmpty() || xiaojiAsking) return@TextButton
+                        val profileStore = context.getSharedPreferences("xiaoji_ai_profiles", android.content.Context.MODE_PRIVATE)
+                        val profiles = loadProfiles(profileStore)
+                        val activeId = profileStore.getLong("active", profiles.firstOrNull()?.id ?: 0L)
+                        val profile = profiles.firstOrNull { it.id == activeId } ?: profiles.firstOrNull()
+                            ?: AiProfile(0L, "默认供应商", prefs.aiBaseUrl, prefs.aiApiKey, prefs.aiModel,
+                                prefs.aiTemperature, prefs.aiMaxTokens, prefs.aiMaxRetries)
+                        if (profile.baseUrl.isBlank() || profile.model.isBlank()) {
+                            Toast.makeText(context, "请先在小记设置里配置接口地址和模型", Toast.LENGTH_SHORT).show()
+                            return@TextButton
+                        }
+                        xiaojiAsking = true
+                        xiaojiReply = ""
+                        scope.launch {
+                            val body = JSONObject().apply {
+                                put("model", profile.model)
+                                put("stream", false)
+                                put("temperature", profile.temperature.toDouble())
+                                put("max_tokens", profile.maxTokens)
+                                when (profile.reasoning) {
+                                    "低" -> put("reasoning_effort", "low")
+                                    "中" -> put("reasoning_effort", "medium")
+                                    "高" -> put("reasoning_effort", "high")
+                                }
+                                put("messages", JSONArray().apply {
+                                    put(JSONObject().put("role", "user").put("content",
+                                        "选中的代码：\n```\n$snippet\n```\n\n问题：$q"))
+                                })
+                            }
+                            val base = profile.baseUrl.trim().trimEnd('/')
+                            val result = withContext(Dispatchers.IO) {
+                                requestChat(base, profile.apiKey, body) { }
+                            }
+                            xiaojiAsking = false
+                            xiaojiReply = if (result.ok) result.fullText else "请求失败：${result.error}"
+                        }
+                    }) { Text("发送", color = SunColors.Accent, fontSize = 12.sp) }
+                    TextButton(onClick = {
+                        onDismiss()
+                        val combined = buildString {
+                            append(snippet)
+                            if (xiaojiQuestion.isNotBlank()) append("\n\n").append(xiaojiQuestion.trim())
+                        }
+                        onOpenFull(combined)
+                    }) { Text("打开小记助手", color = SunColors.Accent, fontSize = 12.sp) }
+                }
+            }
+        }
     }
 }
