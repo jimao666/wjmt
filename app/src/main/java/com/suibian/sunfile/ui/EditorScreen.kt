@@ -2525,7 +2525,8 @@ private fun shiftStops(old: String, new: String, stops: List<IntRange>): List<In
 }
 @Composable
 internal fun EditorXiaojiBubble(
-    snippet: String, prefs: AppPrefs, onDismiss: () -> Unit, onOpenFull: (String) -> Unit
+    snippet: String, prefs: AppPrefs, onDismiss: () -> Unit,
+    onMerge: ((String) -> Unit)? = null, onOpenFull: (String) -> Unit
 ) {
     val context = LocalContext.current
     val clipboard = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as ClipboardManager
