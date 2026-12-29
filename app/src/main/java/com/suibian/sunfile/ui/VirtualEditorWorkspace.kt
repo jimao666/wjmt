@@ -2,7 +2,6 @@ package com.suibian.sunfile.ui
 
 import android.content.ClipData
 import android.content.ClipboardManager
-import android.content.Intent
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.RepeatMode
@@ -362,7 +361,7 @@ fun VirtualEditorWorkspaceOverlay(
     var saveAsOpen by remember { mutableStateOf(false) }
     var exitConfirm by remember { mutableStateOf(false) }
     var closeTarget by remember { mutableStateOf<VirtualFileSession?>(null) }
-    var selectionMenu by remember { mutableStateOf(false) }
+    var xiaojiBubble by remember { mutableStateOf<String?>(null) }
     var xiaojiFull by remember { mutableStateOf<String?>(null) }
     var dragSelectionAnchor by remember { mutableIntStateOf(-1) }
     var handleDragAnchor by remember { mutableStateOf<Int?>(null) }
@@ -379,13 +378,11 @@ fun VirtualEditorWorkspaceOverlay(
     var crossSearching by remember { mutableStateOf(false) }
     var chooseDirOpen by remember { mutableStateOf(false) }
     var cursorAnchor by remember { mutableStateOf<Offset?>(null) }
-    var selectionMoreOpen by remember { mutableStateOf(false) }
     var foldToggleRequest by remember { mutableIntStateOf(0) }
     var syntaxInfoOpen by remember { mutableStateOf(false) }
     var fileActionTarget by remember { mutableStateOf<File?>(null) }
     var treeMenuPath by remember { mutableStateOf<String?>(null) }
     var compPanelSize by remember { mutableStateOf(IntSize.Zero) }
-    var selectionMenuSize by remember { mutableStateOf(IntSize.Zero) }
     val density = LocalDensity.current
     val dirtyPulse by rememberInfiniteTransition(label = "dirtyPulse").animateFloat(
         initialValue = 0.25f,
@@ -578,7 +575,6 @@ fun VirtualEditorWorkspaceOverlay(
         // 最后一个标签关闭时不要先把 sessions 清空：组合会短暂在空列表上重组，
         // 旧实现因此触发崩溃并直接退掉整个软件。保留最后一个会话直到关闭动画完成。
         if (sessions.size <= 1) {
-            selectionMenu = false
             closeNow()
             return
         }
@@ -587,7 +583,6 @@ fun VirtualEditorWorkspaceOverlay(
         sessions.removeAt(idx)
         if (idx < activeIndex) activeIndex--
         if (activeIndex > sessions.lastIndex) activeIndex = sessions.lastIndex
-        selectionMenu = false
     }
 
     fun requestCloseTab(s: VirtualFileSession) {
@@ -609,7 +604,6 @@ fun VirtualEditorWorkspaceOverlay(
             val keep = activeSession?.takeIf { it !in affected }
             activeIndex = if (keep != null) sessions.indexOf(keep).coerceAtLeast(0) else 0
         }
-        selectionMenu = false
         completion = null
     }
 
@@ -671,7 +665,6 @@ fun VirtualEditorWorkspaceOverlay(
             val off = if (anchorBottom) docNow.length else 0
             s.editor.setSelection(off, off)
             s.focusRequestTick++
-            selectionMenu = false
             completion = null
             scope.launch {
                 withContext(Dispatchers.IO) {
@@ -766,7 +759,6 @@ fun VirtualEditorWorkspaceOverlay(
         matches = emptyList()
         replaceQuery = ""
         completion = null
-        selectionMenu = false
         editToolsOpen = false
         menuOpen = false
     }
@@ -778,67 +770,10 @@ fun VirtualEditorWorkspaceOverlay(
         return if (sel.start < sel.end) doc.substring(sel.start, sel.end) else ""
     }
 
-    fun copySelection() {
-        val sel = doc.selection
-        if (sel.start >= sel.end) return
-        if (sel.end - sel.start > MAX_CLIPBOARD_CHARS) {
-            Toast.makeText(context, "选中内容超过 ${MAX_CLIPBOARD_CHARS / 10_000} 万字符，无法复制", Toast.LENGTH_SHORT).show()
-            return
-        }
-        val text = selectedText()
-        clipboard.setPrimaryClip(ClipData.newPlainText("text", text))
-        Toast.makeText(context, "已复制", Toast.LENGTH_SHORT).show()
-    }
-
-    fun cutSelection() {
-        val sel = doc.selection
-        if (sel.start >= sel.end) return
-        if (sel.end - sel.start > MAX_CLIPBOARD_CHARS) {
-            Toast.makeText(context, "选中内容超过 ${MAX_CLIPBOARD_CHARS / 10_000} 万字符，无法剪切", Toast.LENGTH_SHORT).show()
-            return
-        }
-        val text = selectedText()
-        clipboard.setPrimaryClip(ClipData.newPlainText("text", text))
-        editor.replaceSelection("")
-        Toast.makeText(context, "已剪切", Toast.LENGTH_SHORT).show()
-    }
-
     fun paste() {
         val clip = runCatching { clipboard.primaryClip?.getItemAt(0)?.text?.toString() }.getOrNull()
         if (clip != null) editor.replaceSelection(clip)
         else Toast.makeText(context, "剪贴板为空", Toast.LENGTH_SHORT).show()
-    }
-
-    fun translateSelection() {
-        val sel = doc.selection
-        if (sel.start >= sel.end) return
-        if (sel.end - sel.start > MAX_CLIPBOARD_CHARS) {
-            Toast.makeText(context, "选中内容过大，无法翻译", Toast.LENGTH_SHORT).show()
-            return
-        }
-        val text = selectedText()
-        if (text.isEmpty()) return
-        val send = Intent(Intent.ACTION_PROCESS_TEXT).apply {
-            type = "text/plain"
-            putExtra(Intent.EXTRA_PROCESS_TEXT, text)
-            putExtra(Intent.EXTRA_PROCESS_TEXT_READONLY, false)
-        }
-        runCatching { context.startActivity(Intent.createChooser(send, "翻译")) }
-            .onFailure { Toast.makeText(context, "没有可用的翻译应用", Toast.LENGTH_SHORT).show() }
-        selectionMenu = false
-    }
-
-    fun openXiaoji() {
-        val sel = doc.selection
-        if (sel.start >= sel.end) return
-        if (sel.end - sel.start > MAX_CLIPBOARD_CHARS) {
-            Toast.makeText(context, "选中内容过大，无法发送到小记助手", Toast.LENGTH_SHORT).show()
-            return
-        }
-        val text = selectedText()
-        if (text.isEmpty()) return
-        selectionMenu = false
-        xiaojiFull = text
     }
 
     fun selectWordAt(offset: Int) {
@@ -854,7 +789,15 @@ fun VirtualEditorWorkspaceOverlay(
 
     fun selectCurrentLine() {
         val line = doc.lineOfOffset(doc.selection.caret)
-        editor.setSelection(doc.lineStart(line), doc.lineEnd(line))
+        val start = doc.lineStart(line)
+        val end = doc.lineEnd(line)
+        if (start == end && end == doc.length) {
+            Toast.makeText(context, "当前行没有可选文字", Toast.LENGTH_SHORT).show()
+            return
+        }
+        showFind = false
+        editor.setSelection(start, if (end == start) end + 1 else end)
+        session.focusRequestTick++
     }
 
     fun copyLine() {
@@ -1122,6 +1065,14 @@ fun VirtualEditorWorkspaceOverlay(
         if (resume != null && matches.isNotEmpty()) {
             val pos = matches.binarySearch { hit ->
                 if (hit.page == resume.page) hit.start.compareTo(resume.start) else hit.page.compareTo(resume.page)
+            }
+            jumpToMatch(if (pos < 0) -pos - 1 else pos)
+        } else if (matches.isEmpty()) {
+            findIndex = -1
+        } else if (findIndex !in matches.indices && findCursorRequest == 0) {
+            val caret = doc.selection.start
+            val pos = matches.binarySearch { hit ->
+                if (hit.page == currentPage) hit.start.compareTo(caret) else hit.page.compareTo(currentPage)
             }
             jumpToMatch(if (pos < 0) -pos - 1 else pos)
         } else if (findIndex >= matches.size) findIndex = -1
@@ -1554,6 +1505,8 @@ fun VirtualEditorWorkspaceOverlay(
                         SoraCodeEditorView(
                             state = editor,
                             searchRanges = searchRanges,
+                            activeMatch = matches.getOrNull(findIndex)?.takeIf { showFind && it.page == searchPage }
+                                ?.let { it.start until it.end },
                             findOpen = showFind,
                             findCursorRequest = findCursorRequest,
                             modifier = Modifier.fillMaxSize(),
@@ -1573,6 +1526,25 @@ fun VirtualEditorWorkspaceOverlay(
                             editorText = palette.TextPrimary,
                             editorMuted = palette.TextTertiary,
                             editorAccent = palette.Accent,
+                            onSelectionAction = { action ->
+                                val selection = doc.selection
+                                when {
+                                    selection.collapsed -> Toast.makeText(context, "请先选择文字", Toast.LENGTH_SHORT).show()
+                                    selection.end - selection.start > MAX_CLIPBOARD_CHARS ->
+                                        Toast.makeText(context, "选区过大，请缩小范围", Toast.LENGTH_SHORT).show()
+                                    action == EditorSelectionAction.XIAOJI -> xiaojiBubble = selectedText()
+                                    action == EditorSelectionAction.TRANSLATE -> translateEditorText(context, selectedText())
+                                    else -> {
+                                        findQuery = selectedText()
+                                        matches = emptyList()
+                                        searchEpoch++
+                                        replaceOpen = false
+                                        findIndex = -1
+                                        editor.setSelection(selection.start, selection.start)
+                                        showFind = true
+                                    }
+                                }
+                            },
                             onScrollEdge = { direction ->
                                 val s = session
                                 if (s.paged != null && !s.pageTurning) scope.launch { turnPage(s, direction) }
@@ -1653,56 +1625,7 @@ fun VirtualEditorWorkspaceOverlay(
                             )
                         }
                     }
-                    if (selectionMenu && anchor != null) {
-                        Row(
-                            Modifier.align(Alignment.TopStart)
-                                .onSizeChanged { selectionMenuSize = it }
-                                .offset {
-                                    val w = selectionMenuSize.width.toFloat()
-                                    val h = selectionMenuSize.height.toFloat()
-                                    var x = anchor.x - w / 2f
-                                    if (x + w > paneW - gap) x = paneW - w - gap
-                                    x = x.coerceAtLeast(gap)
-                                    var y = anchor.y - h - gap
-                                    if (y < gap) y = anchor.y + linePx
-                                    y = y.coerceAtLeast(gap)
-                                    IntOffset(x.roundToInt(), y.roundToInt())
-                                }
-                                .shadow(8.dp, RoundedCornerShape(16.dp))
-                                .background(SunColors.Surface4, RoundedCornerShape(16.dp))
-                                .horizontalScroll(rememberScrollState())
-                                .padding(horizontal = 4.dp, vertical = 2.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            SelectionMenuItem("全选", SunColors.TextPrimary) { editor.selectAll() }
-                            SelectionMenuItem("复制", SunColors.TextPrimary) { copySelection(); selectionMenu = false }
-                            SelectionMenuItem("粘贴", SunColors.TextPrimary) { paste(); selectionMenu = false }
-                            Box(contentAlignment = Alignment.Center) {
-                                SelectionMenuItem("⋮", SunColors.Accent) { selectionMoreOpen = true }
-                                DropdownMenu(
-                                    expanded = selectionMoreOpen,
-                                    onDismissRequest = { selectionMoreOpen = false },
-                                    modifier = Modifier.background(SunColors.Surface4, SunShapes.Medium)
-                                ) {
-                                    DropdownMenuItem(text = { Text("剪切", fontSize = 12.sp) }, onClick = { selectionMoreOpen = false; cutSelection() })
-                                    DropdownMenuItem(text = { Text("搜索", fontSize = 12.sp) }, onClick = {
-                                        selectionMoreOpen = false
-                                        val selected = selectedText()
-                                        if (findQuery != selected) matches = emptyList()
-                                        findQuery = selected
-                                        replaceOpen = false
-                                        findIndex = -1
-                                        editor.setSelection(doc.selection.start, doc.selection.start)
-                                        showFind = true
-                                        selectionMenu = false
-                                    })
-                                    DropdownMenuItem(text = { Text("翻译", fontSize = 12.sp) }, onClick = { selectionMoreOpen = false; translateSelection() })
-                                    DropdownMenuItem(text = { Text("小记助手", fontSize = 12.sp) }, onClick = { selectionMoreOpen = false; openXiaoji() })
-                                    DropdownMenuItem(text = { Text("关闭菜单", fontSize = 12.sp) }, onClick = { selectionMoreOpen = false; selectionMenu = false })
-                                }
-                            }
-                        }
-                    }
+
                 }
 
                 if (showFind) {
@@ -2351,6 +2274,9 @@ fun VirtualEditorWorkspaceOverlay(
         )
     }
 
+    xiaojiBubble?.let { snippet ->
+        EditorXiaojiBubble(snippet, prefs, { xiaojiBubble = null }) { xiaojiFull = it }
+    }
     xiaojiFull?.let { text ->
         BackHandler { xiaojiFull = null }
         XiaojiAiPage(
@@ -2362,14 +2288,3 @@ fun VirtualEditorWorkspaceOverlay(
 }
 
 private fun isWorkspaceWord(c: Char): Boolean = c.isLetterOrDigit() || c == '_' || c == '$'
-
-@Composable
-private fun SelectionMenuItem(label: String, color: Color, onClick: () -> Unit) {
-    Text(
-        label,
-        fontSize = 12.5.sp,
-        color = color,
-        modifier = Modifier.clip(RoundedCornerShape(12.dp)).clickable { onClick() }
-            .padding(horizontal = 9.dp, vertical = 7.dp)
-    )
-}
