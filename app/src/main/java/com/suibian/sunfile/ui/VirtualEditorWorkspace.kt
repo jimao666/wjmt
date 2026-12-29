@@ -615,7 +615,7 @@ fun VirtualEditorWorkspaceOverlay(
 
     suspend fun savePagedSession(s: VirtualFileSession, target: File): Boolean {
         val store = s.paged ?: return false
-        if (s.saving) return false
+        if (s.saving || s.pageTurning) return false
         if (target == s.file && !s.dirty) {
             Toast.makeText(context, "内容没有变化", Toast.LENGTH_SHORT).show()
             return false
@@ -901,6 +901,10 @@ fun VirtualEditorWorkspaceOverlay(
         }
     }
 
+    var findCursorRequest by remember(session, showFind, findQuery, findOptions) { mutableIntStateOf(0) }
+    var nextAfterReplace by remember(session, showFind, findQuery, findOptions) { mutableStateOf<SearchHit?>(null) }
+    fun revealFindCursor() { findCursorRequest++ }
+
     fun jumpToMatch(index: Int) {
         if (matches.isEmpty()) return
         val safe = ((index % matches.size) + matches.size) % matches.size
@@ -909,6 +913,7 @@ fun VirtualEditorWorkspaceOverlay(
         fun locate() {
             val at = hit.start.coerceIn(0, editor.document.length)
             editor.setSelection(at, at)
+            revealFindCursor()
         }
         if (session.paged != null && hit.page != session.pagedPage) {
             scope.launch {
@@ -934,7 +939,11 @@ fun VirtualEditorWorkspaceOverlay(
                 start, end, replacement,
                 VirtualSelection(start + replacement.length, start + replacement.length)
             )
-            findIndex = index + if (pattern.matcher(replacement).find()) 1 else 0
+            // 从新文本中替换区末尾继续，避免替换内容自身也命中时反复停在原处。
+            val resume = start + replacement.length + if (start == end) 1 else 0
+            nextAfterReplace = SearchHit(hit.page, resume, resume)
+            findIndex = -1
+            revealFindCursor()
             matches = emptyList()
             searchEpoch++
         }
@@ -949,14 +958,65 @@ fun VirtualEditorWorkspaceOverlay(
         }
     }
 
+    fun runPagedBatch(store: PagedTextStore, redo: Boolean? = null, replace: ((String) -> Triple<String, Int, Int>)? = null) {
+        if (session.pageTurning || session.saving || session.loading) return
+        val page = session.pagedPage
+        val rev = editor.textRevision
+        val live = snapshot()
+        scope.launch {
+            if (session.pageTurning || session.saving || session.loading || session.paged !== store) return@launch
+            session.pageTurning = true
+            var prepared: PagedTextStore.Prepared? = null
+            try {
+                withContext(Dispatchers.IO) {
+                    prepared = if (redo != null) store.prepareReplay(redo, page, live)
+                    else store.prepareBatch(page, live, { ensureActive() }, checkNotNull(replace))
+                }
+                val change = prepared
+                if (change == null) {
+                    Toast.makeText(context, if (redo == null) "没有找到匹配内容" else "内容已修改，无法恢复", Toast.LENGTH_SHORT).show()
+                    return@launch
+                }
+                if (session.paged !== store || session.loading || session.pagedPage != page ||
+                    sessions.getOrNull(activeIndex) !== session || editor.textRevision != rev || !store.commit(change)) {
+                    Toast.makeText(context, "文档已变化，操作已取消", Toast.LENGTH_SHORT).show()
+                    return@launch
+                }
+                val batch = change.batch
+                session.pagedPage = batch.page
+                session.pageStartLine = store.pageStartLine(batch.page)
+                editor.setContent(change.text)
+                session.cleanRevision = editor.textRevision
+                session.pagedDirty = store.isModified
+                val at = batch.offset.coerceIn(0, change.text.length)
+                editor.setSelection(at, at)
+                matches = emptyList()
+                findIndex = -1
+                searchEpoch++
+                revealFindCursor()
+                if (redo == null) Toast.makeText(context, "已替换 ${batch.count} 处", Toast.LENGTH_SHORT).show()
+            } catch (e: Exception) {
+                ensureActive()
+                Toast.makeText(context, "分页操作失败：${e.message}", Toast.LENGTH_SHORT).show()
+            } finally {
+                session.pageTurning = false
+                withContext(Dispatchers.IO + kotlinx.coroutines.NonCancellable) {
+                    prepared?.discard()
+                    store.cleanObsolete()
+                }
+            }
+        }
+    }
+
     fun replaceAllMatches() {
         val query = findQuery
         if (query.isEmpty()) return
         val replacement = replaceQuery
         val pattern = runCatching { findOptions.pattern(query) }.getOrNull() ?: return
-        fun replaceIn(text: String): Pair<String, Int> {
+        fun replaceIn(text: String): Triple<String, Int, Int> {
             val matcher = pattern.matcher(text)
-            if (!matcher.find()) return text to 0
+            if (!matcher.find()) return Triple(text, 0, -1)
+            val first = matcher.start()
             val out = StringBuilder()
             var offset = 0
             var count = 0
@@ -965,13 +1025,14 @@ fun VirtualEditorWorkspaceOverlay(
                 offset = matcher.end()
                 count++
             } while (matcher.find())
-            return out.append(text, offset, text.length).toString() to count
+            return Triple(out.append(text, offset, text.length).toString(), count, first)
         }
         val store = session.paged
         if (store == null) {
-            val (newText, count) = replaceIn(snapshot())
+            val (newText, count, first) = replaceIn(snapshot())
             if (count > 0) {
-                editor.replaceRange(0, editor.document.length, newText, VirtualSelection(0, 0))
+                editor.replaceRange(0, editor.document.length, newText, VirtualSelection(first, first))
+                revealFindCursor()
                 searchEpoch++
                 Toast.makeText(context, "已替换 $count 处", Toast.LENGTH_SHORT).show()
             } else {
@@ -979,37 +1040,7 @@ fun VirtualEditorWorkspaceOverlay(
             }
             return
         }
-        val currentPage = session.pagedPage
-        val currentLive = snapshot()
-        scope.launch {
-            val result = withContext(Dispatchers.IO) {
-                var total = 0
-                var newCurrent: String? = null
-                for (page in 0 until store.pageCount) {
-                    val text = if (page == currentPage) currentLive else store.readPage(page)
-                    val (newText, count) = replaceIn(text)
-                    if (count > 0) {
-                        total += count
-                        if (page == currentPage) newCurrent = newText else store.writePage(page, newText)
-                    }
-                }
-                total to newCurrent
-            }
-            val (count, newCurrent) = result
-            if (count > 0) {
-                if (newCurrent != null) {
-                    withContext(Dispatchers.IO) { store.writePage(currentPage, newCurrent) }
-                    session.editor.setContent(newCurrent)
-                    session.cleanRevision = session.editor.textRevision
-                    session.pageStartLine = store.pageStartLine(currentPage)
-                }
-                session.pagedDirty = store.isModified
-                searchEpoch++
-                Toast.makeText(context, "已替换 $count 处", Toast.LENGTH_SHORT).show()
-            } else {
-                Toast.makeText(context, "没有找到匹配内容", Toast.LENGTH_SHORT).show()
-            }
-        }
+        runPagedBatch(store, replace = ::replaceIn)
     }
 
     fun applyCompletion(item: CompletionItem) {
@@ -1086,7 +1117,14 @@ fun VirtualEditorWorkspaceOverlay(
             }
             out
         }
-        if (findIndex >= matches.size) findIndex = -1
+        val resume = nextAfterReplace
+        nextAfterReplace = null
+        if (resume != null && matches.isNotEmpty()) {
+            val pos = matches.binarySearch { hit ->
+                if (hit.page == resume.page) hit.start.compareTo(resume.start) else hit.page.compareTo(resume.page)
+            }
+            jumpToMatch(if (pos < 0) -pos - 1 else pos)
+        } else if (findIndex >= matches.size) findIndex = -1
     }
 
     LaunchedEffect(crossSearchOpen, crossQuery, sessions.size, activeIndex, currentTextRevision) {
@@ -1240,8 +1278,18 @@ fun VirtualEditorWorkspaceOverlay(
                         if (lang == Lang.HTML || lang == Lang.MARKDOWN) {
                             EditorIcon(Icons.Outlined.Visibility, "预览") { previewOpen = true }
                         }
-                        EditorIcon(Icons.Default.Undo, "撤销", enabled = remember(currentRevision) { doc.canUndo }) { editor.undo() }
-                        EditorIcon(Icons.Default.Redo, "重做", enabled = remember(currentRevision) { doc.canRedo }) { editor.redo() }
+                        val pagedStore = session.paged
+                        val idle = pagedStore == null || (!session.pageTurning && !session.saving && !session.loading)
+                        // 文档栈不是 Compose 状态，工具栏必须订阅当前标签的版本变化。
+                        val canUndo = remember(editor, currentRevision) { doc.canUndo }
+                        val canRedo = remember(editor, currentRevision) { doc.canRedo }
+                        val canBatchRedo = !canUndo && !canRedo && pagedStore?.canReplay(true) == true
+                        EditorIcon(Icons.Default.Undo, "撤销", enabled = idle && (canUndo || pagedStore?.canReplay(false) == true)) {
+                            if (!editor.undo() && pagedStore != null) runPagedBatch(pagedStore, redo = false)
+                        }
+                        EditorIcon(Icons.Default.Redo, "重做", enabled = idle && (canRedo || canBatchRedo)) {
+                            if (!editor.redo() && !doc.canUndo && pagedStore != null) runPagedBatch(pagedStore, redo = true)
+                        }
                         SaveButton(
                             saving = session.saving,
                             enabled = !session.loading && !session.placeholder,
@@ -1506,6 +1554,8 @@ fun VirtualEditorWorkspaceOverlay(
                         SoraCodeEditorView(
                             state = editor,
                             searchRanges = searchRanges,
+                            findOpen = showFind,
+                            findCursorRequest = findCursorRequest,
                             modifier = Modifier.fillMaxSize(),
                             fontSizeSp = fontSize,
                             wrap = wrap,
