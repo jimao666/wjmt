@@ -35,6 +35,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.suibian.sunfile.data.SqliteInspector
+import androidx.compose.foundation.text.BasicTextField
 import com.suibian.sunfile.ui.theme.SunColors
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
@@ -285,7 +286,7 @@ internal fun SqliteInspectorScreen(file: File, onClose: () -> Unit) {
                     } catch (e: Exception) { writeResult = "更新失败并回滚：${e.message}" }
                     finally { writeRunning = false; editSqlCell = null }
                 }
-            }) { Text("授权并更新", color = SunColors.Danger) },
+            }) { Text("授权并更新", color = SunColors.Danger) } },
             dismissButton = { TextButton(onClick = { editSqlCell = null }) { Text("取消") } }
         )
     }
@@ -316,11 +317,11 @@ internal fun SqliteInspectorScreen(file: File, onClose: () -> Unit) {
     }
 }
 
-private data class EditCell(val column: SqliteInspector.Column, val key: SqliteInspector.KeyPart, val originalValue: SqliteInspector.SqlArg)
+internal data class EditCell(val column: SqliteInspector.Column, val key: SqliteInspector.KeyPart, val originalValue: SqliteInspector.SqlArg)
 
 
 @Composable
-private fun SqliteCell(value: String, header: Boolean = false, onClick: (() -> Unit)? = null) {
+internal fun SqliteCell(value: String, header: Boolean = false, onClick: (() -> Unit)? = null) {
     Text(value, color = if (header) SunColors.Accent else SunColors.TextPrimary,
         fontFamily = FontFamily.Monospace, fontSize = 12.sp,
         modifier = Modifier.width(220.dp).then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier).padding(8.dp))
