@@ -15,41 +15,41 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
-import com.suibian.sunfile.data.TextPatch
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 @Composable
 internal fun PatchReview(title: String, before: String, after: String, dismiss: () -> Unit, apply: (String) -> Unit) {
-    var result by remember(before, after) { mutableStateOf<Result<TextPatch>?>(null) }
-    val selected = remember(before, after) { mutableStateMapOf<Int, Boolean>() }
+    var review by remember(before, after) { mutableStateOf<PatchReviewState?>(null) }
     LaunchedEffect(before, after) {
-        result = withContext(Dispatchers.Default) { runCatching { TextPatch.between(before, after) } }
+        review = withContext(Dispatchers.Default) { PatchReviewState.create(before, after) }
     }
-    val patch = result?.getOrNull()
+    val state = review
+    var selectionVersion by remember(before, after) { mutableIntStateOf(0) }
+    val selected = remember(state, selectionVersion) { state?.selectedIndices.orEmpty() }
     Dialog(onDismissRequest = dismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(Modifier.fillMaxWidth(.96f).fillMaxHeight(.84f), shape = MaterialTheme.shapes.large) {
             Column(Modifier.padding(14.dp)) {
                 Text(title, style = MaterialTheme.typography.titleMedium)
                 Text("先勾选要接受的变更。应用后仍需手动保存。", fontSize = 12.sp)
-                val changes = patch?.changes.orEmpty()
+                val changes = state?.changes.orEmpty()
                 if (changes.isEmpty()) {
                     Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                        Text(result?.exceptionOrNull()?.message ?: if (patch == null) "正在对比…" else "内容一致")
+                        Text(state?.emptyMessage ?: "正在对比…")
                     }
                 } else {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         TextButton(onClick = {
-                            if (selected.size == changes.size) selected.clear()
-                            else changes.indices.forEach { selected[it] = true }
+                            state?.toggleAll()
+                            selectionVersion++
                         }) { Text(if (selected.size == changes.size) "取消全选" else "全选") }
                         Text("${selected.size} / ${changes.size} 处", fontSize = 12.sp)
                     }
                     LazyColumn(Modifier.weight(1f)) {
                         itemsIndexed(changes) { i, change ->
-                            fun toggle() { if (selected.remove(i) == null) selected[i] = true }
+                            fun toggle() { state?.toggle(i); selectionVersion++ }
                             Row(Modifier.fillMaxWidth().clickable { toggle() }, verticalAlignment = Alignment.CenterVertically) {
-                                Checkbox(selected.containsKey(i), { toggle() })
+                                Checkbox(i in selected, { toggle() })
                                 Text("原文第 ${change.line} 行", fontSize = 13.sp)
                             }
                             for ((sign, value) in listOf("−" to change.removed, "+" to change.inserted)) {
@@ -66,7 +66,7 @@ internal fun PatchReview(title: String, before: String, after: String, dismiss: 
                 }
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                     TextButton(onClick = dismiss) { Text("取消") }
-                    Button(enabled = selected.isNotEmpty(), onClick = { patch?.let { apply(it.merge(selected.keys)) } }) { Text("应用所选") }
+                    Button(enabled = state?.canApply == true, onClick = { state?.appliedText()?.let(apply) }) { Text("应用所选") }
                 }
             }
         }

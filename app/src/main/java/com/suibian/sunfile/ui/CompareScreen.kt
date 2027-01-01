@@ -43,6 +43,7 @@ import androidx.compose.ui.unit.sp
 import com.suibian.sunfile.data.Compare
 import com.suibian.sunfile.data.CompareResult
 import com.suibian.sunfile.data.Diff
+import com.suibian.sunfile.data.FileKinds
 import com.suibian.sunfile.ui.theme.SunColors
 import com.suibian.sunfile.ui.theme.pageBackground
 import com.suibian.sunfile.ui.theme.SunShapes
@@ -61,6 +62,13 @@ import java.io.File
  */
 @Composable
 fun CompareOverlay(left: File, right: File, onClose: () -> Unit) {
+    var syncPreview by remember(left, right) { mutableStateOf(false) }
+    var mergePreview by remember(left, right) { mutableStateOf(false) }
+    var showCopyConfirm by remember(left, right) { mutableStateOf(false) }
+    var copyStatus by remember(left, right) { mutableStateOf<String?>(null) }
+    val scope = rememberCoroutineScope()
+    if (syncPreview) DirectorySyncPreview(left, right) { syncPreview = false }
+    if (mergePreview) DirectoryMergePreview(left, right) { mergePreview = false }
     var hex by remember { mutableStateOf(false) }
     var saveTick by remember { mutableIntStateOf(0) }
     val ctx = androidx.compose.ui.platform.LocalContext.current
@@ -77,6 +85,16 @@ fun CompareOverlay(left: File, right: File, onClose: () -> Unit) {
         subtitle = if (hex) "${left.name}  ↔  ${right.name}" else "上：${left.name}   下：${right.name}",
         onClose = onClose,
         actions = {
+            if (left.isDirectory && right.isDirectory) {
+                Text("补齐预览", color = SunColors.Accent, fontSize = 12.sp,
+                    modifier = Modifier.clickable { syncPreview = true }.padding(8.dp))
+                Text("三方合并", color = SunColors.Accent, fontSize = 12.sp,
+                    modifier = Modifier.clickable { mergePreview = true }.padding(8.dp))
+            }
+            if (left.isFile && right.isFile && !FileKinds.isZipReadable(left) && !FileKinds.isZipReadable(right)) {
+                Text("左→右", color = SunColors.Accent, fontSize = 12.sp,
+                    modifier = Modifier.clickable { showCopyConfirm = true }.padding(8.dp))
+            }
             if (hex) {
                 Text(
                     "保存",
@@ -100,6 +118,29 @@ fun CompareOverlay(left: File, right: File, onClose: () -> Unit) {
             )
         }
     ) {
+        if (showCopyConfirm) {
+            androidx.compose.material3.AlertDialog(
+                onDismissRequest = { showCopyConfirm = false },
+                title = { Text("覆盖右侧文件？") },
+                text = { Text("将用左侧「${left.name}」的完整内容替换右侧「${right.name}」。该操作不可撤销，请确认。") },
+                confirmButton = {
+                    androidx.compose.material3.TextButton(onClick = {
+                        showCopyConfirm = false
+                        scope.launch {
+                            val outcome = withContext(Dispatchers.IO) { runCatching { Compare.copyLeftToRight(left, right) } }
+                            copyStatus = outcome.fold(
+                                { if (it.complete) "已将左侧内容写入右侧文件。" else "写入失败：${it.errors.joinToString()}" },
+                                { "写入拒绝：${it.message}" }
+                            )
+                        }
+                    }) { Text("确认覆盖") }
+                },
+                dismissButton = { androidx.compose.material3.TextButton(onClick = { showCopyConfirm = false }) { Text("取消") } }
+            )
+        }
+        copyStatus?.let { status ->
+            Text(status, color = SunColors.TextSecondary, fontSize = 10.sp, modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp))
+        }
         if (hex) {
             HexCompareBody(left, right, saveTick) {
                 android.widget.Toast

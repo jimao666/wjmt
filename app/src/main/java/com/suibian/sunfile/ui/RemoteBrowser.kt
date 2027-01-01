@@ -42,6 +42,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -123,6 +124,10 @@ fun RemoteBrowserPage(
     var showNewFolder by remember { mutableStateOf(false) }
     var showDelete by remember { mutableStateOf(false) }
     var showInfo by remember { mutableStateOf(false) }
+    data class PendingUpload(val uri: Uri, val name: String, val total: Long)
+    var pendingUploads by remember { mutableStateOf<List<PendingUpload>>(emptyList()) }
+    var overwriteName by remember { mutableStateOf<String?>(null) }
+    var pendingOverwrite by remember { mutableStateOf<PendingUpload?>(null) }
     var renaming by remember { mutableStateOf(false) }
     var renameDraft by remember { mutableStateOf("") }
 
@@ -169,12 +174,12 @@ fun RemoteBrowserPage(
             progress.value = 0f
             val r = withContext(Dispatchers.IO) {
                 runCatching {
-                    val dir = File(context.cacheDir, "remote").apply { mkdirs() }
-                    val out = uniqueFile(dir, entry.name)
-                    currentFs!!.openInput(entry.path).use { input ->
-                        out.outputStream().use { o -> copyWithProgress(input, o, entry.size, progress) }
+                    val dir = com.suibian.sunfile.data.SafeDownload.directory(context.cacheDir, "remote")
+                    com.suibian.sunfile.data.SafeDownload.writeUnique(dir, entry.name) { output ->
+                        currentFs!!.openInput(entry.path).use { input ->
+                            copyWithProgress(input, output, entry.size, progress)
+                        }
                     }
-                    out
                 }
             }
             busy.value = null
@@ -197,17 +202,16 @@ fun RemoteBrowserPage(
             progress.value = 0f
             val r = withContext(Dispatchers.IO) {
                 runCatching {
-                    val base = File(
-                        android.os.Environment.getExternalStoragePublicDirectory(
-                            android.os.Environment.DIRECTORY_DOWNLOADS
-                        ),
-                        "SunDocument/${mount.name}"
-                    ).apply { mkdirs() }
-                    val out = uniqueFile(base, entry.name)
-                    currentFs!!.openInput(entry.path).use { input ->
-                        out.outputStream().use { o -> copyWithProgress(input, o, entry.size, progress) }
+                    val downloads = android.os.Environment.getExternalStoragePublicDirectory(
+                        android.os.Environment.DIRECTORY_DOWNLOADS
+                    )
+                    val parent = com.suibian.sunfile.data.SafeDownload.directory(downloads, "SunDocument")
+                    val base = com.suibian.sunfile.data.SafeDownload.directory(parent, mount.name)
+                    com.suibian.sunfile.data.SafeDownload.writeUnique(base, entry.name) { output ->
+                        currentFs!!.openInput(entry.path).use { input ->
+                            copyWithProgress(input, output, entry.size, progress)
+                        }
                     }
-                    out
                 }
             }
             busy.value = null
@@ -216,42 +220,50 @@ fun RemoteBrowserPage(
         }
     }
 
-    fun uploadAll(uris: List<Uri>) {
+    suspend fun writeRemote(uri: Uri, name: String, total: Long) {
         val f = fs ?: return
-        if (uris.isEmpty() || busy.value != null) return
+        busy.value = "正在上传 $name"
+        progress.value = 0f
+        val result = withContext(Dispatchers.IO) {
+            runCatching {
+                val input = context.contentResolver.openInputStream(uri) ?: error("无法读取所选文件")
+                input.use { src -> f.openOutput("${currentPath.trimEnd('/')}/$name").use { dst -> copyWithProgress(src, dst, total, progress) } }
+            }
+        }
+        busy.value = null
+        progress.value = -1f
+        result.onSuccess { toast(context, "已上传 $name"); reload() }.onFailure { report(it) }
+    }
+
+    fun processUploadQueue() {
+        if (busy.value != null || pendingOverwrite != null) return
+        val next = pendingUploads.firstOrNull() ?: run { overwriteName = null; return }
         scope.launch {
-            busy.value = "正在上传 ${uris.size} 个文件"
-            progress.value = 0f
-            var okCount = 0
-            val errors = ArrayList<String>()
-            withContext(Dispatchers.IO) {
-                for ((i, uri) in uris.withIndex()) {
-                    val name = queryName(context, uri) ?: "upload_${i + 1}.bin"
-                    busy.value = "正在上传 $name（${i + 1}/${uris.size}）"
-                    val r = runCatching {
-                        val input = context.contentResolver.openInputStream(uri)
-                            ?: error("无法读取所选文件")
-                        val total = runCatching {
-                            context.contentResolver.openAssetFileDescriptor(uri, "r")?.length ?: -1L
-                        }.getOrDefault(-1L)
-                        input.use { src ->
-                            f.openOutput("${currentPath.trimEnd('/')}/$name").use { dst ->
-                                copyWithProgress(src, dst, total, progress)
-                            }
-                        }
-                    }
-                    if (r.isSuccess) okCount++ else errors.add(r.exceptionOrNull()?.message ?: name)
-                }
+            val check = withContext(Dispatchers.IO) {
+                runCatching { fs?.stat("${currentPath.trimEnd('/')}/${next.name}") }
             }
-            busy.value = null
-            progress.value = -1f
-            if (okCount > 0) {
-                toast(context, "已上传 $okCount/${uris.size}")
-                reload()
+            val existing = check.getOrElse { error = it.message ?: "无法检查远程目标；拒绝上传"; pendingUploads = emptyList(); overwriteName = null; return@launch }
+            if (existing != null) {
+                pendingOverwrite = next
+                overwriteName = next.name
+                return@launch
             }
-            if (errors.isNotEmpty()) error = errors.first()
+            writeRemote(next.uri, next.name, next.total)
+            pendingUploads = pendingUploads.drop(1)
+            processUploadQueue()
         }
     }
+
+    fun inspectUploadQueue(uris: List<Uri>) {
+        if (uris.isEmpty() || busy.value != null) return
+        pendingUploads = uris.mapIndexed { index, uri ->
+            PendingUpload(uri, queryName(context, uri) ?: "upload_${index + 1}.bin",
+                runCatching { context.contentResolver.openAssetFileDescriptor(uri, "r")?.length ?: -1L }.getOrDefault(-1L))
+        }
+        processUploadQueue()
+    }
+
+    fun uploadAll(uris: List<Uri>) = inspectUploadQueue(uris)
 
     val uploadLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenMultipleDocuments()
@@ -548,6 +560,32 @@ fun RemoteBrowserPage(
         )
     }
 
+    pendingOverwrite?.let { pending ->
+        AlertDialog(
+            onDismissRequest = { pendingOverwrite = null; overwriteName = null },
+            containerColor = SunColors.Surface4,
+            shape = SunShapes.Dialog,
+            title = { Text("远程文件已存在", color = SunColors.Warning) },
+            text = { Text(
+                "${pending.name} 已存在。选择覆盖会重写目标；后端声明atomic replace=${fs?.capabilities?.atomicReplace == true}，实际原子性取决于服务器。\n\n选择跳过可继续后续文件。",
+                color = SunColors.TextSecondary, fontSize = 11.sp
+            ) },
+            confirmButton = { TextButton(onClick = {
+                pendingOverwrite = null; overwriteName = null
+                scope.launch {
+                    writeRemote(pending.uri, pending.name, pending.total)
+                    pendingUploads = pendingUploads.drop(1)
+                    processUploadQueue()
+                }
+            }) { Text("确认覆盖", color = SunColors.Danger) } },
+            dismissButton = { TextButton(onClick = {
+                pendingOverwrite = null; overwriteName = null
+                pendingUploads = pendingUploads.drop(1)
+                processUploadQueue()
+            }) { Text("跳过", color = SunColors.Accent) } }
+        )
+    }
+
     if (showInfo) {
         AlertDialog(
             onDismissRequest = { showInfo = false },
@@ -561,7 +599,10 @@ fun RemoteBrowserPage(
                     Text(
                         "${mount.kind.label} · 分组 ${mount.group}\n" +
                             "超时 ${prefs.networkTimeoutSec}s · 缩略图${if (prefs.networkThumbs) "开" else "关"}" +
-                            " · 单图上限 ${prefs.networkImageLimitKb}KB",
+                            " · 单图上限 ${prefs.networkImageLimitKb}KB\n" +
+                            "声明能力 append=${fs?.capabilities?.append}, atomicReplace=${fs?.capabilities?.atomicReplace}, " +
+                            "recursiveDelete=${fs?.capabilities?.recursiveDelete}, rename=${fs?.capabilities?.rename}, " +
+                            "crossDirectoryMove=${fs?.capabilities?.movesAcrossDirectories}\n能力仅表示客户端协议适配声明，服务器行为仍可能不同。", 
                         color = SunColors.TextTertiary,
                         fontSize = 10.5.sp,
                         lineHeight = 16.sp
@@ -861,19 +902,6 @@ private fun humanSize(bytes: Long): String {
         v /= 1024; i++
     }
     return if (i == 0) "$bytes B" else String.format(Locale.US, "%.1f %s", v, units[i])
-}
-
-private fun uniqueFile(dir: File, name: String): File {
-    var f = File(dir, name)
-    if (!f.exists()) return f
-    val base = name.substringBeforeLast('.')
-    val ext = name.substringAfterLast('.', "")
-    var i = 1
-    while (f.exists()) {
-        f = File(dir, if (ext.isEmpty()) "$base ($i)" else "$base ($i).$ext")
-        i++
-    }
-    return f
 }
 
 private fun queryName(context: Context, uri: Uri): String? = runCatching {

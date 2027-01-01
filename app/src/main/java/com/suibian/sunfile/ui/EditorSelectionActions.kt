@@ -1,6 +1,9 @@
 package com.suibian.sunfile.ui
 
 import android.app.Dialog
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.launch
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -213,7 +216,7 @@ private fun discoverTranslators(context: Context): List<TranslationTarget> {
     return found.sortedBy { it.priority }.distinctBy { it.pkg }.sortedBy { it.label }
 }
 
-internal fun translateEditorText(context: Context, text: String) {
+internal fun translateEditorText(context: Context, text: String, openPacks: (String) -> Unit = {}) {
     val prefs = context.getSharedPreferences("editor_translation", Context.MODE_PRIVATE)
     val targets = discoverTranslators(context)
     val saved = prefs.getString("default", null)
@@ -260,8 +263,97 @@ internal fun translateEditorText(context: Context, text: String) {
     if (saved == "web") return web(false)
     targets.firstOrNull { it.key == saved }?.let { return launch(it, false) }
     if (saved != null) prefs.edit().remove("default").apply()
-    if (targets.isEmpty()) return web(false)
     editorDialog(context, "选择翻译方式") { dialog ->
+        item("离线神经机器翻译（需下载语言模型）", 0xff2169d5.toInt()) {
+            dialog.dismiss()
+            val languages = com.suibian.sunfile.data.NeuralTranslator.supportedLanguages()
+            val sourceGuess = if (text.any { it.code in 0x4e00..0x9fff }) "zh" else "en"
+            val targetGuess = if (sourceGuess == "zh") "en" else "zh"
+            editorDialog(context, "离线神经翻译") { modelDialog ->
+                val fromField = android.widget.EditText(context).apply { setText(sourceGuess); hint = "源语言 (${languages.joinToString()})"; singleLine = true }
+                val toField = android.widget.EditText(context).apply { setText(targetGuess); hint = "目标语言"; singleLine = true }
+                addView(android.widget.TextView(context).apply { text = "这里只用已安装的模型，不联网下载。缺少模型时请先到离线语言包管理下载。" })
+                addView(fromField); addView(toField)
+                item("仅使用本机模型翻译", 0xff2169d5.toInt()) {
+                    modelDialog.dismiss()
+                    val owner = context as? LifecycleOwner
+                    if (owner == null) { Toast.makeText(context, "当前页面不支持生命周期翻译任务", Toast.LENGTH_LONG).show(); return@item }
+                    val from = fromField.text.toString().trim(); val to = toField.text.toString().trim()
+                    val progress = android.app.ProgressDialog(context).apply { setMessage("正在本机翻译…"); setCancelable(true); show() }
+                    val job = owner.lifecycleScope.launch {
+                        try {
+                            val result = com.suibian.sunfile.data.NeuralTranslator.translateInstalled(from, to, text)
+                            editorDialog(context, "离线神经译文 · $from → $to") { out ->
+                                item(result.text)
+                                item("复制译文", 0xff2169d5.toInt()) {
+                                    (context.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager).setPrimaryClip(android.content.ClipData.newPlainText("neural translation", result.text))
+                                    Toast.makeText(context, "译文已复制", Toast.LENGTH_SHORT).show(); out.dismiss()
+                                }
+                            }
+                        } catch (cancel: kotlinx.coroutines.CancellationException) { throw cancel }
+                        catch (error: Exception) { Toast.makeText(context, "离线翻译失败：${error.message}", Toast.LENGTH_LONG).show() }
+                        finally { progress.dismiss() }
+                    }
+                    progress.setOnCancelListener { job.cancel() }
+                }
+                item("管理或下载模型") { modelDialog.dismiss(); openPacks("packs") }
+            }
+        }
+        item("在线AI神经翻译（将文本发给已配置服务）", 0xff2169d5.toInt()) {
+            dialog.dismiss()
+            val appPrefs = com.suibian.sunfile.data.PrefsStore.get(context).prefs.value
+            editorDialog(context, "在线AI翻译") { onlineDialog ->
+                item("会把所选文本发送至 ${appPrefs.aiBaseUrl} 的模型 ${appPrefs.aiModel}。仅HTTPS或本机回环地址允许；请勿提交密钥/隐私内容。")
+                item("开始在线翻译", 0xff2169d5.toInt()) {
+                    onlineDialog.dismiss()
+                    val owner = context as? LifecycleOwner
+                    if (owner == null) { Toast.makeText(context, "当前页面不支持生命周期翻译任务", Toast.LENGTH_LONG).show(); return@item }
+                    val progress = android.app.ProgressDialog(context).apply { setMessage("在线模型翻译中…"); setCancelable(true); show() }
+                    owner.lifecycleScope.launch {
+                        try {
+                            val from = if (text.any { it.code in 0x4e00..0x9fff }) "Chinese" else "auto-detected source language"
+                            val to = if (from == "Chinese") "English" else "Chinese"
+                            val result = com.suibian.sunfile.data.OnlineNeuralTranslator.translate(appPrefs.aiBaseUrl, appPrefs.aiApiKey, appPrefs.aiModel, from, to, text)
+                            editorDialog(context, "在线神经译文") { out ->
+                                item(result)
+                                item("复制译文", 0xff2169d5.toInt()) {
+                                    (context.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager).setPrimaryClip(android.content.ClipData.newPlainText("online neural translation", result))
+                                    Toast.makeText(context, "译文已复制", Toast.LENGTH_SHORT).show(); out.dismiss()
+                                }
+                            }
+                        } catch (error: Exception) { Toast.makeText(context, "在线翻译失败：${error.message}", Toast.LENGTH_LONG).show() }
+                        finally { progress.dismiss() }
+                    }
+                }
+                item("取消") { onlineDialog.dismiss() }
+            }
+        }
+        item("本地语言包精确查词（术语/离线兜底）", 0xff2169d5.toInt()) {
+            dialog.dismiss()
+            val packs = runCatching { com.suibian.sunfile.data.OfflineLanguagePacks.installed(java.io.File(context.filesDir, "offline-language-packs")) }.getOrDefault(emptyList())
+            val results = packs.mapNotNull { pack ->
+                if (text.length > com.suibian.sunfile.data.OfflineLanguagePacks.MAX_INPUT) return@mapNotNull null
+                runCatching { pack to com.suibian.sunfile.data.OfflineLanguagePacks.translate(pack.file, text) }.getOrNull()
+            }.filter { it.second.replacements > 0 }
+            editorDialog(context, "离线语言包翻译") { resultDialog ->
+                item("仅使用本机下载的短语语言包；最长匹配优先，未知字符原样保留，不联网。")
+                if (text.length > com.suibian.sunfile.data.OfflineLanguagePacks.MAX_INPUT) item("选区超过 ${com.suibian.sunfile.data.OfflineLanguagePacks.MAX_INPUT} 字符，请缩小后重试。")
+                else if (results.isEmpty()) item(if (packs.isEmpty()) "尚无已安装语言包。" else "没有匹配短语，原文未改动。")
+                else results.forEach { (pack, translated) ->
+                    val coverage = if (translated.totalCharacters == 0) 0f else translated.matchedCharacters.toFloat() / translated.totalCharacters
+                    item("${pack.from} → ${pack.to} · ${pack.name} · ${translated.replacements} 处 · 覆盖 ${translated.matchedCharacters}/${translated.totalCharacters} 字符")
+                    if (coverage < 0.50f) item("低覆盖率：该包只匹配少部分文本，结果可能不是完整译文。")
+                    item("译文：${translated.text}")
+                    item("复制译文", 0xff2169d5.toInt()) {
+                        (context.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager)
+                            .setPrimaryClip(android.content.ClipData.newPlainText("offline translation", translated.text))
+                        Toast.makeText(context, "译文已复制", Toast.LENGTH_SHORT).show()
+                    }
+                }
+                item("管理/下载语言包", 0xff2169d5.toInt()) { resultDialog.dismiss(); openPacks("packs") }
+                item("关闭", 0xff2169d5.toInt()) { resultDialog.dismiss() }
+            }
+        }
         val check = android.widget.CheckBox(context).apply {
             this.text = "记住我的选择"
             textSize = 13f

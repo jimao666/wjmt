@@ -56,6 +56,10 @@ fun HexCompareBody(left: File, right: File, saveTick: Int, onSaved: () -> Unit) 
         }
     }
 
+    val originalHash by produceState<String?>(initialValue = null, right, loaded) {
+        value = withContext(Dispatchers.IO) { com.suibian.sunfile.data.HexFileIO.sha256(right, HexBuffer.MAX_BYTES.toLong()) }
+    }
+    var saveStatus by remember(left, right) { mutableStateOf<String?>(null) }
     val pair = loaded
     if (pair == null) {
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -69,6 +73,9 @@ fun HexCompareBody(left: File, right: File, saveTick: Int, onSaved: () -> Unit) 
     var dirty by remember { mutableIntStateOf(0) }
     val rows = ((maxOf(lb.length, rb.length) + 7) / 8).coerceAtLeast(0)
 
+    saveStatus?.let { status ->
+        Text(status, Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 3.dp), color = SunColors.Danger, fontSize = 11.sp)
+    }
     LazyColumn(
         Modifier.fillMaxSize(),
         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
@@ -147,10 +154,12 @@ fun HexCompareBody(left: File, right: File, saveTick: Int, onSaved: () -> Unit) 
 
     androidx.compose.runtime.LaunchedEffect(saveTick) {
         if (saveTick == 0) return@LaunchedEffect
-        // 只加载了前 6 MB 的文件不能整篇写回，否则会把后面的内容截掉
-        if (right.length() > rb.length) return@LaunchedEffect
-        withContext(Dispatchers.IO) { runCatching { rb.save(right) } }
-        onSaved()
+        // 只加载了前 6 MB 的文件不能整篇写回，否则会把后面的内容截掉。
+        if (right.length() > rb.length) { saveStatus = "保存拒绝：文件超过当前 HEX 缓冲区范围"; return@LaunchedEffect }
+        val expected = originalHash
+        if (expected == null) { saveStatus = "保存拒绝：无法建立原文件安全基线"; return@LaunchedEffect }
+        val saved = withContext(Dispatchers.IO) { rb.save(right, expectedSha256 = expected) }
+        if (saved) { saveStatus = null; onSaved() } else saveStatus = "保存拒绝：文件已变化，请重新加载对比"
     }
 }
 
