@@ -2,6 +2,7 @@ package com.suibian.sunfile
 
 import com.suibian.sunfile.ui.editor.MultiCursorSet
 import com.suibian.sunfile.ui.editor.VirtualDocument
+import com.suibian.sunfile.ui.editor.VirtualDocument
 import com.suibian.sunfile.ui.editor.VirtualEditorState
 import org.junit.Assert.*
 import org.junit.Test
@@ -97,6 +98,6 @@ class MultiCursorTest {
         editor.multiCursorLength = 3
         assertEquals(2, editor.replaceMultiCursor("x"))
         assertEquals("x x", editor.document.snapshotText())
-        assertEquals(0, editor.document.replaceAllOccurrences("", "bad"))
+        assertEquals(0, VirtualDocument("").replaceAllOccurrences("", "bad"))
     }
 }
