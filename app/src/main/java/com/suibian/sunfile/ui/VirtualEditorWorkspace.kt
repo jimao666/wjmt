@@ -100,6 +100,8 @@ import com.suibian.sunfile.ui.editor.Syntax
 import com.suibian.sunfile.ui.editor.SoraCodeEditorView
 import com.suibian.sunfile.ui.editor.SyntaxPlugins as EditorSyntaxPlugins
 import com.suibian.sunfile.ui.editor.VirtualEditorState
+import com.suibian.sunfile.ui.editor.getValue
+import com.suibian.sunfile.ui.editor.setValue
 import com.suibian.sunfile.ui.editor.VirtualSelection
 import com.suibian.sunfile.ui.theme.*
 import com.suibian.sunfile.vm.EditorViewModel
