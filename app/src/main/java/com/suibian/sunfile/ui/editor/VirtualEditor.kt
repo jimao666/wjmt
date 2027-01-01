@@ -144,8 +144,25 @@ class VirtualEditorState(initialText: String = "") {
         return changed
     }
 
-    fun replaceAllOccurrences(query: String, replacement: String, ignoreCase: Boolean = false): Int =
-        document.replaceAllOccurrences(query, replacement, ignoreCase)
+    fun replaceAllOccurrences(query: String, replacement: String, ignoreCase: Boolean = false): Int {
+        if (query.isEmpty()) return 0
+        val source = document.substring(0, document.length)
+        val result = StringBuilder(source.length)
+        var at = 0
+        var count = 0
+        while (at <= source.length - query.length) {
+            val hit = source.indexOf(query, at, ignoreCase)
+            if (hit < 0) break
+            result.append(source, at, hit).append(replacement)
+            at = hit + query.length
+            count++
+        }
+        if (count == 0) return 0
+        result.append(source, at, source.length)
+        val caret = source.indexOf(query, 0, ignoreCase) + replacement.length
+        replaceRange(0, source.length, result.toString(), VirtualSelection(caret, caret))
+        return count
+    }
 
     fun replaceSelection(value: String): Boolean {
         val sel = document.selection
