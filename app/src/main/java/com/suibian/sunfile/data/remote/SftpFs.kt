@@ -10,6 +10,7 @@ import java.io.OutputStream
 class SftpFs(private val t: RemoteTarget, timeoutSec: Int) : RemoteFs {
 
     override val label: String = "SFTP · ${t.displayHost}"
+    override val capabilities = RemoteFs.Capabilities(append = true, atomicReplace = false, recursiveDelete = true, rename = true, movesAcrossDirectories = true)
 
     private val timeoutMs = timeoutSec.coerceIn(3, 120) * 1000
     private val session: Session
