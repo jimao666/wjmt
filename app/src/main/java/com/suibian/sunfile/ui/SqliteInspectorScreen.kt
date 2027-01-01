@@ -59,9 +59,9 @@ internal fun SqliteInspectorScreen(file: File, onClose: () -> Unit) {
     var confirmWrite by remember(file) { mutableStateOf(false) }
     var writeRunning by remember(file) { mutableStateOf(false) }
     var writeResult by remember(file) { mutableStateOf<String?>(null) }
-    var editCell by remember(file) { mutableStateOf<EditCell?>(null) }
+    var editCell: EditCell? by remember(file) { mutableStateOf(null) }
     var editValue by remember(file) { mutableStateOf("") }
-    var editSqlCell by remember(file) { mutableStateOf<EditCell?>(null) }
+    var editSqlCell: EditCell? by remember(file) { mutableStateOf(null) }
     val coroutineScope = androidx.compose.runtime.rememberCoroutineScope()
     val horizontal = androidx.compose.runtime.key(file, selected, schema) { rememberScrollState() }
 
@@ -227,7 +227,7 @@ internal fun SqliteInspectorScreen(file: File, onClose: () -> Unit) {
                                         val col = loaded.columns[colIndex]
                                         val key = loaded.rowKeys.getOrNull(rowIndex)?.parts?.singleOrNull()
                                         val original = loaded.cellValues.getOrNull(rowIndex)?.getOrNull(colIndex)
-                                        SqliteCell(value, onClick = if (entry.type == "table" && key != null && original != null && col.primaryKeyOrder == 0) ({ editValue = (original as? SqliteInspector.SqlArg.Text)?.value.orEmpty(); editCell = EditCell(col, key, original) }) else null)
+                                        SqliteCell(value, onClick = if (selected?.type == "table" && key != null && original != null && col.primaryKeyOrder == 0) ({ editValue = (original as? SqliteInspector.SqlArg.Text)?.value.orEmpty(); editCell = EditCell(col, key, original) }) else null)
                                     }
                                 }
                             }

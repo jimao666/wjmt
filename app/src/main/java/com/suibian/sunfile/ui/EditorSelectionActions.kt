@@ -1,5 +1,8 @@
 package com.suibian.sunfile.ui
 
+import com.suibian.sunfile.data.NeuralTranslator
+import com.suibian.sunfile.data.OnlineNeuralTranslator
+import android.text.InputType
 import android.app.Dialog
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.lifecycleScope
@@ -266,13 +269,13 @@ internal fun translateEditorText(context: Context, text: String, openPacks: (Str
     editorDialog(context, "选择翻译方式") { dialog ->
         item("离线神经机器翻译（需下载语言模型）", 0xff2169d5.toInt()) {
             dialog.dismiss()
-            val languages = com.suibian.sunfile.data.NeuralTranslator.supportedLanguages()
+            val languages: List<String> = runCatching { NeuralTranslator.supportedLanguages() }.getOrElse { listOf("en", "zh") }
             val sourceGuess = if (text.any { it.code in 0x4e00..0x9fff }) "zh" else "en"
             val targetGuess = if (sourceGuess == "zh") "en" else "zh"
             editorDialog(context, "离线神经翻译") { modelDialog ->
-                val fromField = android.widget.EditText(context).apply { setText(sourceGuess); hint = "源语言 (${languages.joinToString()})"; singleLine = true }
-                val toField = android.widget.EditText(context).apply { setText(targetGuess); hint = "目标语言"; singleLine = true }
-                addView(android.widget.TextView(context).apply { text = "这里只用已安装的模型，不联网下载。缺少模型时请先到离线语言包管理下载。" })
+                val fromField = android.widget.EditText(context).apply { setText(sourceGuess); hint = "源语言 (${languages.joinToString()})"; isSingleLine = true; inputType = InputType.TYPE_CLASS_TEXT }
+                val toField = android.widget.EditText(context).apply { setText(targetGuess); hint = "目标语言"; isSingleLine = true; inputType = InputType.TYPE_CLASS_TEXT }
+                addView(android.widget.TextView(context).apply { setText("这里只用已安装的模型，不联网下载。缺少模型时请先到离线语言包管理下载。") })
                 addView(fromField); addView(toField)
                 item("仅使用本机模型翻译", 0xff2169d5.toInt()) {
                     modelDialog.dismiss()

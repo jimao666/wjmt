@@ -66,6 +66,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.suibian.sunfile.data.AppPrefs
+import com.suibian.sunfile.data.SafeDownload
 import com.suibian.sunfile.data.NetworkMount
 import com.suibian.sunfile.data.PrefsStore
 import com.suibian.sunfile.data.remote.RemoteEntry
