@@ -140,7 +140,7 @@ internal fun SqliteInspectorScreen(file: File, onClose: () -> Unit) {
                 Text("${result.affected} 行影响 · ${result.rows.size} 行结果" + if (result.truncated) "（达到展示上限，结果已截断）" else "", color = if (result.truncated) SunColors.Warning else SunColors.TextSecondary)
                 LazyColumn(Modifier.weight(1f)) {
                     item { Row { result.columns.forEach { SqliteCell(it, header = true) } } }
-                    items(result.rows.size) { row -> Row { result.rows[row].forEach { SqliteCell(it) } } }
+                    items(result.rows.size) { row -> Row { result.rows[row].forEach { value -> Text(value, color = SunColors.TextPrimary, fontFamily = FontFamily.Monospace, fontSize = 12.sp, modifier = Modifier.width(220.dp).padding(8.dp)) } } }
                 }
             } ?: Spacer(Modifier.weight(1f))
         } else selected?.let { entry ->
@@ -255,7 +255,7 @@ internal fun SqliteInspectorScreen(file: File, onClose: () -> Unit) {
     editCell?.let { edit ->
         val column = edit.column
         val keyColumn = edit.key.name
-        val keyValue = edit.key.display
+        val keyValue = edit.key.value
         AlertDialog(
             onDismissRequest = { editCell = null },
             title = { Text("编辑 ${column.name}") },
@@ -270,7 +270,7 @@ internal fun SqliteInspectorScreen(file: File, onClose: () -> Unit) {
     editSqlCell?.let { edit ->
         val column = edit.column.name
         val keyColumn = edit.key.name
-        val keyValue = edit.key.display
+        val keyValue = edit.key.value
         AlertDialog(
             onDismissRequest = { editSqlCell = null },
             title = { Text("确认更新单元格？") },
@@ -317,6 +317,7 @@ internal fun SqliteInspectorScreen(file: File, onClose: () -> Unit) {
 }
 
 private data class EditCell(val column: SqliteInspector.Column, val key: SqliteInspector.KeyPart, val originalValue: SqliteInspector.SqlArg)
+
 
 @Composable
 private fun SqliteCell(value: String, header: Boolean = false, onClick: (() -> Unit)? = null) {
