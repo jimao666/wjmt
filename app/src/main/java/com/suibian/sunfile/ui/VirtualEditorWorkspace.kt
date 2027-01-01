@@ -44,6 +44,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AccountTree
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material.icons.outlined.Folder
@@ -85,6 +86,7 @@ import androidx.compose.ui.unit.sp
 import com.suibian.sunfile.data.AppPrefs
 import com.suibian.sunfile.data.FileRepo
 import com.suibian.sunfile.data.HistoryStore
+import com.suibian.sunfile.data.Revision
 import com.suibian.sunfile.ui.components.CircularReveal
 import com.suibian.sunfile.ui.components.SunAlertDialog as AlertDialog
 import com.suibian.sunfile.ui.editor.CodeColors
@@ -357,6 +359,9 @@ fun VirtualEditorWorkspaceOverlay(
     var gotoOpen by remember { mutableStateOf(false) }
     var batchOpen by remember { mutableStateOf(false) }
     var historyOpen by remember { mutableStateOf(false) }
+    var historyRefresh by remember { mutableIntStateOf(0) }
+    var directRestore by remember { mutableStateOf<Triple<VirtualFileSession, File, HistoryStore.RestorePreview>?>(null) }
+    var restoringDisk by remember { mutableStateOf(false) }
     var previewOpen by remember { mutableStateOf(false) }
     var saveAsOpen by remember { mutableStateOf(false) }
     var exitConfirm by remember { mutableStateOf(false) }
@@ -380,6 +385,9 @@ fun VirtualEditorWorkspaceOverlay(
     var cursorAnchor by remember { mutableStateOf<Offset?>(null) }
     var foldToggleRequest by remember { mutableIntStateOf(0) }
     var syntaxInfoOpen by remember { mutableStateOf(false) }
+    var structureTreeOpen by remember { mutableStateOf(false) }
+    var structureTree by remember(session, currentRevision) { mutableStateOf<com.suibian.sunfile.ui.editor.StructureTree?>(null) }
+    var structuredDocument by remember(session, currentRevision) { mutableStateOf<com.suibian.sunfile.data.StructuredDocument.Result?>(null) }
     var fileActionTarget by remember { mutableStateOf<File?>(null) }
     var treeMenuPath by remember { mutableStateOf<String?>(null) }
     var compPanelSize by remember { mutableStateOf(IntSize.Zero) }
@@ -786,6 +794,25 @@ fun VirtualEditorWorkspaceOverlay(
         while (b < e && isWorkspaceWord(doc.charAt(b))) b++
         if (a == b) editor.setSelection(s, e) else editor.setSelection(a, b)
     }
+
+    fun addMultiCursorToMatches() {
+        val sel = doc.selection
+        if (sel.collapsed) { Toast.makeText(context, "请先选中一个词", Toast.LENGTH_SHORT).show(); return }
+        val query = doc.substring(sel.start, sel.end)
+        val offsets = ArrayList<Int>()
+        var at = 0
+        while (at <= doc.length - query.length) {
+            val hit = snapshot().indexOf(query, at)
+            if (hit < 0) break
+            offsets += hit
+            at = hit + query.length
+        }
+        editor.multiCursorOffsets = offsets
+        editor.multiCursorLength = query.length.toLong()
+        Toast.makeText(context, "已添加 ${offsets.size} 个光标", Toast.LENGTH_SHORT).show()
+    }
+
+    fun clearMultiCursor() { editor.multiCursorOffsets = emptyList() }
 
     fun selectCurrentLine() {
         val line = doc.lineOfOffset(doc.selection.caret)
@@ -1258,6 +1285,25 @@ fun VirtualEditorWorkspaceOverlay(
                             ) {
                                 EditorMenu("批量行操作", Icons.Default.FormatListBulleted) { editToolsOpen = false; batchOpen = true }
                                 EditorMenu("跳转到行", Icons.Default.FormatLineSpacing) { editToolsOpen = false; gotoOpen = true }
+                                EditorMenu(if (lang == Lang.JSON) "JSON 结构树" else if (lang == Lang.YAML) "YAML 结构树（子集）" else "结构树（实验）", Icons.Default.AccountTree) {
+                                    editToolsOpen = false
+                                    val source = snapshot()
+                                    if (lang == Lang.JSON) {
+                                        structuredDocument = com.suibian.sunfile.data.StructuredDocument.parseJson(source)
+                                        structureTree = null
+                                    } else if (lang == Lang.YAML) {
+                                        structuredDocument = com.suibian.sunfile.data.StructuredDocument.parseYaml(source)
+                                        structureTree = null
+                                    } else {
+                                        structuredDocument = null
+                                        structureTree = com.suibian.sunfile.ui.editor.StructureTreeParser.parse(
+                                            source, effectivePlugin?.lineComment, effectivePlugin?.blockStart, effectivePlugin?.blockEnd
+                                        )
+                                    }
+                                    structureTreeOpen = true
+                                }
+                                EditorMenu("为相同文本添加光标", Icons.Default.AddCircleOutline) { editToolsOpen = false; addMultiCursorToMatches() }
+                                EditorMenu("清除多光标", Icons.Default.ClearAll, enabled = editor.multiCursorOffsets.isNotEmpty()) { editToolsOpen = false; clearMultiCursor() }
                                 EditorMenu("字号 +", Icons.Default.Add) {
                                     editToolsOpen = false
                                     val next = (fontSize + 1).coerceAtMost(28)
@@ -1533,7 +1579,12 @@ fun VirtualEditorWorkspaceOverlay(
                                     selection.end - selection.start > MAX_CLIPBOARD_CHARS ->
                                         Toast.makeText(context, "选区过大，请缩小范围", Toast.LENGTH_SHORT).show()
                                     action == EditorSelectionAction.XIAOJI -> xiaojiBubble = selectedText()
-                                    action == EditorSelectionAction.TRANSLATE -> translateEditorText(context, selectedText())
+                                    action == EditorSelectionAction.TRANSLATE -> translateEditorText(context, selectedText()) { page ->
+                                        if (page == "packs") {
+                                            // Editor is a leaf workspace; leave to settings page is safer than opening a second activity.
+                                            Toast.makeText(context, "请从侧栏打开离线语言包管理", Toast.LENGTH_SHORT).show()
+                                        }
+                                    }
                                     else -> {
                                         findQuery = selectedText()
                                         matches = emptyList()
@@ -1925,6 +1976,46 @@ fun VirtualEditorWorkspaceOverlay(
         )
     }
 
+    if (structureTreeOpen) {
+        val tree = structureTree
+        val documentTree = structuredDocument
+        AlertDialog(
+            onDismissRequest = { structureTreeOpen = false },
+            containerColor = SunColors.Surface4,
+            shape = SunShapes.Dialog,
+            title = { Text("轻量结构树（实验）", color = SunColors.TextPrimary) },
+            text = {
+                Column(Modifier.heightIn(max = 520.dp).verticalScroll(rememberScrollState())) {
+                    Text(if (documentTree != null) "只读 JSON/YAML 结构；不执行代码，最多 2 Mi 字符、10 万节点、128 层。YAML仅支持mapping/sequence/scalar子集。" else
+                        "按括号范围粗略分组，不是编译器 AST；最多 2 Mi 字符、10 万节点、256 层。", color = SunColors.TextSecondary, fontSize = 11.sp)
+                    (documentTree?.diagnostics ?: emptyList()).take(8).forEach { Text("⚠ $it", color = SunColors.Danger, fontSize = 11.sp) }
+                    tree?.diagnostics?.take(8)?.forEach { Text("⚠ $it", color = SunColors.Danger, fontSize = 11.sp) }
+                    @Composable fun NodeRow(node: com.suibian.sunfile.ui.editor.StructureNode, depth: Int) {
+                        TextButton(onClick = {
+                            val at = node.startOffset.coerceIn(0, doc.length)
+                            editor.setSelection(at, at)
+                            structureTreeOpen = false
+                        }, modifier = Modifier.fillMaxWidth(), contentPadding = PaddingValues(start = (8 + depth * 12).dp, top = 2.dp, bottom = 2.dp)) {
+                            Text("${node.kind} · ${node.label}  (${node.startLine + 1}–${node.endLine + 1})", color = SunColors.TextPrimary, fontSize = 12.sp, maxLines = 2)
+                        }
+                        node.children.forEach { NodeRow(it, depth + 1) }
+                    }
+                    documentTree?.nodes?.forEach { node ->
+                        TextButton(onClick = {
+                            val at = node.startOffset.coerceIn(0, doc.length)
+                            editor.setSelection(at, node.endOffset.coerceIn(at, doc.length)); structureTreeOpen = false
+                        }, modifier = Modifier.fillMaxWidth().padding(start = (node.depth * 10).dp), contentPadding = PaddingValues(vertical = 2.dp)) {
+                            Text("${node.kind} · ${node.path} ${node.summary} [${node.startOffset}..${node.endOffset}]".take(260), color = SunColors.TextPrimary, fontSize = 11.sp, maxLines = 2)
+                        }
+                    }
+                    tree?.roots?.forEach { NodeRow(it, 0) }
+                    if (documentTree?.nodes.isNullOrEmpty() && tree?.roots.isNullOrEmpty()) Text("没有发现结构节点", color = SunColors.TextSecondary)
+                }
+            },
+            confirmButton = { TextButton(onClick = { structureTreeOpen = false }) { Text("关闭") } }
+        )
+    }
+
     if (chooseDirOpen) {
         InputDialog(
             title = "选择目录", label = "目录路径", initial = rootDir.absolutePath, confirmText = "打开",
@@ -2011,18 +2102,76 @@ fun VirtualEditorWorkspaceOverlay(
     }
 
     if (historyOpen) {
+        val targetSession = session
+        val targetFile = session.file
+        val revisions = androidx.compose.runtime.produceState(emptyList<Revision>(), targetFile, session.revisionCount, historyRefresh) {
+            value = withContext(Dispatchers.IO) { history.revisions(targetFile) }
+        }.value
         HistorySheet(
-            revisions = remember(historyOpen, session.file) { runCatching { history.revisions(session.file) }.getOrDefault(emptyList()) },
-            revisionCount = session.revisionCount,
-            onPreview = { rev -> history.read(rev) },
-            onRestore = { rev ->
-                editor.setContent(history.read(rev))
-                historyOpen = false
+            revisions = revisions, revisionCount = revisions.size,
+            onPreview = { rev -> history.readOrNull(rev) },
+            onRestore = { content ->
+                if (targetSession.file != targetFile || targetSession.paged != null || targetSession.loading || targetSession.saving) {
+                    Toast.makeText(context, "当前编辑状态不支持载入整份历史版本", Toast.LENGTH_LONG).show()
+                } else {
+                    val targetEditor = targetSession.editor
+                    targetEditor.replaceRange(0, targetEditor.document.length, content, VirtualSelection(0, 0))
+                    historyOpen = false
+                    Toast.makeText(context, "已载入历史版本，可撤销，保存后生效", Toast.LENGTH_LONG).show()
+                }
             },
-            onCompare = { rev -> historyOpen = false; onCompareRevision(rev.snapshot, session.file) },
-            onClear = { history.clear(session.file); session.revisionCount = 0; historyOpen = false },
-            onDismiss = { historyOpen = false }
+            onCompare = { rev ->
+                scope.launch {
+                    val exported = withContext(Dispatchers.IO) { history.exportSnapshot(rev, context.cacheDir) }
+                    if (exported == null) Toast.makeText(context, "历史版本缺失或损坏，无法对比", Toast.LENGTH_LONG).show()
+                    else { historyOpen = false; onCompareRevision(exported, targetFile) }
+                }
+            },
+            onClear = { history.clear(targetFile); targetSession.revisionCount = 0; historyOpen = false },
+            onDismiss = { historyOpen = false },
+            onLabel = { revision, label ->
+                val ok = withContext(Dispatchers.IO) { history.setLabel(revision, label) }
+                if (ok) historyRefresh++
+                ok
+            },
+            onRestoreDirect = { revision ->
+                if (targetSession.dirty || targetSession.saving || targetSession.loading || targetSession.pageTurning) {
+                    Toast.makeText(context, "请先保存未保存的改动，再恢复磁盘文件", Toast.LENGTH_LONG).show()
+                } else {
+                    val preview = withContext(Dispatchers.IO) { history.prepareRestore(targetFile, revision) }
+                    if (preview != null && targetSession.file == targetFile) directRestore = Triple(targetSession, targetFile, preview)
+                    else Toast.makeText(context, "无法预览恢复：文件不是受支持的 UTF-8 文本，或历史快照不可用", Toast.LENGTH_LONG).show()
+                }
+            }
         )
+    }
+
+    directRestore?.let { (targetSession, targetFile, preview) ->
+        HistoryRestoreDialog(preview, restoringDisk, onDismiss = { directRestore = null }) {
+            if (restoringDisk) return@HistoryRestoreDialog
+            if (targetSession !in sessions || targetSession.file != targetFile || targetSession.dirty ||
+                targetSession.saving || targetSession.loading || targetSession.pageTurning) {
+                directRestore = null
+                Toast.makeText(context, "编辑器状态已变化，请保存改动后重新预览", Toast.LENGTH_LONG).show()
+            } else {
+                val version = targetSession.editor.textRevision
+                restoringDisk = true
+                scope.launch {
+                    val result = withContext(Dispatchers.IO) { history.restore(preview) }
+                    restoringDisk = false
+                    directRestore = null
+                    historyRefresh++
+                    if (result.success) {
+                        historyOpen = false
+                        if (targetSession in sessions && targetSession.file == targetFile && !targetSession.dirty &&
+                            !targetSession.saving && !targetSession.loading && !targetSession.pageTurning && targetSession.editor.textRevision == version) {
+                            loadSession(targetSession, encodingOverride = "UTF-8")
+                            Toast.makeText(context, "磁盘恢复完成", Toast.LENGTH_LONG).show()
+                        } else Toast.makeText(context, "磁盘恢复完成，编辑器中的改动已保留", Toast.LENGTH_LONG).show()
+                    } else Toast.makeText(context, "恢复失败：${result.reason}", Toast.LENGTH_LONG).show()
+                }
+            }
+        }
     }
 
     if (previewOpen) {
@@ -2275,7 +2424,24 @@ fun VirtualEditorWorkspaceOverlay(
     }
 
     xiaojiBubble?.let { snippet ->
-        EditorXiaojiBubble(snippet, prefs, { xiaojiBubble = null }, onMerge = { editor.insertAtCaret(it) }) { xiaojiFull = it }
+        val originSession = remember(snippet) { session }
+        val originEditor = originSession.editor
+        val originRevision = remember(snippet) { originEditor.textRevision }
+        val originSelection = remember(snippet) { originEditor.document.selection }
+        val originPage = remember(snippet) { originSession.pagedPage }
+        EditorXiaojiBubble(snippet, prefs, { xiaojiBubble = null }, onMerge = { merged ->
+            val currentDoc = originEditor.document
+            if (session !== originSession || originEditor.textRevision != originRevision ||
+                originSession.pagedPage != originPage || originSelection.end > currentDoc.length ||
+                currentDoc.substring(originSelection.start, originSelection.end) != snippet) {
+                Toast.makeText(context, "原文件或选区内容已变化，请重新选择后预览", Toast.LENGTH_LONG).show()
+            } else {
+                originEditor.replaceRange(originSelection.start, originSelection.end, merged,
+                    VirtualSelection(originSelection.start, originSelection.start + merged.length))
+                xiaojiBubble = null
+                Toast.makeText(context, "已应用所选变更，可撤销，尚未保存", Toast.LENGTH_LONG).show()
+            }
+        }) { xiaojiFull = it }
     }
     xiaojiFull?.let { text ->
         BackHandler { xiaojiFull = null }
