@@ -1,8 +1,6 @@
 package com.suibian.sunfile.data.remote
 
-import android.net.Uri
 import android.util.Base64
-import android.util.Xml
 import org.xmlpull.v1.XmlPullParser
 import java.io.FilterOutputStream
 import java.io.InputStream
@@ -18,9 +16,14 @@ import java.util.Locale
  * `webdav://` 与 `webdavs://` 分别映射到 http / https；
  * 如果直接填 `http(s)://`，也按 WebDAV 处理。
  */
-class WebDavFs(private val t: RemoteTarget, timeoutSec: Int) : RemoteFs {
+class WebDavFs(
+    private val t: RemoteTarget,
+    timeoutSec: Int,
+    private val connectionFactory: (URL) -> HttpURLConnection = { it.openConnection() as HttpURLConnection }
+) : RemoteFs {
 
     override val label: String = "WebDAV · ${t.displayHost}"
+    override val capabilities = RemoteFs.Capabilities(append = false, atomicReplace = false, recursiveDelete = true, rename = true, movesAcrossDirectories = true)
 
     private val timeoutMs = timeoutSec.coerceIn(3, 120) * 1000
     private val secure = t.scheme == "https" || t.scheme == "webdavs"
@@ -33,6 +36,7 @@ class WebDavFs(private val t: RemoteTarget, timeoutSec: Int) : RemoteFs {
         val scheme = if (secure) "https" else "http"
         val portPart = if (t.port > 0 && !((secure && t.port == 443) || (!secure && t.port == 80))) ":${t.port}" else ""
         val p = t.path.trimEnd('/')
+        require(!t.host.contains('/') && !t.host.contains('@') && !t.host.contains(0.toChar())) { "WebDAV主机名无效" }
         base = "$scheme://${t.host}$portPart$p"
         authHeader = if (t.user.isNotBlank()) {
             "Basic " + Base64.encodeToString("${t.user}:${t.password}".toByteArray(), Base64.NO_WRAP)
@@ -47,19 +51,30 @@ class WebDavFs(private val t: RemoteTarget, timeoutSec: Int) : RemoteFs {
         }
     }
 
+    private fun encodeSegment(value: String): String = java.net.URLEncoder.encode(value, "UTF-8")
+        .replace("+", "%20").replace("%21", "!").replace("%27", "'").replace("%28", "(")
+        .replace("%29", ")").replace("%7E", "~")
+
+    private fun decodeSegment(value: String): String = java.net.URLDecoder.decode(value.replace("+", "%2B"), "UTF-8")
+
     private fun urlFor(path: String): String {
         val p = normalizePath(path)
         if (p == "/") return "$base/"
-        val enc = p.trim('/').split('/').joinToString("/") { Uri.encode(it) }
+        val enc = p.trim('/').split('/').joinToString("/") { encodeSegment(it) }
         return "$base/$enc"
     }
 
     private fun open(method: String, path: String): HttpURLConnection {
-        val conn = URL(urlFor(path)).openConnection() as HttpURLConnection
-        conn.requestMethod = method
+        val conn = connectionFactory(URL(urlFor(path)))
+        try { conn.requestMethod = method }
+        catch (failure: java.net.ProtocolException) {
+            conn.disconnect()
+            throw RemoteException("当前运行时不支持 WebDAV 方法 $method", failure)
+        }
         conn.connectTimeout = timeoutMs
         conn.readTimeout = timeoutMs
-        conn.instanceFollowRedirects = true
+        // Never forward Basic credentials through an untrusted cross-origin redirect.
+        conn.instanceFollowRedirects = false
         authHeader?.let { conn.setRequestProperty("Authorization", it) }
         conn.setRequestProperty("User-Agent", "SunDocument/1.9")
         return conn
@@ -83,47 +98,50 @@ class WebDavFs(private val t: RemoteTarget, timeoutSec: Int) : RemoteFs {
         }
         val result = ArrayList<RemoteEntry>()
         try {
-            val parser = Xml.newPullParser()
-            parser.setInput(conn.inputStream, "UTF-8")
-            var href: String? = null
-            var isDir = false
-            var size = 0L
-            var modified = 0L
-            var event = parser.eventType
-            while (event != XmlPullParser.END_DOCUMENT) {
-                if (event == XmlPullParser.START_TAG) {
-                    when (parser.name.lowercase()) {
-                        "response" -> { href = null; isDir = false; size = 0L; modified = 0L }
-                        "href" -> href = parser.nextText()
-                        "collection" -> isDir = true
-                        "getcontentlength" -> size =
-                            runCatching { parser.nextText().trim().toLongOrNull() }.getOrNull() ?: 0L
-                        "getlastmodified" ->
-                            modified = runCatching { parseDate(parser.nextText()) }.getOrDefault(0L)
-                    }
-                } else if (event == XmlPullParser.END_TAG && parser.name.equals("response", true)) {
-                    val h = href
-                    if (!h.isNullOrBlank()) {
-                        val rawPath = hrefToPath(h)
-                        val selfPath = normalizePath(path)
-                        if (normalizePath(rawPath) != selfPath) {
-                            val name = Uri.decode(rawPath.trimEnd('/').substringAfterLast('/'))
-                            if (name.isNotBlank()) {
-                                result.add(
-                                    RemoteEntry(
-                                        name = name,
-                                        path = joinPath(selfPath, name),
-                                        isDir = isDir,
-                                        size = if (isDir) 0 else size,
-                                        modified = modified
-                                    )
-                                )
+            val factory = javax.xml.parsers.SAXParserFactory.newInstance().apply {
+                isNamespaceAware = false
+                runCatching { setFeature(javax.xml.XMLConstants.FEATURE_SECURE_PROCESSING, true) }
+                runCatching { setFeature("http://apache.org/xml/features/disallow-doctype-decl", true) }
+                runCatching { setFeature("http://xml.org/sax/features/external-general-entities", false) }
+                runCatching { setFeature("http://xml.org/sax/features/external-parameter-entities", false) }
+            }
+            val parser = factory.newSAXParser().xmlReader
+            parser.setContentHandler(object : org.xml.sax.helpers.DefaultHandler() {
+                private var textTag: String? = null
+                private val text = StringBuilder()
+                private var href: String? = null
+                private var isDir = false
+                private var size = 0L
+                private var modified = 0L
+                override fun startElement(uri: String?, localName: String?, qName: String?, attributes: org.xml.sax.Attributes?) {
+                    val tag = qName?.substringAfter(':')?.lowercase() ?: return
+                    if (tag == "response") { href = null; isDir = false; size = 0L; modified = 0L }
+                    if (tag == "collection") isDir = true
+                    if (tag in setOf("href", "getcontentlength", "getlastmodified")) { textTag = tag; text.setLength(0) }
+                }
+                override fun characters(ch: CharArray, start: Int, length: Int) { if (textTag != null) text.append(ch, start, length) }
+                override fun endElement(uri: String?, localName: String?, qName: String?) {
+                    val tag = qName?.substringAfter(':')?.lowercase() ?: return
+                    when (tag) {
+                        "href" -> href = text.toString().trim()
+                        "getcontentlength" -> size = text.toString().trim().toLongOrNull() ?: 0L
+                        "getlastmodified" -> modified = runCatching { parseDate(text.toString()) }.getOrDefault(0L)
+                        "response" -> {
+                            val h = href
+                            if (!h.isNullOrBlank()) {
+                                val rawPath = hrefToPath(h)
+                                if (normalizePath(rawPath) != normalizePath(path)) {
+                                    val name = decodeSegment(rawPath.trimEnd('/').substringAfterLast('/'))
+                                    if (name.isNotBlank()) result.add(RemoteEntry(name, joinPath(normalizePath(path), name), isDir, if (isDir) 0 else size, modified))
+                                }
                             }
                         }
                     }
+                    if (tag == textTag) textTag = null
                 }
-                event = parser.next()
-            }
+            })
+            parser.parse(org.xml.sax.InputSource(conn.inputStream))
+
         } finally {
             runCatching { conn.disconnect() }
         }
@@ -133,10 +151,10 @@ class WebDavFs(private val t: RemoteTarget, timeoutSec: Int) : RemoteFs {
 
     private fun hrefToPath(href: String): String {
         val p = if (href.startsWith("http://") || href.startsWith("https://")) {
-            runCatching { Uri.parse(href).path }.getOrNull() ?: href
+            runCatching { java.net.URI(href).rawPath }.getOrNull() ?: href
         } else href
         // 去掉 base 的路径前缀，只保留相对部分
-        val basePath = runCatching { Uri.parse(base).path }.getOrNull() ?: ""
+        val basePath = runCatching { java.net.URI(base).rawPath }.getOrNull() ?: ""
         val rel = if (basePath.isNotBlank() && p.startsWith(basePath)) p.removePrefix(basePath) else p
         return if (rel.isBlank()) "/" else rel
     }
@@ -162,6 +180,7 @@ class WebDavFs(private val t: RemoteTarget, timeoutSec: Int) : RemoteFs {
     }
 
     override fun openOutput(path: String, append: Boolean): OutputStream {
+        if (append) throw RemoteException("WebDAV服务端不提供安全追加语义；请先读取后由调用方显式重写")
         val conn = open("PUT", path)
         conn.doOutput = true
         conn.setChunkedStreamingMode(64 * 1024)
