@@ -20,9 +20,110 @@ class VirtualEditorState(initialText: String = "") {
     var textRevision by mutableLongStateOf(0L)
         private set
 
+    var multiCursorOffsets: List<Int> = emptyList()
+    var multiCursorLength: Long = 0L
+    private val multiCursorSet = MultiCursorSet()
+    private val multiUndoStack = ArrayList<MultiCursorEditRecord>()
+    private val multiRedoStack = ArrayList<MultiCursorEditRecord>()
+
+    private data class MultiCursorEditRecord(
+        val before: String, val after: String, val selection: VirtualSelection,
+        val cursorsBefore: List<Int>, val cursorsAfter: List<Int>
+    )
+    private var multiApplying = false
+    var onMultiCursorApply: (() -> Unit)? = null
     private fun sync() {
         revision = document.revision
         textRevision = document.textRevision
+    }
+
+    fun deleteMultiCursor(backward: Boolean): Int {
+        val offsets = multiCursorSet.copy(offsets = multiCursorOffsets).normalized(document.length).offsets
+        if (offsets.isEmpty()) return 0
+        val before = document.substring(0, document.length)
+        val oldSelection = document.selection
+        val edits = offsets.map { at ->
+            val cursor = at.coerceIn(0, before.length)
+            val end = if (multiCursorLength > 0L) (cursor + multiCursorLength.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()).coerceAtMost(before.length)
+                else cursor
+            val start = if (multiCursorLength > 0L) cursor else if (backward) previousCodePoint(before, cursor) else cursor
+            val stop = if (multiCursorLength > 0L) end else if (backward) cursor else nextCodePoint(before, cursor)
+            MultiEdit(start, stop, "")
+        }
+        val sorted = edits.sortedBy { it.start }
+        val accepted = ArrayList<MultiEdit>()
+        var priorEnd = -1
+        for (edit in sorted) {
+            if (edit.end <= edit.start || edit.start < priorEnd) continue
+            accepted += edit
+            priorEnd = edit.end
+        }
+        if (accepted.isEmpty()) return 0
+        val out = StringBuilder(before.length)
+        var pos = 0
+        var delta = 0
+        val next = ArrayList<Int>(accepted.size)
+        for (edit in accepted) {
+            out.append(before, pos, edit.start)
+            next += (edit.start + delta).coerceAtLeast(0)
+            delta -= edit.end - edit.start
+            pos = edit.end
+        }
+        out.append(before, pos, before.length)
+        if (out.toString() == before) return 0
+        document.replaceRange(0, before.length, out.toString(), VirtualSelection(next.firstOrNull() ?: 0, next.firstOrNull() ?: 0))
+        multiUndoStack += MultiCursorEditRecord(before, document.substring(0, document.length), oldSelection, offsets, next)
+        if (multiUndoStack.size > 100) multiUndoStack.removeAt(0)
+        multiRedoStack.clear()
+        multiCursorOffsets = next
+        multiCursorLength = 0L
+        sync()
+        onMultiCursorApply?.invoke()
+        return accepted.size
+    }
+
+    private fun previousCodePoint(text: String, offset: Int): Int {
+        if (offset <= 0) return 0
+        return if (offset >= 2 && Character.isLowSurrogate(text[offset - 1]) && Character.isHighSurrogate(text[offset - 2])) offset - 2 else offset - 1
+    }
+
+    private fun nextCodePoint(text: String, offset: Int): Int {
+        if (offset >= text.length) return offset
+        return if (offset + 1 < text.length && Character.isHighSurrogate(text[offset]) && Character.isLowSurrogate(text[offset + 1])) offset + 2 else offset + 1
+    }
+
+    fun replaceMultiCursor(replacement: String): Int {
+        val offsets = multiCursorSet.copy(offsets = multiCursorOffsets).normalized(document.length).offsets
+        if (offsets.isEmpty() || offsets.size * replacement.length.toLong() > 4_000_000L) return 0
+        val before = document.substring(0, document.length)
+        val oldSelection = document.selection
+        val edits = offsets.map { at ->
+            val start = at.coerceIn(0, document.length)
+            val end = (start + multiCursorLength.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()).coerceIn(start, document.length)
+            MultiEdit(start, end, replacement)
+        }
+        multiApplying = true
+        val count = try { applyMultiEdits(document, edits) } finally { multiApplying = false }
+        if (count > 0) {
+            var delta = 0
+            val next = ArrayList<Int>(offsets.size)
+            offsets.forEach { at ->
+                val start = at.coerceIn(0, before.length)
+                val end = (start + multiCursorLength.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()).coerceIn(start, before.length)
+                val mapped = start + delta + replacement.length
+                if (next.lastOrNull() != mapped) next += mapped
+                delta += replacement.length - (end - start)
+            }
+            val after = document.substring(0, document.length)
+            multiUndoStack += MultiCursorEditRecord(before, after, oldSelection, offsets, next)
+            if (multiUndoStack.size > 100) multiUndoStack.removeAt(0)
+            multiRedoStack.clear()
+            multiCursorOffsets = next
+            multiCursorLength = 0L
+            sync()
+            onMultiCursorApply?.invoke()
+        }
+        return count
     }
 
     fun replaceRange(
@@ -32,41 +133,74 @@ class VirtualEditorState(initialText: String = "") {
         selectionAfter: VirtualSelection? = null
     ): Boolean {
         val changed = document.replaceRange(start, end, insert, selectionAfter)
+        if (changed) {
+            multiUndoStack.clear(); multiRedoStack.clear()
+            // A primary-cursor edit cannot be reconciled with the previous fan-out history.
+            // Exit multi-cursor mode instead of leaving stale offsets that could edit wrong text.
+            multiCursorOffsets = emptyList()
+            multiCursorLength = 0L
+        }
         sync()
         return changed
     }
 
     fun replaceSelection(value: String): Boolean {
-        val changed = document.replaceSelection(value)
-        sync()
-        return changed
+        val sel = document.selection
+        return replaceRange(sel.start, sel.end, value, VirtualSelection(sel.start + value.length, sel.start + value.length))
     }
 
     fun insertAtCaret(value: String): Boolean {
-        val changed = document.insertAtCaret(value)
-        sync()
-        return changed
+        val caret = document.selection.caret
+        return replaceRange(caret, caret, value, VirtualSelection(caret + value.length, caret + value.length))
     }
 
     fun backspace(): Boolean {
-        val changed = document.backspace()
-        sync()
-        return changed
+        val sel = document.selection
+        if (!sel.collapsed) return replaceSelection("")
+        if (sel.caret <= 0) return false
+        val before = document.substring(0, document.length)
+        val start = previousCodePoint(before, sel.caret)
+        return replaceRange(start, sel.caret, "", VirtualSelection(start, start))
     }
 
     fun deleteForward(): Boolean {
-        val changed = document.deleteForward()
-        sync()
-        return changed
+        val sel = document.selection
+        if (!sel.collapsed) return replaceSelection("")
+        if (sel.caret >= document.length) return false
+        val before = document.substring(0, document.length)
+        val end = nextCodePoint(before, sel.caret)
+        return replaceRange(sel.caret, end, "", VirtualSelection(sel.caret, sel.caret))
     }
 
     fun undo(): Boolean {
+        val batch = multiUndoStack.lastOrNull()
+        if (batch != null && document.substring(0, document.length) == batch.after) {
+            val changed = document.undo()
+            if (changed) {
+                multiUndoStack.removeAt(multiUndoStack.lastIndex)
+                multiRedoStack += batch
+                multiCursorOffsets = batch.cursorsBefore
+                multiCursorLength = 0L
+                sync(); onMultiCursorApply?.invoke(); return true
+            }
+        }
         val changed = document.undo()
         sync()
         return changed
     }
 
     fun redo(): Boolean {
+        val batch = multiRedoStack.lastOrNull()
+        if (batch != null && document.substring(0, document.length) == batch.before) {
+            val changed = document.redo()
+            if (changed) {
+                multiRedoStack.removeAt(multiRedoStack.lastIndex)
+                multiUndoStack += batch
+                multiCursorOffsets = batch.cursorsAfter
+                multiCursorLength = 0L
+                sync(); onMultiCursorApply?.invoke(); return true
+            }
+        }
         val changed = document.redo()
         sync()
         return changed
