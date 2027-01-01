@@ -24,6 +24,7 @@ import java.util.EnumSet
 class SmbFs(private val t: RemoteTarget, timeoutSec: Int) : RemoteFs {
 
     override val label: String = "SMB · ${t.displayHost}"
+    override val capabilities = RemoteFs.Capabilities(append = true, atomicReplace = false, recursiveDelete = true, rename = true, movesAcrossDirectories = true)
 
     private val client = SMBClient()
     private val connection: Connection
