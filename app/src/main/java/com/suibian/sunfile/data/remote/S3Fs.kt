@@ -1,8 +1,5 @@
 package com.suibian.sunfile.data.remote
 
-import android.net.Uri
-import android.util.Xml
-import org.xmlpull.v1.XmlPullParser
 import java.io.FilterOutputStream
 import java.io.InputStream
 import java.io.OutputStream
@@ -27,6 +24,7 @@ import javax.crypto.spec.SecretKeySpec
 class S3Fs(private val t: RemoteTarget, timeoutSec: Int) : RemoteFs {
 
     override val label: String = "S3 · ${t.displayHost}"
+    override val capabilities = RemoteFs.Capabilities(append = false, atomicReplace = false, recursiveDelete = true, rename = true, movesAcrossDirectories = true)
 
     private val timeoutMs = timeoutSec.coerceIn(3, 120) * 1000
     private val https = t.scheme != "s3-http" && t.query["http"] != "1"
@@ -60,13 +58,12 @@ class S3Fs(private val t: RemoteTarget, timeoutSec: Int) : RemoteFs {
         val path = if (key.isEmpty()) b else "$b/${encodeKey(key)}"
         val q = if (query.isEmpty()) "" else
             "?" + query.toSortedMap().entries.joinToString("&") {
-                "${Uri.encode(it.key)}=${Uri.encode(it.value)}"
+                "${awsEncode(it.key)}=${awsEncode(it.value)}"
             }
         return URL("$scheme://$hostHeader$path$q")
     }
 
-    private fun encodeKey(key: String): String =
-        key.split('/').joinToString("/") { Uri.encode(it) }
+    private fun encodeKey(key: String): String = key.split('/').joinToString("/") { awsEncode(it) }
 
     private fun sign(
         conn: HttpURLConnection,
@@ -154,77 +151,72 @@ class S3Fs(private val t: RemoteTarget, timeoutSec: Int) : RemoteFs {
 
     override fun list(path: String): List<RemoteEntry> {
         val p = normalizePath(path)
-        // 根且没指定桶：列出所有桶
         if (bucket.isBlank() && p == "/") return listBuckets()
-
         val prefix = if (p == "/") rootPrefix else objectKey(p).let { if (it.isEmpty()) "" else "$it/" }
-        val query = mapOf(
-            "list-type" to "2",
-            "delimiter" to "/",
-            "prefix" to prefix,
-            "max-keys" to "1000"
-        )
-        val conn = open("GET", "", query, bucketLevel = bucket.isBlank())
-        ensureOk(conn, "列出对象")
+        val baseQuery = mapOf("list-type" to "2", "delimiter" to "/", "prefix" to prefix, "max-keys" to "1000")
         val out = ArrayList<RemoteEntry>()
-        try {
-            val parser = Xml.newPullParser()
-            parser.setInput(conn.inputStream, "UTF-8")
-            var inContents = false
-            var inCommon = false
-            var key = ""
-            var size = 0L
-            var modified = 0L
-            var event = parser.eventType
-            while (event != XmlPullParser.END_DOCUMENT) {
-                if (event == XmlPullParser.START_TAG) {
-                    when (parser.name) {
-                        "Contents" -> { inContents = true; key = ""; size = 0L; modified = 0L }
-                        "CommonPrefixes" -> { inCommon = true; key = "" }
-                        "Key" -> if (inContents) key = parser.nextText()
-                        "Prefix" -> if (inCommon) key = parser.nextText()
-                        "Size" -> if (inContents) size = parser.nextText().trim().toLongOrNull() ?: 0L
-                        "LastModified" -> if (inContents) modified = parseIso(parser.nextText())
-                    }
-                } else if (event == XmlPullParser.END_TAG) {
-                    when (parser.name) {
-                        "Contents" -> {
-                            inContents = false
-                            val rel = stripPrefix(key)
-                            if (rel.isNotEmpty() && !rel.endsWith("/")) {
-                                out.add(
-                                    RemoteEntry(
-                                        name = rel.substringAfterLast('/'),
-                                        path = joinPath(p, rel),
-                                        isDir = false,
-                                        size = size,
-                                        modified = modified
-                                    )
-                                )
-                            }
-                        }
-                        "CommonPrefixes" -> {
-                            inCommon = false
-                            val rel = stripPrefix(key).trimEnd('/')
-                            if (rel.isNotEmpty()) {
-                                out.add(
-                                    RemoteEntry(
-                                        name = rel.substringAfterLast('/'),
-                                        path = joinPath(p, rel),
-                                        isDir = true
-                                    )
-                                )
-                            }
+        var continuation: String? = null
+        var pages = 0
+        do {
+            check(!Thread.currentThread().isInterrupted) { "对象列表已取消" }
+            require(++pages <= 100) { "对象列表超过100页安全上限" }
+            val query = if (continuation == null) baseQuery else baseQuery + ("continuation-token" to continuation)
+            val conn = open("GET", "", query, bucketLevel = bucket.isBlank())
+            ensureOk(conn, "列出对象")
+            var truncated = false
+            var nextToken: String? = null
+            try {
+                val factory = secureXmlFactory()
+                val parser = factory.newSAXParser().xmlReader
+                parser.setContentHandler(object : org.xml.sax.helpers.DefaultHandler() {
+                    private var context: String? = null
+                    private var textTag: String? = null
+                    private val text = StringBuilder()
+                    private var key = ""; private var size = 0L; private var modified = 0L
+                    override fun startElement(uri: String?, localName: String?, qName: String?, attributes: org.xml.sax.Attributes?) {
+                        val tag = (localName?.takeIf { it.isNotBlank() } ?: qName?.substringAfter(':')).orEmpty()
+                        when (tag) {
+                            "Contents" -> { context = "contents"; key = ""; size = 0L; modified = 0L }
+                            "CommonPrefixes" -> { context = "common"; key = "" }
+                            "IsTruncated", "NextContinuationToken", "Key", "Prefix", "Size", "LastModified" -> { textTag = tag; text.setLength(0) }
                         }
                     }
-                }
-                event = parser.next()
-            }
-        } finally {
-            runCatching { conn.disconnect() }
-        }
+                    override fun characters(ch: CharArray, start: Int, length: Int) { if (textTag != null) text.append(ch, start, length) }
+                    override fun endElement(uri: String?, localName: String?, qName: String?) {
+                        val tag = (localName?.takeIf { it.isNotBlank() } ?: qName?.substringAfter(':')).orEmpty()
+                        if (tag == textTag) {
+                            val value = text.toString()
+                            when (tag) {
+                                "Key" -> if (context == "contents") key = value
+                                "Prefix" -> if (context == "common") key = value
+                                "Size" -> if (context == "contents") size = value.trim().toLongOrNull() ?: 0L
+                                "LastModified" -> if (context == "contents") modified = parseIso(value)
+                                "IsTruncated" -> truncated = value.trim().equals("true", true)
+                                "NextContinuationToken" -> nextToken = value
+                            }
+                            textTag = null
+                        }
+                        when (tag) {
+                            "Contents" -> {
+                                context = null
+                                val rel = stripPrefix(key)
+                                if (rel.isNotEmpty() && !rel.endsWith('/')) out.add(RemoteEntry(rel.substringAfterLast('/'), joinPath(p, rel), false, size, modified))
+                            }
+                            "CommonPrefixes" -> {
+                                context = null
+                                val rel = stripPrefix(key).trimEnd('/')
+                                if (rel.isNotEmpty()) out.add(RemoteEntry(rel.substringAfterLast('/'), joinPath(p, rel), true))
+                            }
+                        }
+                    }
+                })
+                parser.parse(org.xml.sax.InputSource(conn.inputStream))
+            } finally { runCatching { conn.disconnect() } }
+            if (truncated) require(!nextToken.isNullOrBlank() && nextToken != continuation) { "S3 listing truncated but continuation token missing or repeated" }
+            continuation = if (truncated) nextToken else null
+        } while (continuation != null)
         out.sortWith(compareBy({ !it.isDir }, { it.name.lowercase() }))
-        return out
+        return out.distinctBy { it.path }
     }
 
     private fun listBuckets(): List<RemoteEntry> {
@@ -232,28 +224,38 @@ class S3Fs(private val t: RemoteTarget, timeoutSec: Int) : RemoteFs {
         ensureOk(conn, "列出存储桶")
         val out = ArrayList<RemoteEntry>()
         try {
-            val parser = Xml.newPullParser()
-            parser.setInput(conn.inputStream, "UTF-8")
-            var inBucket = false
-            var name = ""
-            var event = parser.eventType
-            while (event != XmlPullParser.END_DOCUMENT) {
-                if (event == XmlPullParser.START_TAG) {
-                    when (parser.name) {
-                        "Bucket" -> { inBucket = true; name = "" }
-                        "Name" -> if (inBucket) name = parser.nextText()
-                    }
-                } else if (event == XmlPullParser.END_TAG && parser.name == "Bucket") {
-                    inBucket = false
-                    if (name.isNotBlank()) out.add(RemoteEntry(name, "/$name", true))
+            val parser = secureXmlFactory().newSAXParser().xmlReader
+            parser.setContentHandler(object : org.xml.sax.helpers.DefaultHandler() {
+                private var inBucket = false
+                private var inName = false
+                private val text = StringBuilder()
+                private var name = ""
+                override fun startElement(uri: String?, localName: String?, qName: String?, attributes: org.xml.sax.Attributes?) {
+                    val tag = (localName?.takeIf { it.isNotBlank() } ?: qName?.substringAfter(':')).orEmpty()
+                    if (tag == "Bucket") { inBucket = true; name = "" }
+                    if (tag == "Name" && inBucket) { inName = true; text.setLength(0) }
                 }
-                event = parser.next()
-            }
+                override fun characters(ch: CharArray, start: Int, length: Int) { if (inName) text.append(ch, start, length) }
+                override fun endElement(uri: String?, localName: String?, qName: String?) {
+                    val tag = (localName?.takeIf { it.isNotBlank() } ?: qName?.substringAfter(':')).orEmpty()
+                    if (tag == "Name" && inName) { name = text.toString().trim(); inName = false }
+                    if (tag == "Bucket") { inBucket = false; if (name.isNotBlank()) out.add(RemoteEntry(name, "/$name", true)) }
+                }
+            })
+            parser.parse(org.xml.sax.InputSource(conn.inputStream))
         } finally {
             runCatching { conn.disconnect() }
         }
         out.sortBy { it.name.lowercase() }
         return out
+    }
+
+    private fun secureXmlFactory(): javax.xml.parsers.SAXParserFactory = javax.xml.parsers.SAXParserFactory.newInstance().apply {
+        isNamespaceAware = false
+        runCatching { setFeature(javax.xml.XMLConstants.FEATURE_SECURE_PROCESSING, true) }
+        runCatching { setFeature("http://apache.org/xml/features/disallow-doctype-decl", true) }
+        runCatching { setFeature("http://xml.org/sax/features/external-general-entities", false) }
+        runCatching { setFeature("http://xml.org/sax/features/external-parameter-entities", false) }
     }
 
     private fun stripPrefix(key: String): String {
@@ -295,6 +297,7 @@ class S3Fs(private val t: RemoteTarget, timeoutSec: Int) : RemoteFs {
     }
 
     override fun openOutput(path: String, append: Boolean): OutputStream {
+        if (append) throw RemoteException("S3对象不支持原子追加；请先读取内容并通过显式重写保存")
         val key = objectKey(path)
         val conn = open("PUT", key, payloadHash = "UNSIGNED-PAYLOAD")
         conn.doOutput = true
@@ -327,8 +330,11 @@ class S3Fs(private val t: RemoteTarget, timeoutSec: Int) : RemoteFs {
     override fun delete(path: String, isDir: Boolean) {
         val p = normalizePath(path)
         if (isDir) {
-            // 递归删除前缀下的所有对象
-            list(p).forEach { delete(it.path, it.isDir) }
+            // Recursive object deletes are not transactional; stop at first failure and report partial state.
+            list(p).forEach { child ->
+                try { delete(child.path, child.isDir) }
+                catch (error: Exception) { throw RemoteException("目录删除部分完成，失败于 ${child.path}：${error.message}", error) }
+            }
             runCatching { deleteObject(objectKey(p).trimEnd('/') + "/") }
         } else {
             deleteObject(objectKey(p))
@@ -352,7 +358,8 @@ class S3Fs(private val t: RemoteTarget, timeoutSec: Int) : RemoteFs {
         if (code !in 200..299) {
             throw RemoteException("复制失败：HTTP $code ${body?.take(120) ?: ""}")
         }
-        deleteObject(src)
+        try { deleteObject(src) }
+        catch (error: Exception) { throw RemoteException("对象已复制到目标，但源对象删除失败；远端可能同时保留两份：${error.message}", error) }
     }
 
     override fun close() = Unit
