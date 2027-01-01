@@ -11,6 +11,8 @@ import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.InputStream
 import java.io.OutputStream
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.util.zip.ZipEntry
 import java.util.zip.ZipFile
 import java.util.zip.ZipOutputStream
@@ -42,14 +44,75 @@ object ArchiveEdit {
         Z4File(zip).fileHeaders.any { it.isEncrypted }
     }.getOrDefault(false)
 
+    private fun writableArchive(zip: File): Boolean = runCatching {
+        val normalized = zip.absoluteFile.normalize()
+        zip.isFile && !Files.isSymbolicLink(zip.toPath()) && normalized == zip.canonicalFile && zip.parentFile?.isDirectory == true
+    }.getOrDefault(false)
+
+    private fun safeEntryName(raw: String): String? {
+        val name = raw.replace('\\', '/')
+        if (name.isBlank() || '\u0000' in name || name.startsWith('/') || name.startsWith("//")) return null
+        val body = name.removeSuffix("/")
+        if (body.isEmpty() || body.split('/').any { it.isEmpty() || it == "." || it == ".." }) return null
+        if (Regex("^[A-Za-z]:").containsMatchIn(body)) return null
+        return name
+    }
+
+    private fun sha256(file: File): String {
+        val digest = java.security.MessageDigest.getInstance("SHA-256")
+        file.inputStream().use { input ->
+            val buffer = ByteArray(64 * 1024)
+            while (true) {
+                if (Thread.currentThread().isInterrupted) throw InterruptedException("Archive write canceled")
+                val n = input.read(buffer)
+                if (n < 0) break
+                digest.update(buffer, 0, n)
+            }
+        }
+        return digest.digest().joinToString("") { "%02x".format(it.toInt() and 255) }
+    }
+
+    private data class SourceStamp(val size: Long, val modified: Long, val key: Any?, val hash: String)
+    private fun sourceStamp(file: File): SourceStamp {
+        require(file.isFile && !Files.isSymbolicLink(file.toPath()) && file.canonicalFile == file.absoluteFile.normalize()) { "Source is not a safe regular file" }
+        val a = Files.readAttributes(file.toPath(), java.nio.file.attribute.BasicFileAttributes::class.java, java.nio.file.LinkOption.NOFOLLOW_LINKS)
+        return SourceStamp(a.size(), a.lastModifiedTime().toMillis(), a.fileKey(), sha256(file))
+    }
+    private fun unchanged(file: File, before: SourceStamp): Boolean = runCatching {
+        val after = Files.readAttributes(file.toPath(), java.nio.file.attribute.BasicFileAttributes::class.java, java.nio.file.LinkOption.NOFOLLOW_LINKS)
+        after.isRegularFile && !after.isSymbolicLink && after.size() == before.size && after.lastModifiedTime().toMillis() == before.modified &&
+            after.fileKey() == before.key && sha256(file) == before.hash
+    }.getOrDefault(false)
+
+    private fun tempFile(zip: File, suffix: String = ".tmp"): File? {
+        val parent = zip.absoluteFile.parentFile ?: return null
+        if (!parent.isDirectory) return null
+        return runCatching { File.createTempFile(".${zip.name.take(32)}-", suffix, parent) }.getOrNull()
+    }
+
+    private fun syncFile(file: File) { FileOutputStream(file, true).use { it.fd.sync() } }
+
+    private fun publish(temp: File, target: File): Boolean = runCatching {
+        require(temp.isFile && temp.length() > 0 && target.absoluteFile.normalize() == target.canonicalFile)
+        syncFile(temp)
+        Files.move(temp.toPath(), target.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+        true
+    }.getOrDefault(false)
+
     /** 生成/覆盖同名 .bak 备份，返回是否成功（没有原包时返回 true）。 */
     fun backup(zip: File): Boolean {
-        if (!zip.isFile) return true
-        return runCatching {
-            val bak = File(zip.parentFile, "${zip.name}.bak")
-            zip.copyTo(bak, overwrite = true)
-            true
-        }.getOrDefault(false)
+        if (!zip.exists()) return true
+        if (!writableArchive(zip)) return false
+        val originalHash = runCatching { sha256(zip) }.getOrNull() ?: return false
+        val parent = zip.parentFile ?: return false
+        val bak = File(parent, "${zip.name}.bak")
+        val tmp = tempFile(zip, ".bak-tmp") ?: return false
+        return try {
+            zip.inputStream().use { input -> tmp.outputStream().use { output -> input.copyTo(output); output.fd.sync() } }
+            val copiedHash = sha256(tmp)
+            val unchanged = sha256(zip) == originalHash
+            unchanged && copiedHash == originalHash && publish(tmp, bak)
+        } catch (_: Exception) { false } finally { runCatching { Files.deleteIfExists(tmp.toPath()) } }
     }
 
     /**
@@ -64,12 +127,12 @@ object ArchiveEdit {
         backup: Boolean = false,
         onProgress: (name: String, done: Long, total: Long) -> Unit = { _, _, _ -> }
     ): Boolean {
-        if (names.isEmpty()) return false
+        if (names.isEmpty() || !writableArchive(zip) || isEncrypted(zip) || names.any { safeEntryName(it) == null }) return false
         // 目录名同时按「目录条目」和「前缀」两种形式投递，rewriteZip 两边都能命中
         val drop = LinkedHashSet<String>()
         for (raw in names) {
-            val name = raw.replace('\\', '/').trim('/')
-            if (name.isEmpty()) continue
+            val normalized = raw.replace('\\', '/').trimEnd('/')
+            val name = safeEntryName(normalized) ?: return false
             drop.add(name)
             drop.add("$name/")
         }
@@ -80,18 +143,26 @@ object ArchiveEdit {
     }
 
     fun zipRename(zip: File, oldName: String, newName: String, backup: Boolean = false): Boolean {
-        if (newName.isBlank() || newName == oldName) return false
-        return moveOrRename(zip, oldName, newName, backup)
+        val old = safeEntryName(oldName) ?: return false
+        val new = safeEntryName(newName) ?: return false
+        if (new == old) return false
+        return moveOrRename(zip, old, new, backup)
     }
 
     fun zipMove(zip: File, oldName: String, newName: String, backup: Boolean = false): Boolean =
         moveOrRename(zip, oldName, newName, backup)
 
     private fun moveOrRename(zip: File, oldName: String, newName: String, backup: Boolean): Boolean {
-        if (isEncrypted(zip)) return false
+        if (!writableArchive(zip) || isEncrypted(zip)) return false
+        val old = safeEntryName(oldName) ?: return false
+        val new = safeEntryName(newName) ?: return false
+        if (old != oldName || new != newName) return false
+        if (backup && !this.backup(zip)) return false
+        val sourceArchive = runCatching { sha256(zip) }.getOrNull() ?: return false
         val headers = runCatching { Z4File(zip).fileHeaders }.getOrDefault(emptyList())
+        val oldPrefixForCheck = oldName.trimEnd('/') + "/"
         val isDir = headers.any { it.fileName == oldName && it.isDirectory } ||
-            headers.any { it.fileName == oldName.trimEnd('/') + "/" }
+            headers.any { it.fileName == oldPrefixForCheck || it.fileName.startsWith(oldPrefixForCheck) }
         val rename = LinkedHashMap<String, String>()
         if (isDir) {
             val oldPrefix = oldName.trimEnd('/') + "/"
@@ -105,7 +176,8 @@ object ArchiveEdit {
             rename[oldName] = newName
         }
         if (rename.isEmpty()) return false
-        return rewriteZip(zip, drop = emptySet(), rename = rename, replaced = emptyMap(), additions = emptyList(), backup = backup)
+        if (runCatching { sha256(zip) }.getOrNull() != sourceArchive) return false
+        return rewriteZip(zip, drop = emptySet(), rename = rename, replaced = emptyMap(), additions = emptyList(), backup = false)
     }
 
     /**
@@ -119,33 +191,42 @@ object ArchiveEdit {
         backup: Boolean = false,
         onProgress: (name: String, done: Long, total: Long) -> Unit = { _, _, _ -> }
     ): Boolean {
-        if (isEncrypted(zip)) return false
-        if (backup) backup(zip)
-        if (tryIncrementalPut(zip, entryName, bytes)) return true
+        val safeName = safeEntryName(entryName) ?: return false
+        if (!writableArchive(zip) || isEncrypted(zip)) return false
+        val originalHash = runCatching { sha256(zip) }.getOrNull() ?: return false
+        if (backup && !backup(zip)) return false
+        if (sha256(zip) != originalHash) return false
+        if (tryIncrementalPut(zip, safeName, bytes, originalHash)) return true
+        if (sha256(zip) != originalHash) return false
         return rewriteZip(
             zip, drop = emptySet(), rename = emptyMap(),
-            replaced = mapOf(entryName to bytes), additions = emptyList(),
+            replaced = mapOf(safeName to bytes), additions = emptyList(),
             backup = false, onProgress = onProgress
         )
     }
 
     /** 用流写入单个条目（供编辑器/大文件用），不受内存限制。 */
     fun zipPutFile(zip: File, entryName: String, source: File, backup: Boolean = false): Boolean {
-        if (isEncrypted(zip) || !source.isFile) return false
-        if (backup) backup(zip)
+        val safeName = safeEntryName(entryName) ?: return false
+        if (!writableArchive(zip) || isEncrypted(zip) || !source.isFile || Files.isSymbolicLink(source.toPath())) return false
+        val sourceArchive = runCatching { sha256(zip) }.getOrNull() ?: return false
+        val sourceRevision = runCatching { sourceStamp(source) }.getOrNull() ?: return false
+        if (backup && !backup(zip)) return false
+        if (sha256(zip) != sourceArchive) return false
         val incremental = runCatching {
             val parent = zip.parentFile ?: return@runCatching false
-            val temp = File(parent, ".${zip.name}.inc${System.nanoTime() % 1000}")
+            val temp = tempFile(zip, ".inc") ?: return@runCatching false
             try {
+                temp.delete()
                 linkOrCopy(zip, temp)
                 val zf = Z4File(temp)
                 val headers = zf.fileHeaders
                 if (headers.any { it.isEncrypted }) return@runCatching false
-                val existing = headers.firstOrNull { it.fileName == entryName }
+                val existing = headers.firstOrNull { it.fileName == safeName }
                 if (existing?.isDirectory == true) return@runCatching false
-                if (existing != null) zf.removeFile(entryName)
+                if (existing != null) zf.removeFile(safeName)
                 val params = ZipParameters().apply {
-                    fileNameInZip = entryName
+                    fileNameInZip = safeName
                     compressionMethod = CompressionMethod.DEFLATE
                     compressionLevel = CompressionLevel.NORMAL
                     setEncryptFiles(false)
@@ -154,23 +235,28 @@ object ArchiveEdit {
                 BufferedInputStream(FileInputStream(source), 128 * 1024).use { input ->
                     zf.addStream(input, params)
                 }
-                temp.renameTo(zip)
+                unchanged(source, sourceRevision) && sha256(zip) == sourceArchive && publish(temp, zip)
             } finally {
                 if (temp.exists()) temp.delete()
             }
         }.getOrDefault(false)
         if (incremental) return true
+        if (sha256(zip) != sourceArchive || !unchanged(source, sourceRevision)) return false
         return rewriteZipStream(
             zip, drop = emptySet(), rename = emptyMap(),
-            replaced = emptyMap(), additions = listOf(entryName to source),
+            replaced = emptyMap(), additions = listOf(safeName to source),
             backup = false
         )
     }
 
-    private fun tryIncrementalPut(zip: File, entryName: String, bytes: ByteArray): Boolean {
+    private fun tryIncrementalPut(zip: File, entryName: String, bytes: ByteArray, expectedArchiveHash: String): Boolean {
         val parent = zip.parentFile ?: return false
-        val temp = File(parent, ".${zip.name}.inc${System.nanoTime() % 1000}")
+        val temp = tempFile(zip, ".inc") ?: return false
         return try {
+            if (sha256(zip) != expectedArchiveHash) {
+                temp.delete()
+                return false
+            }
             linkOrCopy(zip, temp)
             val zf = Z4File(temp)
             val headers = zf.fileHeaders
@@ -192,7 +278,7 @@ object ArchiveEdit {
             }
             params.setEntrySize(bytes.size.toLong())
             zf.addStream(bytes.inputStream(), params)
-            val ok = temp.renameTo(zip)
+            val ok = sha256(zip) == expectedArchiveHash && publish(temp, zip)
             if (!ok) temp.delete()
             ok
         } catch (_: Exception) {
@@ -233,7 +319,8 @@ object ArchiveEdit {
         onProgress: (name: String, done: Long, total: Long) -> Unit = { _, _, _ -> },
         level: Int = 6
     ): Boolean {
-        if (entries.isEmpty() || isEncrypted(zip)) return false
+        if (entries.isEmpty() || !writableArchive(zip) || isEncrypted(zip) || entries.any { safeEntryName(it.first) == null || !it.second.isFile || Files.isSymbolicLink(it.second.toPath()) }) return false
+        if (drop.any { safeEntryName(it) == null }) return false
         return rewriteZipStream(
             zip, drop = drop, rename = emptyMap(),
             replaced = emptyMap(), additions = entries, backup = backup,
@@ -243,7 +330,7 @@ object ArchiveEdit {
 
     /** 直接按压缩包内路径添加字节条目。 */
     fun zipAddBytes(zip: File, entries: List<Pair<String, ByteArray>>, backup: Boolean = false): Boolean {
-        if (entries.isEmpty() || isEncrypted(zip)) return false
+        if (entries.isEmpty() || !writableArchive(zip) || isEncrypted(zip) || entries.any { safeEntryName(it.first) == null }) return false
         return rewriteZip(
             zip, drop = emptySet(), rename = emptyMap(),
             replaced = emptyMap(), additions = entries, backup = backup
@@ -257,7 +344,7 @@ object ArchiveEdit {
         skipPath: String,
         depth: Int
     ) {
-        if (depth > 32) return
+        if (depth > 32 || Files.isSymbolicLink(file.toPath()) || file.canonicalFile != file.absoluteFile.normalize()) return
         val path = runCatching { file.canonicalPath }.getOrDefault(file.absolutePath)
         if (path == skipPath) return
         if (file.isDirectory) {
@@ -278,10 +365,13 @@ object ArchiveEdit {
         backup: Boolean,
         onProgress: (name: String, done: Long, total: Long) -> Unit = { _, _, _ -> }
     ): Boolean {
-        if (isEncrypted(zip)) return false
+        if (!writableArchive(zip) || isEncrypted(zip) || drop.any { safeEntryName(it) == null } ||
+            rename.any { safeEntryName(it.key) == null || safeEntryName(it.value) == null } ||
+            replaced.keys.any { safeEntryName(it) == null } || additions.any { safeEntryName(it.first) == null }) return false
         val parent = zip.parentFile ?: return false
-        val temp = File(parent, ".${zip.name}.tmp${System.nanoTime() % 1000}")
-        if (backup) this.backup(zip)
+        if (backup && !this.backup(zip)) return false
+        val sourceArchive = runCatching { sha256(zip) }.getOrNull() ?: return false
+        val temp = tempFile(zip, ".rewrite.tmp") ?: return false
         var ok = true
         runCatching {
             ZipFile(zip).use { zf ->
@@ -335,7 +425,7 @@ object ArchiveEdit {
                     }
                 }
             }
-            ok = temp.length() > 0 && temp.renameTo(zip)
+            ok = temp.length() > 0 && sha256(zip) == sourceArchive && publish(temp, zip)
         }.onFailure { ok = false }
         if (!ok) temp.delete()
         return ok
@@ -352,10 +442,14 @@ object ArchiveEdit {
         onProgress: (name: String, done: Long, total: Long) -> Unit = { _, _, _ -> },
         level: Int = 6
     ): Boolean {
-        if (isEncrypted(zip)) return false
+        if (!writableArchive(zip) || isEncrypted(zip) || drop.any { safeEntryName(it) == null } ||
+            rename.any { safeEntryName(it.key) == null || safeEntryName(it.value) == null } ||
+            replaced.keys.any { safeEntryName(it) == null } || additions.any { safeEntryName(it.first) == null || !it.second.isFile || Files.isSymbolicLink(it.second.toPath()) }) return false
         val parent = zip.parentFile ?: return false
-        val temp = File(parent, ".${zip.name}.tmp${System.nanoTime() % 1000}")
-        if (backup) this.backup(zip)
+        if (backup && !this.backup(zip)) return false
+        val sourceArchive = runCatching { sha256(zip) }.getOrNull() ?: return false
+        val sourceStamps = runCatching { additions.associate { it.first to sourceStamp(it.second) } }.getOrNull() ?: return false
+        val temp = tempFile(zip, ".rewrite.tmp") ?: return false
         var ok = true
         runCatching {
             ZipFile(zip).use { zf ->
@@ -404,7 +498,8 @@ object ArchiveEdit {
                     }
                 }
             }
-            ok = temp.length() > 0 && temp.renameTo(zip)
+            val sourcesStable = additions.all { (name, source) -> sourceStamps[name]?.let { unchanged(source, it) } == true }
+            ok = temp.length() > 0 && sourcesStable && sha256(zip) == sourceArchive && publish(temp, zip)
         }.onFailure { ok = false }
         if (!ok) temp.delete()
         return ok
