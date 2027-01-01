@@ -147,10 +147,7 @@ class HexBuffer private constructor(
         return data.copyOfRange(s, e)
     }
 
-    fun save(file: File): Boolean = runCatching {
-        file.outputStream().use { it.write(data, 0, length) }
-        true
-    }.getOrDefault(false)
+    fun save(file: File, expectedSha256: String? = null): Boolean = HexFileIO.save(file, data.copyOf(length), expectedSha256 = expectedSha256)
 }
 
 object HexText {

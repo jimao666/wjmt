@@ -18,7 +18,47 @@ object Diff {
     fun lines(old: String, new: String): List<Row> =
         lines(old.split('\n'), new.split('\n'))
 
-    fun lines(a: List<String>, b: List<String>): List<Row> {
+    fun lines(a: List<String>, b: List<String>): List<Row> =
+        align(a, b, DP_LIMIT, allowCoarse = true)!!
+
+    internal data class Hunk(val start: Int, val end: Int, val replacement: List<String>)
+
+    /** Half-open ranges in the original. With a limit, refuse a coarse alignment. */
+    internal fun hunks(a: List<String>, b: List<String>, maxCells: Long? = null): List<Hunk>? {
+        val rows = align(a, b, maxCells ?: DP_LIMIT, allowCoarse = maxCells == null) ?: return null
+        val result = ArrayList<Hunk>()
+        var original = 0
+        var index = 0
+        while (index < rows.size) {
+            if (rows[index].op == Op.SAME) {
+                original++
+                index++
+                continue
+            }
+            val start = original
+            val replacement = ArrayList<String>()
+            while (index < rows.size && rows[index].op != Op.SAME) {
+                val row = rows[index++]
+                if (row.op == Op.DEL) original++ else replacement += row.text
+            }
+            result += Hunk(start, original, replacement)
+        }
+        return result
+    }
+
+    /** Preserve each LF/CRLF and do not invent an empty line at EOF. */
+    internal fun textTokens(text: String, maxLines: Int = Int.MAX_VALUE): List<String> = buildList {
+        var start = 0
+        while (start < text.length) {
+            require(size < maxLines) { "预览最多支持 6 万行" }
+            val newline = text.indexOf('\n', start)
+            val end = if (newline < 0) text.length else newline + 1
+            add(text.substring(start, end))
+            start = end
+        }
+    }
+
+    private fun align(a: List<String>, b: List<String>, limit: Long, allowCoarse: Boolean): List<Row>? {
         var start = 0
         while (start < a.size && start < b.size && a[start] == b[start]) start++
         var endA = a.size
@@ -28,15 +68,15 @@ object Diff {
             endB--
         }
 
+        val n = endA - start
+        val m = endB - start
+        val overLimit = n.toLong() * m > limit
+        if (overLimit && !allowCoarse) return null
         val rows = ArrayList<Row>(a.size + b.size)
         for (i in 0 until start) rows += Row(Op.SAME, i + 1, i + 1, a[i])
 
-        val n = endA - start
-        val m = endB - start
-        if (n == 0 && m == 0) {
-            // 整段都相同，只补尾部
-        } else if (n.toLong() * m.toLong() > DP_LIMIT) {
-            // 太大：不做逐行对齐，按整段替换展示
+        if (n == 0 || m == 0 || overLimit) {
+            // 单侧为空，或仅为预览而将过大的区间显示为整段替换。
             for (i in 0 until n) rows += Row(Op.DEL, start + i + 1, 0, a[start + i])
             for (j in 0 until m) rows += Row(Op.ADD, 0, start + j + 1, b[start + j])
         } else {

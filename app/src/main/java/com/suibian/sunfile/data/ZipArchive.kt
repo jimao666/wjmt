@@ -87,8 +87,16 @@ object ZipArchive {
         )
     }
 
-    /** 只读、加密、损坏状态；加密包不尝试解压。 */
+    /**
+     * 只读、加密、损坏状态；加密包不尝试解压。
+     *
+     * 只用于 ZIP：7z / rar 必须走 [Archives.metaOf]，否则会把「不是 ZIP」
+     * 误判成「损坏」，连带着把加密判断也吃掉。
+     */
     fun meta(file: File, password: String? = null): Meta {
+        if (!isZipLike(file)) {
+            return Meta(encrypted = false, readOnly = !file.canWrite(), corrupt = false)
+        }
         val readOnly = !file.canWrite() || file.parentFile?.canWrite() == false
         val listed = runCatching { headers(file, password) }
         if (listed.isSuccess) {
@@ -104,6 +112,10 @@ object ZipArchive {
         }
         return Meta(encrypted = false, readOnly = readOnly, corrupt = true, error = text.ifBlank { "压缩包已损坏" })
     }
+
+    /** 名字上是不是 ZIP 家族（用于拦住 7z / rar 被当 ZIP 解析）。 */
+    private fun isZipLike(file: File): Boolean =
+        Archives.kindOf(file) == Archives.Kind.ZIP
 
     /** 校验密码：加密条目能读出第一个字节即认为正确。 */
     fun verifyPassword(file: File, password: String): Boolean {
