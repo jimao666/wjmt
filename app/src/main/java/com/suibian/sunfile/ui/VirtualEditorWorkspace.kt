@@ -87,6 +87,7 @@ import com.suibian.sunfile.data.AppPrefs
 import com.suibian.sunfile.data.FileRepo
 import com.suibian.sunfile.data.HistoryStore
 import com.suibian.sunfile.data.Revision
+import com.suibian.sunfile.data.StructuredDocument
 import com.suibian.sunfile.ui.components.CircularReveal
 import com.suibian.sunfile.ui.components.SunAlertDialog as AlertDialog
 import com.suibian.sunfile.ui.editor.CodeColors
@@ -329,6 +330,7 @@ fun VirtualEditorWorkspaceOverlay(
     var activeIndex by remember(file) { mutableIntStateOf(0) }
     val session = sessions.getOrNull(activeIndex) ?: sessions.firstOrNull() ?: VirtualFileSession(file)
     val editor = session.editor
+    val multiCursorOffsets by androidx.compose.runtime.remember(editor) { androidx.compose.runtime.derivedStateOf { editor.multiCursorOffsets } }
     val doc = editor.document
     val currentRevision = editor.revision
     val currentTextRevision = editor.textRevision
@@ -1303,7 +1305,7 @@ fun VirtualEditorWorkspaceOverlay(
                                     structureTreeOpen = true
                                 }
                                 EditorMenu("为相同文本添加光标", Icons.Default.AddCircleOutline) { editToolsOpen = false; addMultiCursorToMatches() }
-                                EditorMenu("清除多光标", Icons.Default.ClearAll, enabled = editor.multiCursorOffsets.isNotEmpty()) { editToolsOpen = false; clearMultiCursor() }
+                                EditorMenu("清除多光标", Icons.Default.ClearAll, enabled = multiCursorOffsets.isNotEmpty()) { editToolsOpen = false; clearMultiCursor() }
                                 EditorMenu("字号 +", Icons.Default.Add) {
                                     editToolsOpen = false
                                     val next = (fontSize + 1).coerceAtMost(28)
