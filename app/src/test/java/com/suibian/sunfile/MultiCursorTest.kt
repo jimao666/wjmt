@@ -97,6 +97,6 @@ class MultiCursorTest {
         editor.multiCursorLength = 3
         assertEquals(2, editor.replaceMultiCursor("x"))
         assertEquals("x x", editor.document.snapshotText())
-        assertEquals(0, VirtualDocument("").replaceAllOccurrences("", "bad"))
+        assertEquals(0, VirtualEditorState("").replaceAllOccurrences("", "bad"))
     }
 }
