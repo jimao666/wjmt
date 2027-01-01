@@ -193,6 +193,8 @@ implementation("app.cash.quickjs:quickjs-android:0.9.2")
     implementation("com.caverock:androidsvg-aar:1.4")
     // 图片详情里的 EXIF
     implementation("androidx.exifinterface:exifinterface:1.3.7")
+    // Neural on-device translation; language models download on demand to the device.
+    implementation("com.google.mlkit:translate:17.0.3")
     // 免 Root 访问 Android/data：SAF 目录
     implementation("androidx.documentfile:documentfile:1.0.1")
     // Shizuku：把文件操作代理给 shell 进程执行，绕过普通 App 的 SELinux / scoped storage 限制
