@@ -88,6 +88,7 @@ import androidx.compose.ui.text.style.TextAlign
 import com.suibian.sunfile.data.AppPrefs
 import com.suibian.sunfile.data.FileRepo
 import com.suibian.sunfile.data.Revision
+import com.suibian.sunfile.data.HistoryStore
 import com.suibian.sunfile.ui.components.CircularReveal
 import com.suibian.sunfile.ui.components.DrawCheck
 import com.suibian.sunfile.ui.editor.*
@@ -358,6 +359,10 @@ internal fun LegacyEditorOverlay(
     var xiaojiBubble by remember { mutableStateOf<String?>(null) }
     var xiaojiFull by remember { mutableStateOf<String?>(null) }
     var showHistory by remember { mutableStateOf(false) }
+    var historyRefresh by remember { mutableIntStateOf(0) }
+    var directRestore by remember { mutableStateOf<Pair<File, HistoryStore.RestorePreview>?>(null) }
+    var restoringDisk by remember { mutableStateOf(false) }
+    var historyReloadTarget by remember(file) { mutableStateOf<File?>(null) }
     var commandOpen by remember { mutableStateOf(false) }
     var pluginInfo by remember { mutableStateOf(false) }
     var exitConfirm by remember { mutableStateOf(false) }
@@ -763,6 +768,7 @@ internal fun LegacyEditorOverlay(
         if (state.loading || state.file == null || state.error != null) return@LaunchedEffect
         if (initialPending && state.file != file) return@LaunchedEffect
         val first = initialPending
+        val afterHistoryRestore = historyReloadTarget == state.file
         if (!first && state.saving) return@LaunchedEffect
         initialPending = false
         val incoming = state.text
@@ -775,7 +781,8 @@ internal fun LegacyEditorOverlay(
             smoothMode = length > 200_000
             if (smoothMode) onSmoothMode(true)
         }
-        if (first) {
+        if (first || afterHistoryRestore) {
+            historyReloadTarget = null
             val text = incoming
             val target = if (first) offsetOfLine(text, initialLine)
                 else (pageStart + value.selection.end).coerceIn(0, text.length)
@@ -1878,7 +1885,21 @@ internal fun LegacyEditorOverlay(
         }
     }
     xiaojiBubble?.let { snippet ->
-        EditorXiaojiBubble(snippet, prefs, { xiaojiBubble = null }) { xiaojiFull = it }
+        val originFile = remember(snippet) { state.file ?: file }
+        val originVersion = remember(snippet) { textDirtyVersion }
+        val originStart = remember(snippet) { (if (pagedMode) pageStart else 0) + value.selection.min }
+        val originEnd = remember(snippet) { (if (pagedMode) pageStart else 0) + value.selection.max }
+        EditorXiaojiBubble(snippet, prefs, { xiaojiBubble = null }, onMerge = { merged ->
+            val current = editedFullString()
+            if ((state.file ?: file) != originFile || textDirtyVersion != originVersion ||
+                originEnd > current.length || current.substring(originStart, originEnd) != snippet) {
+                Toast.makeText(context, "原文件或选区内容已变化，请重新选择后预览", Toast.LENGTH_LONG).show()
+            } else {
+                setFullText(current.replaceRange(originStart, originEnd, merged), originStart + merged.length)
+                xiaojiBubble = null
+                Toast.makeText(context, "已应用所选变更，可撤销，尚未保存", Toast.LENGTH_LONG).show()
+            }
+        }) { xiaojiFull = it }
     }
 
     if (batchOpOpen) {
@@ -1920,14 +1941,74 @@ internal fun LegacyEditorOverlay(
     }
 
     if (showHistory) {
+        val targetFile = state.file ?: file
+        val history = remember(context) { HistoryStore(context) }
+        val revisions = androidx.compose.runtime.produceState(emptyList<Revision>(), targetFile, state.revisionCount, historyRefresh) {
+            value = withContext(Dispatchers.IO) { history.revisions(targetFile) }
+        }.value
         HistorySheet(
-            revisions = vm.revisions(), revisionCount = state.revisionCount,
-            onPreview = { rev -> vm.revisionContent(rev) },
-            onRestore = { rev -> vm.restoreToEditor(rev); showHistory = false },
-            onCompare = { rev -> showHistory = false; onCompareRevision(rev.snapshot, state.file ?: file) },
+            revisions = revisions, revisionCount = revisions.size,
+            onPreview = { rev -> history.readOrNull(rev) },
+            onRestore = { content ->
+                if (vm.state.value.file == targetFile && !vm.state.value.partial && !vm.state.value.saving) {
+                    setFullText(content, 0)
+                    showHistory = false
+                    Toast.makeText(context, "已载入历史版本，可撤销，保存后生效", Toast.LENGTH_LONG).show()
+                } else Toast.makeText(context, "当前编辑状态不支持载入整份历史版本", Toast.LENGTH_LONG).show()
+            },
+            onCompare = { rev ->
+                scope.launch {
+                    val exported = withContext(Dispatchers.IO) { history.exportSnapshot(rev, context.cacheDir) }
+                    if (exported == null) Toast.makeText(context, "历史版本缺失或损坏，无法对比", Toast.LENGTH_LONG).show()
+                    else { showHistory = false; onCompareRevision(exported, targetFile) }
+                }
+            },
             onClear = { vm.clearHistory(); showHistory = false },
-            onDismiss = { showHistory = false }
+            onDismiss = { showHistory = false },
+            onLabel = { revision, label ->
+                val ok = withContext(Dispatchers.IO) { history.setLabel(revision, label) }
+                if (ok) historyRefresh++
+                ok
+            },
+            onRestoreDirect = { revision ->
+                if (editedFullString() != vm.state.value.baseline || vm.state.value.saving) {
+                    Toast.makeText(context, "请先保存未保存的改动，再恢复磁盘文件", Toast.LENGTH_LONG).show()
+                } else {
+                    val preview = withContext(Dispatchers.IO) { history.prepareRestore(targetFile, revision) }
+                    if (preview != null && vm.state.value.file == targetFile) directRestore = targetFile to preview
+                    else Toast.makeText(context, "无法预览恢复：文件不是受支持的 UTF-8 文本，或历史快照不可用", Toast.LENGTH_LONG).show()
+                }
+            }
         )
+    }
+
+    directRestore?.let { (target, preview) ->
+        HistoryRestoreDialog(preview, restoringDisk, onDismiss = { directRestore = null }) {
+            if (restoringDisk) return@HistoryRestoreDialog
+            val current = vm.state.value
+            if (current.file != target || current.saving || editedFullString() != current.baseline) {
+                directRestore = null
+                Toast.makeText(context, "编辑器状态已变化，请保存改动后重新预览", Toast.LENGTH_LONG).show()
+            } else {
+                val version = textDirtyVersion
+                restoringDisk = true
+                scope.launch {
+                    val result = withContext(Dispatchers.IO) { vm.restorePrepared(preview) }
+                    restoringDisk = false
+                    directRestore = null
+                    historyRefresh++
+                    if (result.success) {
+                        showHistory = false
+                        val latest = vm.state.value
+                        if (latest.file == target && !latest.saving && textDirtyVersion == version && editedFullString() == latest.baseline) {
+                            historyReloadTarget = target
+                            vm.open(target, "UTF-8")
+                            Toast.makeText(context, "磁盘恢复完成", Toast.LENGTH_LONG).show()
+                        } else Toast.makeText(context, "磁盘恢复完成，编辑器中的改动已保留", Toast.LENGTH_LONG).show()
+                    } else Toast.makeText(context, "恢复失败：${result.reason}", Toast.LENGTH_LONG).show()
+                }
+            }
+        }
     }
 
     if (gotoOpen) {
@@ -2370,10 +2451,25 @@ internal fun Burst(progress: Float, color: Color, modifier: Modifier = Modifier)
 @Composable
 internal fun HistorySheet(
     revisions: List<Revision>, revisionCount: Int,
-    onPreview: (Revision) -> String, onRestore: (Revision) -> Unit,
-    onCompare: (Revision) -> Unit, onClear: () -> Unit, onDismiss: () -> Unit
+    onPreview: suspend (Revision) -> String?, onRestore: (String) -> Unit,
+    onCompare: (Revision) -> Unit, onClear: () -> Unit, onDismiss: () -> Unit,
+    onRestoreDirect: (suspend (Revision) -> Unit)? = null,
+    onLabel: (suspend (Revision, String) -> Boolean)? = null
 ) {
-    var preview by remember { mutableStateOf<Pair<Revision, String>?>(null) }
+    val scope = rememberCoroutineScope()
+    val context = LocalContext.current
+    var busy by remember { mutableStateOf(false) }
+    var preview by remember { mutableStateOf<Pair<Revision, String?>?>(null) }
+    fun openPreview(revision: Revision) {
+        if (busy) return
+        busy = true
+        scope.launch {
+            try { preview = revision to withContext(Dispatchers.IO) { onPreview(revision) } }
+            finally { busy = false }
+        }
+    }
+    var labelRevision by remember { mutableStateOf<Revision?>(null) }
+    var labelText by remember { mutableStateOf("") }
     com.suibian.sunfile.ui.components.SunDialog(onDismiss = onDismiss) {
         Column(Modifier.fillMaxWidth().padding(bottom = 12.dp)) {
             Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -2386,15 +2482,40 @@ internal fun HistorySheet(
             if (revisions.isEmpty()) {
                 Text("还没有历史版本，首次保存后会生成", color = SunColors.TextTertiary, fontSize = 11.5.sp, modifier = Modifier.padding(20.dp))
             } else {
+                val dayFormat = remember { java.text.SimpleDateFormat("yyyy年MM月dd日", java.util.Locale.getDefault()) }
+                val timelineGroups = remember(revisions) {
+                    revisions.groupBy { dayFormat.format(java.util.Date(it.time)) }.toList()
+                }
                 Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState())) {
-                    revisions.forEach { rev ->
-                        Row(Modifier.fillMaxWidth().clickable { preview = rev to onPreview(rev) }.padding(horizontal = 20.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Column(Modifier.weight(1f)) {
-                                Text(Fmt.time(rev.time), color = SunColors.TextPrimary, fontSize = 12.sp)
-                                Text(Fmt.size(rev.size), color = SunColors.TextTertiary, fontSize = 9.5.sp, style = NumberStyle)
+                    timelineGroups.forEach { (day, dayRevisions) ->
+                        Text(day, color = SunColors.TextTertiary, fontSize = 10.sp, fontWeight = FontWeight.Medium,
+                            modifier = Modifier.fillMaxWidth().padding(start = 18.dp, top = 10.dp, bottom = 2.dp))
+                        dayRevisions.forEachIndexed { index, rev ->
+                            Row(Modifier.fillMaxWidth().padding(start = 14.dp, end = 12.dp, top = 3.dp, bottom = 4.dp), verticalAlignment = Alignment.Top) {
+                                Column(Modifier.width(16.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                                    Box(Modifier.padding(top = 12.dp).size(8.dp).clip(CircleShape).background(if (index == 0) SunColors.Accent else SunColors.TextTertiary))
+                                    if (index != dayRevisions.lastIndex) Box(Modifier.padding(top = 3.dp).width(1.dp).height(42.dp).background(SunColors.TextTertiary.copy(alpha = 0.35f)))
+                                }
+                                Column(Modifier.weight(1f)) {
+                                    Column(Modifier.fillMaxWidth().clickable(enabled = !busy) { openPreview(rev) }.padding(horizontal = 8.dp, vertical = 3.dp)) {
+                                        Text(Fmt.time(rev.time), color = SunColors.TextPrimary, fontSize = 12.sp)
+                                        Text("版本 ${rev.id} · ${Fmt.size(rev.size)}${if (rev.isDelta) " · 增量" else " · 完整"}", color = SunColors.TextTertiary, fontSize = 9.5.sp, style = NumberStyle)
+                                        if (rev.label.isNotBlank()) Text("固定 · ${rev.label}", color = SunColors.Accent, fontSize = 11.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                    }
+                                    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())) {
+                                        if (onLabel != null) TextButton(enabled = !busy, onClick = { labelRevision = rev; labelText = rev.label }) { Text("标签", fontSize = 11.sp) }
+                                        TextButton(enabled = !busy, onClick = { onCompare(rev) }) { Text("对比", fontSize = 11.sp) }
+                                        TextButton(enabled = !busy, onClick = { openPreview(rev) }) { Text("载入编辑器…", fontSize = 11.sp) }
+                                        if (onRestoreDirect != null) TextButton(enabled = !busy, onClick = {
+                                            busy = true
+                                            scope.launch {
+                                                try { onRestoreDirect(rev) }
+                                                finally { busy = false }
+                                            }
+                                        }) { Text("恢复磁盘…", color = SunColors.Danger, fontSize = 11.sp) }
+                                    }
+                                }
                             }
-                            TextButton(onClick = { onCompare(rev) }) { Text("对比", color = SunColors.TextSecondary, fontSize = 12.sp) }
-                            TextButton(onClick = { onRestore(rev) }) { Text("恢复", color = SunColors.Accent, fontSize = 12.sp) }
                         }
                     }
                 }
@@ -2402,12 +2523,40 @@ internal fun HistorySheet(
         }
     }
 
+    labelRevision?.let { rev ->
+        AlertDialog(
+            onDismissRequest = { labelRevision = null }, containerColor = SunColors.Surface4, shape = SunShapes.Dialog,
+            title = { Text("编辑历史标签", color = SunColors.TextPrimary) },
+            text = { Column {
+                Text("非空标签会固定保留此版本；清空标签会解除固定。最多 64 个字符。", color = SunColors.TextSecondary, fontSize = 11.sp)
+                Spacer(Modifier.height(8.dp))
+                BasicTextField(value = labelText, onValueChange = { if (it.length <= 64) labelText = it }, singleLine = true,
+                    textStyle = TextStyle(color = SunColors.TextPrimary, fontSize = 14.sp),
+                    modifier = Modifier.fillMaxWidth().background(SunColors.Surface3, RoundedCornerShape(6.dp)).padding(10.dp))
+            } },
+            confirmButton = { TextButton(enabled = !busy, onClick = {
+                val label = labelText
+                busy = true
+                scope.launch {
+                    try {
+                        if (onLabel?.invoke(rev, label) == true) labelRevision = null
+                        else Toast.makeText(context, "标签保存失败", Toast.LENGTH_SHORT).show()
+                    } finally { busy = false }
+                }
+            }) { Text("保存", color = SunColors.Accent) } },
+            dismissButton = { TextButton(onClick = { labelRevision = null }) { Text("取消") } }
+        )
+    }
+
     preview?.let { (rev, content) ->
         AlertDialog(
             onDismissRequest = { preview = null }, containerColor = SunColors.Surface4, shape = SunShapes.Dialog,
             title = { Text("版本预览 · ${Fmt.time(rev.time)}", color = SunColors.TextPrimary, fontSize = 14.sp) },
-            text = { Text(content.take(4000), color = SunColors.TextSecondary, fontSize = 10.5.sp, lineHeight = 16.sp, fontFamily = FontFamily.Monospace, modifier = Modifier.heightIn(max = 320.dp).verticalScroll(rememberScrollState())) },
-            confirmButton = { TextButton(onClick = { onRestore(rev); preview = null }) { Text("恢复此版本", color = SunColors.Accent, fontSize = 13.sp) } },
+            text = { Text(content?.let { if (it.isEmpty()) "（空内容）" else it.take(4000) } ?: "快照缺失或损坏，无法载入。", color = SunColors.TextSecondary, fontSize = 10.5.sp, lineHeight = 16.sp, fontFamily = FontFamily.Monospace, modifier = Modifier.heightIn(max = 320.dp).verticalScroll(rememberScrollState())) },
+            confirmButton = { TextButton(enabled = content != null, onClick = {
+                if (content != null) onRestore(content)
+                preview = null
+            }) { Text("载入编辑器", color = SunColors.Accent, fontSize = 13.sp) } },
             dismissButton = { TextButton(onClick = { preview = null }) { Text("关闭", color = SunColors.TextSecondary, fontSize = 13.sp) } }
         )
     }
@@ -2534,6 +2683,14 @@ internal fun EditorXiaojiBubble(
     var xiaojiQuestion by remember { mutableStateOf("") }
     var xiaojiReply by remember { mutableStateOf("") }
     var xiaojiAsking by remember { mutableStateOf(false) }
+    var replySucceeded by remember { mutableStateOf(false) }
+    var reviewText by remember { mutableStateOf<String?>(null) }
+    reviewText?.let { proposed ->
+        PatchReview("AI 修改预览 · 仅替换原选区", snippet, proposed,
+            dismiss = { reviewText = null },
+            apply = { merged -> reviewText = null; onMerge?.invoke(merged) })
+        return
+    }
     Dialog(
         onDismissRequest = { onDismiss() },
         properties = DialogProperties(usePlatformDefaultWidth = false)
@@ -2585,6 +2742,12 @@ internal fun EditorXiaojiBubble(
                         )
                     }
                 }
+                if (onMerge != null && replySucceeded && !xiaojiAsking) {
+                    TextButton(onClick = { reviewText = xiaojiReply }) {
+                        Text("将回答作为替换文本预览", color = SunColors.Accent, fontSize = 12.sp)
+                    }
+                    Text("回答会原样作为候选文本，包括说明和代码围栏；请先检查差异。", color = SunColors.TextTertiary, fontSize = 10.sp)
+                }
                 if (xiaojiAsking) {
                     Spacer(Modifier.height(6.dp))
                     Text("小记正在思考…", color = SunColors.TextTertiary, fontSize = 10.sp)
@@ -2609,6 +2772,7 @@ internal fun EditorXiaojiBubble(
                             return@TextButton
                         }
                         xiaojiAsking = true
+                        replySucceeded = false
                         xiaojiReply = ""
                         scope.launch {
                             val body = JSONObject().apply {
@@ -2631,6 +2795,7 @@ internal fun EditorXiaojiBubble(
                                 requestChat(base, profile.apiKey, body) { }
                             }
                             xiaojiAsking = false
+                            replySucceeded = result.ok
                             xiaojiReply = if (result.ok) result.fullText else "请求失败：${result.error}"
                         }
                     }) { Text("发送", color = SunColors.Accent, fontSize = 12.sp) }
