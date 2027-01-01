@@ -145,15 +145,30 @@ class VirtualEditorState(initialText: String = "") {
     }
 
     fun replaceAllOccurrences(query: String, replacement: String, ignoreCase: Boolean = false): Int {
-        val count = document.replaceAllOccurrences(query, replacement, ignoreCase)
+        if (query.isEmpty()) return 0
+        val source = document.snapshotText()
+        val output = StringBuilder(source.length)
+        var at = 0
+        var count = 0
+        while (at <= source.length - query.length) {
+            val hit = source.indexOf(query, at, ignoreCase)
+            if (hit < 0) break
+            output.append(source, at, hit).append(replacement)
+            at = hit + query.length
+            count++
+        }
+        if (count == 0) return 0
+        output.append(source, at, source.length)
+        val caret = source.indexOf(query, 0, ignoreCase).coerceAtLeast(0) + replacement.length
+        val changed = document.replaceRange(0, document.length, output.toString(), VirtualSelection(caret, caret))
         sync()
-        if (count > 0) {
+        if (changed) {
             multiUndoStack.clear()
             multiRedoStack.clear()
             multiCursorOffsets = emptyList()
             multiCursorLength = 0L
         }
-        return count
+        return if (changed) count else 0
     }
 
     fun replaceSelection(value: String): Boolean {
