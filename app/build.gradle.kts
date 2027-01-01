@@ -66,6 +66,11 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
 
+    testOptions {
+        unitTests.isIncludeAndroidResources = true
+        unitTests.all { it.jvmArgs("--add-modules=jdk.httpserver", "--add-reads=ALL-UNNAMED=jdk.httpserver") }
+    }
+
     buildFeatures {
         compose = true
         buildConfig = true
