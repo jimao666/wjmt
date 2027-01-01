@@ -20,12 +20,27 @@ object Compare {
 
     private const val MAX_TEXT = 1_500_000L
 
+    /** Replace the right-hand ordinary file with the left-hand file using the shared guarded transaction engine. */
+    fun copyLeftToRight(left: File, right: File): FileTransactions.Result {
+        require(left.isFile && right.isFile) { "请选择两个普通文件" }
+        require(left.canonicalFile == left.absoluteFile.normalize() && right.canonicalFile == right.absoluteFile.normalize()) { "拒绝符号链接或路径别名" }
+        val source = left.readBytes()
+        val current = right.readBytes()
+        require(source.size <= 2 * 1024 * 1024 && current.size <= 2 * 1024 * 1024) { "文件超过事务安全上限 2 MiB" }
+        return FileTransactions.commit(listOf(FileTransactions.Edit(right, FileTransactions.sha256(current), source)))
+    }
+
     fun of(a: File, b: File): CompareResult {
         if (!a.exists() || !b.exists()) return CompareResult.Failed("文件不存在")
         if (a.isDirectory && b.isDirectory) {
-            val left = Diff.dirNodes(a)
-            val right = Diff.dirNodes(b)
-            return CompareResult.Report("文件夹对比", Diff.treeReport(a.absolutePath, b.absolutePath, left, right))
+            return try {
+                CompareResult.Report("文件夹对比", DirectoryCompare.report(a, b))
+            } catch (cancel: InterruptedException) {
+                Thread.currentThread().interrupt()
+                CompareResult.Failed("目录对比已取消")
+            } catch (error: Exception) {
+                CompareResult.Failed("目录对比失败：${error.message}")
+            }
         }
         val aZip = !a.isDirectory && FileKinds.isZipReadable(a)
         val bZip = !b.isDirectory && FileKinds.isZipReadable(b)
