@@ -8,6 +8,8 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.nio.file.Files
 import java.security.MessageDigest
+import com.sun.net.httpserver.HttpServer
+import java.net.InetSocketAddress
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 
@@ -35,7 +37,7 @@ class OfflineLanguagePacksTest {
 
     @Test fun downloaderRejectsRedirectAndContentLengthMismatch() {
         val root = Files.createTempDirectory("pack-http-guard").toFile()
-        val server = com.sun.net.httpserver.HttpServer.create(java.net.InetSocketAddress("127.0.0.1", 0), 0)
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
         try {
             val zip = Files.createTempFile("pack-http", ".zip").toFile()
             zip(zip, "id=remote\nfrom=en\nto=zh\nname=Remote\n", "hello\t你好\n")
