@@ -378,8 +378,14 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
 
     fun revisionContent(rev: Revision): String = history.read(rev)
 
+    fun restorePrepared(preview: HistoryStore.RestorePreview): HistoryStore.RestoreResult = history.restore(preview)
+
     fun restoreToEditor(rev: Revision): String {
-        val content = history.read(rev)
+        val content = history.readOrNull(rev)
+        if (content == null) {
+            _toast.tryEmit("历史版本缺失或损坏，未修改当前内容")
+            return _state.value.text
+        }
         replaceText(content)
         _toast.tryEmit("已载入历史版本，保存后生效")
         return content
