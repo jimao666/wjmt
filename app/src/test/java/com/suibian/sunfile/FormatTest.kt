@@ -33,6 +33,33 @@ class FormatTest {
     }
 
     @Test
+    fun `signature evidence distinguishes family strong prefix and unknown`() {
+        val png = com.suibian.sunfile.data.storageEvidence(byteArrayOf(0x89.toByte(), 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a))
+        assertEquals("PNG", png.signature)
+        assertEquals("强前缀匹配", png.confidence)
+        assertTrue(png.basis.contains("magic"))
+        val zipSignatures = listOf(byteArrayOf(0x50, 0x4b, 0x03, 0x04), byteArrayOf(0x50, 0x4b, 0x05, 0x06),
+            byteArrayOf(0x50, 0x4b, 0x07, 0x08), byteArrayOf(0x50, 0x4b, 0x30, 0x30, 0x50, 0x4b, 0x03, 0x04))
+        val zip = com.suibian.sunfile.data.storageEvidence(zipSignatures.first())
+        assertTrue(zipSignatures.all { com.suibian.sunfile.data.storageEvidence(it).signature == "ZIP 容器" })
+        assertTrue(zip.confidence.contains("容器"))
+        assertTrue(zip.basis.contains("不确认内部格式"))
+        val unknown = com.suibian.sunfile.data.storageEvidence(byteArrayOf(0x01, 0x02))
+        assertEquals("未识别", unknown.signature)
+        assertEquals("未知", unknown.confidence)
+        val truncated = com.suibian.sunfile.data.storageEvidence(byteArrayOf(0x89.toByte(), 0x50, 0x4e))
+        assertEquals("未识别", truncated.signature)
+    }
+
+    @Test
+    fun `extension kind remains separate from bytes signature`() {
+        assertEquals(com.suibian.sunfile.data.FileKind.IMAGE, com.suibian.sunfile.data.FileKinds.kindOfName("renamed.png"))
+        val pdf = com.suibian.sunfile.data.storageEvidence("%PDF-1.7".toByteArray())
+        assertEquals("PDF", pdf.signature)
+        assertEquals("强前缀匹配", pdf.confidence)
+    }
+
+    @Test
     fun `docx paragraphs and headings are extracted`() {
         val f = File(tmp.newFolder(), "a.docx")
         val xml = """
