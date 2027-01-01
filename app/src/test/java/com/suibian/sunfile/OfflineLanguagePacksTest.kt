@@ -8,8 +8,9 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.nio.file.Files
 import java.security.MessageDigest
-import com.sun.net.httpserver.HttpServer
-import java.net.InetSocketAddress
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import okio.Buffer
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 
@@ -37,28 +38,22 @@ class OfflineLanguagePacksTest {
 
     @Test fun downloaderRejectsRedirectAndContentLengthMismatch() {
         val root = Files.createTempDirectory("pack-http-guard").toFile()
-        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        val server = MockWebServer()
         try {
             val zip = Files.createTempFile("pack-http", ".zip").toFile()
             zip(zip, "id=remote\nfrom=en\nto=zh\nname=Remote\n", "hello\t你好\n")
             val bytes = zip.readBytes()
-            server.createContext("/redirect") { exchange ->
-                exchange.responseHeaders.add("Location", "http://127.0.0.1:${server.address.port}/payload")
-                exchange.sendResponseHeaders(302, -1); exchange.close()
-            }
-            server.createContext("/short") { exchange ->
-                exchange.sendResponseHeaders(200, bytes.size.toLong() + 8)
-                exchange.responseBody.use { it.write(bytes) }
-            }
+            server.enqueue(MockResponse().setResponseCode(302).addHeader("Location", "/payload"))
+            server.enqueue(MockResponse().setResponseCode(200).setBody(Buffer().write(bytes)))
             server.start()
-            val url = "http://127.0.0.1:${server.address.port}"
+            val url = server.url("/").toString().trimEnd('/')
             val pack = OfflineLanguagePacks.RemotePack("remote", "en", "zh", "Remote", "$url/redirect", "0".repeat(64))
             assertTrue(runCatching { OfflineLanguagePacks.download(pack, root) }.isFailure)
             val mismatch = pack.copy(url = "$url/short", sha256 = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it.toInt() and 255) })
             assertTrue(runCatching { OfflineLanguagePacks.download(mismatch, root) }.isFailure)
             assertTrue(OfflineLanguagePacks.installed(root).isEmpty())
         } finally {
-            server.stop(0)
+            server.shutdown()
             clean(root)
         }
     }
