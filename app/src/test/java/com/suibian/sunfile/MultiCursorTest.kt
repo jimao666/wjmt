@@ -2,7 +2,6 @@ package com.suibian.sunfile
 
 import com.suibian.sunfile.ui.editor.MultiCursorSet
 import com.suibian.sunfile.ui.editor.VirtualDocument
-import com.suibian.sunfile.ui.editor.VirtualDocument
 import com.suibian.sunfile.ui.editor.VirtualEditorState
 import org.junit.Assert.*
 import org.junit.Test
