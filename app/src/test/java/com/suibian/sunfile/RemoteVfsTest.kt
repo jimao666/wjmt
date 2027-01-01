@@ -57,10 +57,12 @@ class RemoteVfsTest {
     @Test fun webDavPropfindDecodesHrefAndHonorsBasePathAndStatusErrors() {
         val server = MockWebServer()
         try {
-            server.enqueue(MockResponse().setResponseCode(207).setBody("""<?xml version="1.0"?><d:multistatus xmlns:d="DAV:">
+            val listing = MockResponse().setResponseCode(207).setBody("""<?xml version="1.0"?><d:multistatus xmlns:d="DAV:">
                 <d:response><d:href>/dav/</d:href><d:propstat><d:prop><d:resourcetype><d:collection/></d:resourcetype></d:prop></d:propstat></d:response>
                 <d:response><d:href>/dav/a%20b.txt</d:href><d:propstat><d:prop><d:getcontentlength>3</d:getcontentlength><d:resourcetype/></d:prop></d:propstat></d:response>
-                </d:multistatus>"""))
+                </d:multistatus>""")
+            server.enqueue(listing)
+            server.enqueue(listing)
             server.enqueue(MockResponse().setResponseCode(403).setBody("denied"))
             server.start()
             val fs = webDav(server)
