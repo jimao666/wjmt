@@ -66,9 +66,9 @@ class StorageManifestTest {
         val root = Files.createTempDirectory("storage-readonly-links").toFile()
         val targetDir = Files.createTempDirectory("storage-link-target").toFile()
         try {
-            val target = targetDir.resolve("target.txt").toFile().apply { writeText("payload") }
+            val target = File(targetDir, "target.txt").apply { writeText("payload") }
             val alias = File(root, "alias.txt")
-            Files.createSymbolicLink(alias.toPath(), target.toPath())
+            Files.createSymbolicLink(alias.toPath(), java.nio.file.Paths.get(target.getAbsolutePath()))
             val sub = File(root, "sub").apply { mkdir() }
             File(sub, "inside.bin").writeBytes(byteArrayOf(1, 2, 3))
             val report = kotlinx.coroutines.runBlocking { com.suibian.sunfile.data.inspectStorage(root) }
