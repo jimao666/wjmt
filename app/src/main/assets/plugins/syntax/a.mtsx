@@ -1,0 +1,2322 @@
+{
+    name: ["Minecraft🌸MCGH", ".mcfunction"]
+    hide: false
+    ignoreCase: true
+    colors: [
+    //原版颜色
+        "§0", #000000, #000000
+        "§1", #0000AA, #0000AA
+        "§2", #00AA00, #00AA00
+        "§3", #00AAAA, #00AAAA
+        "§4", #AA0000, #AA0000
+        "§5", #AA00AA, #AA00AA
+        "§6", #FFAA00, #FFAA00
+        "§7", #AAAAAA, #AAAAAA
+        "§8", #555555, #555555
+        "§9", #5555FF, #5555FF
+        "§a", #55FF55, #55FF55
+        "§b", #55FFFF, #55FFFF
+        "§c", #FF5555, #FF5555
+        "§d", #FF55FF, #FF55FF
+        "§e", #FFFF55, #FFFF55
+        "§f", #FFFFFF, #FFFFFF
+        "§g", #DDD605, #DDD605
+        "§h", #E3D4D1, #E3D4D1
+        "§i", #CECACA, #CECACA
+        "§j", #443A3B, #443A3B
+        "§m", #971607, #971607
+        "§n", #B4684D, #B4684D
+        "§p", #DEB12D, #DEB12D
+        "§q", #47A036, #47A036
+        "§s", #2CBAA8, #2CBAA8
+        "§t", #21497B, #21497B
+        "§u", #9A5CC6, #9A5CC6
+        
+        //报错
+        "error", #F50000, #F50000
+        //指令
+        "command", #CC7832, #CC7832
+        //子命令
+        "sub", #BBB529, #BBB529
+        //转义符
+        "str", #E8BF6A, #E8BF6A
+        //游戏ID
+        "id", #9876AA, #9876AA
+        //选择器
+        "sele", #E8BF6A, #E8BF6A
+        //选择器内的
+        "SelSub", #FFA0F0, #FFA0F0
+        //字符串
+        "str", #6A8759, #6A8759
+        //子命令内的
+        "opt", #BB3080, #BB3080
+    ]
+    comment: {startsWith: "#"}
+    defines: [
+        "&End": /(?=\n|$)( )?/
+        "End": {match: /(?=\n|$)/}
+        "SEnd": /(?=[§\s,@~\^\$&"!#%\+\*\/=\[\{\]\}\\\|<>$])( )?/
+        "SeleEnd": {match: /(?=[,\]\}]),?/}
+        "Int": /([+-]?\d+)/
+        "Float": /([+-]?\d+(\.\d+)?)/
+        "Str": /[A-Za-z_\-]+/
+        "QStr": /"[A-Za-z0-9_\-]*"/
+        "~": /(~/+include("Float")+/?)/
+        "^": /(\^/+include("Float")+/?)/
+        "F~": /(/+include("Float")+/|/+include("~")+/)/
+        "Pos": /(/+include("Float")+/|/+include("~")+/|/+include("^")+/)/
+        "Rot": /(/+include("F~")+/(?=\s|~)\s*/+include("F~")+/)/
+        "F~3": /(/+include("F~")+/(?=\s|~)\s*/+include("F~")+/(?=\s|~)\s*/+include("F~")+/)/
+        "^^^": /(/+include("^")+/(?=\s|\^)\s*/+include("^")+/(?=\s|\^)\s*/+include("^")+/)/
+        "Position": /( *(/+include("F~3")+/|/+include("^^^")+/))/
+        "Ran": /(((/+include("Int")+/(\.\.)?)(?![-\d]|(\.\.)))|(\.\./+include("Int")+/)|(/+include("Int")+/\.\./+include("Int")+/))/
+        "StringColor": [
+            {start:{match:/§0/}end:{match:include("SEnd")}color:"§0"}
+            {start:{match:/§1/}end:{match:include("SEnd")}color:"§1"}
+            {start:{match:/§2/}end:{match:include("SEnd")}color:"§2"}
+            {start:{match:/§3/}end:{match:include("SEnd")}color:"§3"}
+            {start:{match:/§4/}end:{match:include("SEnd")}color:"§4"}
+            {start:{match:/§5/}end:{match:include("SEnd")}color:"§5"}
+            {start:{match:/§6/}end:{match:include("SEnd")}color:"§6"}
+            {start:{match:/§7/}end:{match:include("SEnd")}color:"§7"}
+            {start:{match:/§8/}end:{match:include("SEnd")}color:"§8"}
+            {start:{match:/§9/}end:{match:include("SEnd")}color:"§9"}
+            {start:{match:/§a/}end:{match:include("SEnd")}color:"§a"}
+            {start:{match:/§b/}end:{match:include("SEnd")}color:"§b"}
+            {start:{match:/§c/}end:{match:include("SEnd")}color:"§c"}
+            {start:{match:/§d/}end:{match:include("SEnd")}color:"§d"}
+            {start:{match:/§e/}end:{match:include("SEnd")}color:"§e"}
+            {start:{match:/§f/}end:{match:include("SEnd")}color:"§f"}
+            {start:{match:/§g/}end:{match:include("SEnd")}color:"§g"}
+            {start:{match:/§h/}end:{match:include("SEnd")}color:"§h"}
+            {start:{match:/§i/}end:{match:include("SEnd")}color:"§i"}
+            {start:{match:/§j/}end:{match:include("SEnd")}color:"§j"}
+            {start:{match:/§m/}end:{match:include("SEnd")}color:"§m"}
+            {start:{match:/§n/}end:{match:include("SEnd")}color:"§n"}
+            {start:{match:/§p/}end:{match:include("SEnd")}color:"§p"}
+            {start:{match:/§q/}end:{match:include("SEnd")}color:"§q"}
+            {start:{match:/§s/}end:{match:include("SEnd")}color:"§s"}
+            {start:{match:/§t/}end:{match:include("SEnd")}color:"§t"}
+            {start:{match:/§u/}end:{match:include("SEnd")}color:"§u"}
+        ]
+        "AnyStringColor": [
+            {start:{match:/§0/}end:{include:"End"}color:"§0"}
+            {start:{match:/§1/}end:{include:"End"}color:"§1"}
+            {start:{match:/§2/}end:{include:"End"}color:"§2"}
+            {start:{match:/§3/}end:{include:"End"}color:"§3"}
+            {start:{match:/§4/}end:{include:"End"}color:"§4"}
+            {start:{match:/§5/}end:{include:"End"}color:"§5"}
+            {start:{match:/§6/}end:{include:"End"}color:"§6"}
+            {start:{match:/§7/}end:{include:"End"}color:"§7"}
+            {start:{match:/§8/}end:{include:"End"}color:"§8"}
+            {start:{match:/§9/}end:{include:"End"}color:"§9"}
+            {start:{match:/§a/}end:{include:"End"}color:"§a"}
+            {start:{match:/§b/}end:{include:"End"}color:"§b"}
+            {start:{match:/§c/}end:{include:"End"}color:"§c"}
+            {start:{match:/§d/}end:{include:"End"}color:"§d"}
+            {start:{match:/§e/}end:{include:"End"}color:"§e"}
+            {start:{match:/§f/}end:{include:"End"}color:"§f"}
+            {start:{match:/§g/}end:{include:"End"}color:"§g"}
+            {start:{match:/§h/}end:{include:"End"}color:"§h"}
+            {start:{match:/§i/}end:{include:"End"}color:"§i"}
+            {start:{match:/§j/}end:{include:"End"}color:"§j"}
+            {start:{match:/§m/}end:{include:"End"}color:"§m"}
+            {start:{match:/§n/}end:{include:"End"}color:"§n"}
+            {start:{match:/§p/}end:{include:"End"}color:"§p"}
+            {start:{match:/§q/}end:{include:"End"}color:"§q"}
+            {start:{match:/§s/}end:{include:"End"}color:"§s"}
+            {start:{match:/§t/}end:{include:"End"}color:"§t"}
+            {start:{match:/§u/}end:{include:"End"}color:"§u"}
+        ]
+        "AnyString":[
+            {include: "AnyStringColor"}
+            {match: /.*/, 0: "string"}
+        ]
+        "QString": [
+            {start:{match:/ *"/}end:{match:/"(?=[\s,@~\^\$&"!#%\+\*=\[\{\]\}\\\|<>$])/}color:"string"contains: [
+                {include: "StringColor"}
+            ]}
+        ]
+        "String": [
+            {start:{match:/ *"/}end:{match:/"(?=[\s,@~\^\$&"!#%\+\*=\[\{\]\}\\\|<>$])/}color:"string"contains: [
+                {include: "StringColor"}
+            ]}
+            {start:{match:/(?<![\w:_-]) *(?=[^\d ])/}end:{match:/(?=[\s,@~\^\$&"!#%\+\*=\[\{\]\}\\\|<>$])/}color:"string"contains: [
+                {include: "StringColor"}
+            ]}
+        ]
+        "SeleString": [
+            {start:{match:/ *"/}end:{match:/"(?=[\s,@~\^\$&"!#%\+\*\/=\[\{\]\}\\\|<>$])/}color:"sele"contains: [
+                {include: "StringColor"}
+            ]}
+            {start:{match:/(?<![\w:_-]) *(?=[^\d ])/}end:{match:/(?=[\s,@~\^\$&"!#%\+\*\/=\[\{\]\}\\\|<>$])/}color:"sele"contains: [
+                {include: "StringColor"}
+            ]}
+        ]
+        "ID": [
+            {start:{match:/ *"/}end:{match:/"(?=[\s,@~\^\$&"!#%\+\*=\[\{\]\}\\\|<>$])/}color:"id"contains: [
+                {include: "StringColor"}
+            ]}
+            {start:{match:/(?<![\w:_-]) *(?=[^\d ])/}end:{match:/(?=[\s,@~\^\$&"!#%\+\*=\[\{\]\}\\\|<>$])/}color:"id"contains: [
+                {include: "StringColor"}
+            ]}
+        ]
+        "Summon_ID": [
+            {start:{match:/ *"/}end:{match:/"(?=[\s,@~\^\$&"!#%\+\*\/=\[\{\]\}\\\|<>$])/}color:"id"contains: [
+                {include: "StringColor"}
+            ]}
+            {start:{match:/(?<![\w:_-]) *(?=[^\d (facing)])/}end:{match:/(?=[\s,@~\^\$&"!#%\+\*=\[\{\]\}\\\|<>$])/}color:"id"contains: [
+                {include: "StringColor"}
+            ]}
+        ]
+        "State": [
+            {start:{match:/\[/}end:{match:/\]/}color:"SelSub"contains: [
+                {include:"State_Key-Value"}
+            ]}
+            {match: include("Int"), 0: "id"}
+            {match: /\S/, 0: "error"}
+        ]
+        "State_Key-Value":[
+            {start:{start:{match:/"/}end:{match:/"/}}end:{match:/(?=\])/}color:"id"contains: [
+                {start:{match:/:|=/}end:{match:/(?=\])/}color:"SelSub"contains: [
+                    {start:{start:{match:/"/}end:{match:/"/}}end:{match:/(?=\])/}color:"id"contains: [
+                        {start:{match: /,/}end:{match:/(?=\])/}color:"SelSub"contains: [
+                                {include: "State_Key-Value"}
+                        ]}
+                        {match: /\S/, 0: "error"}
+                    ]}
+                    {start:{match: /\d+/}end:{match:/(?=\])/}color:"id"contains: [
+                        {start:{match: /,/}end:{match:/(?=\])/}color:"SelSub"contains: [
+                                {include: "State_Key-Value"}
+                        ]}
+                        {match: /\S/, 0: "error"}
+                    ]}
+                    {match: /\S/, 0: "error"}
+                ]}
+                {match: /\S/, 0: "error"}
+            ]}
+            {match: /\S/, 0: "error"}
+        ]
+        "JsonString": [
+            {start:{match:/"/}end:{match:/"/}color:"sub"contains: [
+                {match: /\\(u[a-zA-Z0-9]{4}|.)/, 0: "command"}
+                {match: /\S/, 0: "string"}
+            ]}
+        ]
+        "json": [
+            {start:{match:/\{/}end:{match:/\}/}color:"sub"contains: [
+                {include:"Key-Value"}
+            ]}
+        ]
+        "list": [
+            {start:{match:/\[/}end:{match:/\]/}color:"sub"contains: [
+                {include:"Value"}
+            ]}
+        ]
+        "Key-Value": [
+            {start:{include:"JsonString"}end:{match:/(?=\})/}color:"command"contains: [
+                {start:{match:/:/}end:{match:/(?=\})/}color:"sub"contains: [
+                    {start:{include:"JsonString"}end:{match:/(?=\})/}color:"command"contains: [
+                        {start:{match:/,/}end:{match:/(?=\})/}color:"sub"contains: [
+                            {include:"Key-Value"}
+                        ]}
+                        {match: /\S/, 0: "error"}
+                    ]}
+                    {start:{include:"json"}end:{match:/(?=\})/}color:"command"contains: [
+                        {start:{match:/,/}end:{match:/(?=\})/}color:"sub"contains: [
+                            {include:"Key-Value"}
+                        ]}
+                        {match: /\S/, 0: "error"}
+                    ]}
+                    {start:{include:"list"}end:{match:/(?=\})/}color:"command"contains: [
+                        {start:{match:/,/}end:{match:/(?=\})/}color:"sub"contains: [
+                            {include:"Key-Value"}
+                        ]}
+                        {match: /\S/, 0: "error"}
+                    ]}
+                    {match: /\S/, 0: "error"}
+                ]}
+                {match: /\S/, 0: "error"}
+            ]}
+            {match: /\S/, 0: "error"}
+        ]
+        "Value": [
+            {start:{include:"JsonString"}end:{match:/(?=\])/}color:"command"contains: [
+                {start:{match:/,/}end:{match:/(?=\])/}color:"sub"contains: [
+                    {include:"Value"}
+                ]}
+                {match: /\S/, 0: "error"}
+            ]}
+            {start:{include:"json"}end:{match:/(?=\])/}color:"command"contains: [
+                {start:{match:/,/}end:{match:/(?=\])/}color:"sub"contains: [
+                    {include:"Value"}
+                ]}
+                {match: /\S/, 0: "error"}
+            ]}
+            {start:{include:"list"}end:{match:/(?=\])/}color:"command"contains: [
+                {start:{match:/,/}end:{match:/(?=\])/}color:"sub"contains: [
+                    {include:"Value"}
+                ]}
+                {match: /\S/, 0: "error"}
+            ]}
+            {match: /\S/, 0: "error"}
+        ]
+        "Sele": [
+            {start:{match: / *@([aeprs]|initiator)\[/}end:{match:/\]/}color:"sele"contains: [
+                {include:"Sele_Key-Value"}
+            ]}
+            {match: / *@([aeprs]|initiator)/, 0: "sele"}
+            {include:"SeleString"}
+        ]
+        "Sele_Key-Value": [
+            {start:{match:/[xyz]/}end:{match:/(?=\])/}color:"sub"contains: [
+                {start:{match:/=/}end:{match:/(?=\])/}color:"SelSub"contains: [
+                    {start:{match: include("F~")}end:{match:/(?=\])/}color:"number"contains: [
+                        {start:{match:/,/}end:{match:/(?=\])/}color:"SelSub"contains: [
+                            {include:"Sele_Key-Value"}
+                        ]}
+                        {match: /\S/, 0: "error"}
+                    ]}
+                    {match: /\S/, 0: "error"}
+                ]}
+                {match: /\S/, 0: "error"}
+            ]}
+            {start:{match:/(d[xyz])|(r[xy]?m?)/}end:{match:/(?=\])/}color:"sub"contains: [
+                {start:{match:/=/}end:{match:/(?=\])/}color:"SelSub"contains: [
+                    {start:{match: include("Float")}end:{match:/(?=\])/}color:"number"contains: [
+                        {start:{match:/,/}end:{match:/(?=\])/}color:"SelSub"contains: [
+                            {include:"Sele_Key-Value"}
+                        ]}
+                        {match: /\S/, 0: "error"}
+                    ]}
+                    {match: /\S/, 0: "error"}
+                ]}
+                {match: /\S/, 0: "error"}
+            ]}
+            {start:{match:/lm?|c/}end:{match:/(?=\])/}color:"sub"contains: [
+                {start:{match:/=/}end:{match:/(?=\])/}color:"SelSub"contains: [
+                    {start:{match: include("Int")}end:{match:/(?=\])/}color:"number"contains: [
+                        {start:{match:/,/}end:{match:/(?=\])/}color:"SelSub"contains: [
+                            {include:"Sele_Key-Value"}
+                        ]}
+                        {match: /\S/, 0: "error"}
+                    ]}
+                    {match: /\S/, 0: "error"}
+                ]}
+                {match: /\S/, 0: "error"}
+            ]}
+            {start:{match:/m/}end:{match:/(?=\])/}color:"sub"contains: [
+                {start:{match:/=/}end:{match:/(?=\])/}color:"SelSub"contains: [
+                    {start:{match:/0|survival|s|1|creative|c|2|adventure|a|spectator/}end:{match:/(?=\])/}color:"number"contains: [
+                        {start:{match:/,/}end:{match:/(?=\])/}color:"SelSub"contains: [
+                            {include:"Sele_Key-Value"}
+                        ]}
+                        {match: /\S/, 0: "error"}
+                    ]}
+                    {match: /\S/, 0: "error"}
+                ]}
+                {match: /\S/, 0: "error"}
+            ]}
+            {start:{match:/tag|name/}end:{match:/(?=\])/}color:"sub"contains: [
+                {start:{match:/=/}end:{match:/(?=\])/}color:"SelSub"contains: [
+                    {start:{match:/!/}end:{match:/(?=\])/}color:"SelSub"contains: [
+                        {start:{include:"String"}end:{match:/(?=\])/}color:"number"contains: [
+                            {start:{match:/,/}end:{match:/(?=\])/}color:"SelSub"contains: [
+                                {include:"Sele_Key-Value"}
+                            ]}
+                            {match: /\S/, 0: "error"}
+                        ]}
+                        {match: /\S/, 0: "error"}
+                    ]}
+                    {start:{include:"String"}end:{match:/(?=\])/}color:"number"contains: [
+                        {start:{match:/,/}end:{match:/(?=\])/}color:"SelSub"contains: [
+                            {include:"Sele_Key-Value"}
+                        ]}
+                        {match: /\S/, 0: "error"}
+                    ]}
+                    {match: /\S/, 0: "error"}
+                ]}
+                {match: /\S/, 0: "error"}
+            ]}
+            {start:{match:/type|family/}end:{match:/(?=\])/}color:"sub"contains: [
+                {start:{match:/=/}end:{match:/(?=\])/}color:"SelSub"contains: [
+                    {start:{match:/!/}end:{match:/(?=\])/}color:"SelSub"contains: [
+                        {start:{include:"ID"}end:{match:/(?=\])/}color:"number"contains: [
+                            {start:{match:/,/}end:{match:/(?=\])/}color:"SelSub"contains: [
+                                {include:"Sele_Key-Value"}
+                            ]}
+                            {match: /\S/, 0: "error"}
+                        ]}
+                        {match: /\S/, 0: "error"}
+                    ]}
+                    {start:{include:"ID"}end:{match:/(?=\])/}color:"number"contains: [
+                        {start:{match:/,/}end:{match:/(?=\])/}color:"SelSub"contains: [
+                            {include:"Sele_Key-Value"}
+                        ]}
+                        {match: /\S/, 0: "error"}
+                    ]}
+                    {match: /\S/, 0: "error"}
+                ]}
+                {match: /\S/, 0: "error"}
+            ]}
+            {start:{match:/scores/}end:{match:/(?=\])/}color:"sub"contains: [
+                {start:{match:/=/}end:{match:/(?=\])/}color:"SelSub"contains: [
+                    {start:{include:"Sele_scores"}end:{match:/(?=\])/}color:"number"contains: [
+                        {start:{match:/,/}end:{match:/(?=\])/}color:"SelSub"contains: [
+                            {include:"Sele_Key-Value"}
+                        ]}
+                        {match: /\S/, 0: "error"}
+                    ]}
+                    {match: /\S/, 0: "error"}
+                ]}
+                {match: /\S/, 0: "error"}
+            ]}
+            {start:{match:/hasitem/}end:{match:/(?=\])/}color:"sub"contains: [
+                {start:{match:/=/}end:{match:/(?=\])/}color:"SelSub"contains: [
+                    {start:{include:"Sele_hasitem"}end:{match:/(?=\])/}color:"number"contains: [
+                        {start:{match:/,/}end:{match:/(?=\])/}color:"SelSub"contains: [
+                            {include:"Sele_Key-Value"}
+                        ]}
+                        {match: /\S/, 0: "error"}
+                    ]}
+                    {match: /\S/, 0: "error"}
+                ]}
+                {match: /\S/, 0: "error"}
+            ]}
+            {match: /\S/, 0: "error"}
+        ]
+        "Sele_scores": [
+            {start:{match:/\{/}end:{match:/\}/}color:"SelSub"contains: [
+                {include:"Sele_scores-Key-Value"}
+            ]}
+            {match: /\S/, 0: "error"}
+        ]
+        "Sele_scores-Key-Value": [
+            {start:{include:"String"}end:{match:/(?=\})/}color:"SelSub"contains: [
+                {start:{match:/=/}end:{match:/(?=\})/}color:"SelSub"contains: [
+                    {start:{match:/!/}end:{match:/(?=\})/}color:"SelSub"contains: [
+                        {start:{match:include("Ran")}end:{match:/(?=\})/}color:"number"contains: [
+                            {start:{match:/,/}end:{match:/(?=\})/}color:"SelSub"contains: [
+                                {include:"Sele_scores-Key-Value"}
+                            ]}
+                            {match: /\S/, 0: "error"}
+                        ]}
+                        {match: /\S/, 0: "error"}
+                    ]}
+                    {start:{match:include("Ran")}end:{match:/(?=\})/}color:"number"contains: [
+                        {start:{match:/,/}end:{match:/(?=\})/}color:"SelSub"contains: [
+                            {include:"Sele_scores-Key-Value"}
+                        ]}
+                        {match: /\S/, 0: "error"}
+                    ]}
+                    {match: /\S/, 0: "error"}
+                ]}
+                {match: /\S/, 0: "error"}
+            ]}
+            {match: /\S/, 0: "error"}
+        ]
+        "Sele_hasitem": [
+            {include:"Sele_hasitem-list"}
+            {include:"Sele_hasitem-json"}
+            {match: /\S/, 0: "error"}
+        ]
+        "Sele_hasitem-list": [
+            {start:{match:/\[/}end:{match:/\]/}color:"SelSub"contains: [
+                {include:"Sele_hasitem-list-value"}
+                {match: /\S/, 0: "error"}
+            ]}
+        ]
+        "Sele_hasitem-list-value": [
+            {start:{include:"Sele_hasitem-json"}end:{match:/(?=\])/}color:"SelSub"contains: [
+                {start:{match:/,/}end:{match:/(?=\])/}color:"SelSub"contains: [
+                    {include:"Sele_hasitem-list-value"}
+                ]}
+                {match: /\S/, 0: "error"}
+            ]}
+            {match: /\S/, 0: "error"}
+        ]
+        "Sele_hasitem-json": [
+            {start:{match:/\{/}end:{match:/\}/}color:"SelSub"contains: [
+                {include:"Sele_hasitem-json-Key-Value"}
+            ]}
+        ]
+        "Sele_hasitem-json-Key-Value": [
+            {start:{match:/item/}end:{match:/(?=\})/}color:"sub"contains: [
+                {start:{match:/=/}end:{match:/(?=\})/}color:"SelSub"contains: [
+                    {start:{include:"ID"}end:{match:/(?=\})/}color:"SelSub"contains: [
+                        {start:{match:/,/}end:{match:/(?=\})/}color:"SelSub"contains: [
+                            {include:"Sele_hasitem-json-Key-Value"}
+                        ]}
+                        {match: /\S/, 0: "error"}
+                    ]}
+                    {match: /\S/, 0: "error"}
+                ]}
+                {match: /\S/, 0: "error"}
+            ]}
+            {start:{match:/data/}end:{match:/(?=\})/}color:"sub"contains: [
+                {start:{match:/=/}end:{match:/(?=\})/}color:"SelSub"contains: [
+                    {start:{match:include("Int")}end:{match:/(?=\})/}color:"number"contains: [
+                        {start:{match:/,/}end:{match:/(?=\})/}color:"SelSub"contains: [
+                            {include:"Sele_hasitem-json-Key-Value"}
+                        ]}
+                        {match: /\S/, 0: "error"}
+                    ]}
+                    {match: /\S/, 0: "error"}
+                ]}
+                {match: /\S/, 0: "error"}
+            ]}
+            {start:{match:/location/}end:{match:/(?=\})/}color:"sub"contains: [
+                {start:{match:/=/}end:{match:/(?=\})/}color:"SelSub"contains: [
+                    {start:{match:/slot.weapon.mainhand|slot.weapon.offhand|slot.armor.head|slot.armor.chest|slot.armor.legs|slot.armor.feet|slot.enderchest|slot.hotbar|slot.inventory|slot.saddle|slot.armor|slot.armor|slot.chest|slot.equippable/}end:{match:/(?=\})/}color:"id"contains: [
+                        {start:{match:/,/}end:{match:/(?=\})/}color:"SelSub"contains: [
+                            {include:"Sele_hasitem-json-Key-Value"}
+                        ]}
+                        {match: /\S/, 0: "error"}
+                    ]}
+                    {match: /\S/, 0: "error"}
+                ]}
+                {match: /\S/, 0: "error"}
+            ]}
+            {start:{match:/quantity|slot/}end:{match:/(?=\})/}color:"sub"contains: [
+                {start:{match:/=/}end:{match:/(?=\})/}color:"SelSub"contains: [
+                    {start:{match:/!/}end:{match:/(?=\})/}color:"SelSub"contains: [
+                        {start:{match:include("Ran")}end:{match:/(?=\})/}color:"number"contains: [
+                            {start:{match:/,/}end:{match:/(?=\})/}color:"SelSub"contains: [
+                                {include:"Sele_hasitem-json-Key-Value"}
+                            ]}
+                            {match: /\S/, 0: "error"}
+                        ]}
+                        {match: /\S/, 0: "error"}
+                    ]}
+                    {start:{match:include("Ran")}end:{match:/(?=\})/}color:"number"contains: [
+                        {start:{match:/,/}end:{match:/(?=\})/}color:"SelSub"contains: [
+                            {include:"Sele_hasitem-json-Key-Value"}
+                        ]}
+                        {match: /\S/, 0: "error"}
+                    ]}
+                    {match: /\S/, 0: "error"}
+                ]}
+                {match: /\S/, 0: "error"}
+            ]}
+            {match: /\S/, 0: "error"}
+        ]
+        "ScoreEntity": [
+            {match: / *\*/, 0: "sele"}
+            {include: "Sele"}
+        ]
+        "Command_Replaceitem": {start:{include:"ID"}end:{include:"End"}color:"id"contains: [
+                {start:{match:include("Int")}end:{include:"End"}color:"number"contains: [
+                    {start:{match:include("Int")}end:{include:"End"}color:"number"contains: [
+                        {start:{include: "json"}end:{include:"End"}color:"sub"contains: [
+                            {match: /\S/, 0: "error"}
+                        ]}
+                        {match: /\S/, 0: "error"}
+                    ]}
+                    {match: /\S/, 0: "error"}
+                ]}
+                {match: /\S/, 0: "error"}
+            ]}
+        "Command_Structure": {start:{match:/\b(true|false)\b/}end:{include:"End"}color:"opt"contains: [
+            {start:{match:/\b(true|false)\b/}end:{include:"End"}color:"opt"contains: [
+                {start:{match:/\b(true|false)\b/}end:{include:"End"}color:"opt"contains: [
+                    {start:{match:include("Float")}end:{include:"End"}color:"number"contains: [
+                        {start:{include: "String"}end:{include:"End"}color:"string"contains: [
+                            {match: /\S/, 0: "error"}
+                        ]}
+                        {match: /\S/, 0: "error"}
+                    ]}
+                    {start:{match:/\b(true|false)\b/}end:{include:"End"}color:"opt"contains: [
+                        {start:{match:include("Float")}end:{include:"End"}color:"number"contains: [
+                            {start:{include: "String"}end:{include:"End"}color:"string"contains: [
+                                {match: /\S/, 0: "error"}
+                            ]}
+                            {match: /\S/, 0: "error"}
+                        ]}
+                        {match: /\S/, 0: "error"}
+                    ]}
+                    {match: /\S/, 0: "error"}
+                ]}
+                {match: /\S/, 0: "error"}
+            ]}
+            {match: /\S/, 0: "error"}
+        ]}
+        "Command_Summon": [
+            {start:{include:"ID"}end:{include:"End"}color:"id"contains: [
+                {start:{include:"String"}end:{include:"End"}color:"string"contains: [
+                    {match: /\S/, 0: "error"}
+                ]}
+                {match: /\S/, 0: "error"}
+            ]}
+            {match: /\S/, 0: "error"}
+        ]
+        "Command_Teleport_Check_For_Blocks": [
+            {start:{match:/\b(true|false)\b/}end:{include:"End"}color:"opt"contains: [
+                {match: /\S/, 0: "error"}
+            ]}
+        ]
+        "Command_Loot": [
+            {start:{match:/\b(kill)\b/}end:{include:"End"}color:"sub"contains: [
+                {start:{include:"Sele"}end:{include:"End"}color:"command"contains: [
+                    {start:{include:"ID"}end:{include:"End"}color:"id"contains: [
+                        {match: /\S/, 0: "error"}
+                    ]}
+                    {match: /\S/, 0: "error"}
+                ]}
+                {match: /\S/, 0: "error"}
+            ]}
+            {start:{match:/\b(loot)\b/}end:{include:"End"}color:"sub"contains: [
+                {start:{include:"QString"}end:{include:"End"}color:"string"contains: [
+                    {start:{include:"ID"}end:{include:"End"}color:"id"contains: [
+                        {match: /\S/, 0: "error"}
+                    ]}
+                    {match: /\S/, 0: "error"}
+                ]}
+                {match: /\S/, 0: "error"}
+            ]}
+            {match: /\S/, 0: "error"}
+        ]
+        "Command_Teleport_Rotation": [
+            {start:{match:include("F~")}end:{include:"End"}color:"number"contains: [
+                {start:{match:include("F~")}end:{include:"End"}color:"number"contains: [
+                    {include: "Command_Teleport_Check_For_Blocks"}
+                    {match: /\S/, 0: "error"}
+                ]}
+                {match: /\S/, 0: "error"}
+            ]}
+            {start:{match:/\b(facing)\b/}end:{include:"End"}color:"sub"contains: [
+                {start:{match:include("Position")}end:{include:"End"}color:"number"contains: [
+                    {include: "Command_Teleport_Check_For_Blocks"}
+                    {match: /\S/, 0: "error"}
+                ]}
+                {start:{include:"Sele"}end:{include:"End"}color:"command"contains: [
+                    {include: "Command_Teleport_Check_For_Blocks"}
+                    {match: /\S/, 0: "error"}
+                ]}
+                {match: /\S/, 0: "error"}
+            ]}
+        ]
+        "Command_Teleport": [
+            {start:{match:include("Position")}end:{include:"End"}color:"number"contains: [
+                {include: "Command_Teleport_Check_For_Blocks"}
+                {include: "Command_Teleport_Rotation"}
+                {match: /\S/, 0: "error"}
+            ]}
+            {start:{include:"Sele"}end:{include:"End"}color:"command"contains: [
+                {start:{match:include("Position")}end:{include:"End"}color:"number"contains: [
+                    {include: "Command_Teleport_Check_For_Blocks"}
+                    {include: "Command_Teleport_Rotation"}
+                    {match: /\S/, 0: "error"}
+                ]}
+                {start:{include:"Sele"}end:{include:"End"}color:"command"contains: [
+                    {include: "Command_Teleport_Check_For_Blocks"}
+                    {match: /\S/, 0: "error"}
+                ]}
+                {include: "Command_Teleport_Check_For_Blocks"}
+                {match: /\S/, 0: "error"}
+            ]}
+        ]
+        "Command_Title": [
+            {start:{match:/\b(clear|reset)\b/}end:{include:"End"}color:"sub"contains: [
+                {match: /\S/, 0: "error"}
+            ]}
+            {start:{match:/\b(times)\b/}end:{include:"End"}color:"sub"contains: [
+                {start:{match:include("Int")}end:{include:"End"}color:"number"contains: [
+                    {start:{match:include("Int")}end:{include:"End"}color:"number"contains: [
+                        {start:{match:include("Int")}end:{include:"End"}color:"number"contains: [
+                        ]}
+                        {match: /\S/, 0: "error"}
+                    ]}
+                    {match: /\S/, 0: "error"}
+                ]}
+                {match: /\S/, 0: "error"}
+            ]}
+        ]
+        "Command_Tree":[
+            {start:{match:/\b(ability)\b/}end:{include:"End"}color:"command"contains: [
+                {start:{include:"Sele"}end:{include:"End"}color:"command"contains: [
+                    {start:{match:/\b(worldbuilder|mayfly|mute)\b/}end:{include:"End"}color:"sub"contains: [
+                        {start:{match:/\b(true|false)\b/}end:{include:"End"}color:"opt"contains: [
+                        {match: /\S/, 0: "error"}
+                        ]}
+                    ]}
+                    {match: /\S/, 0: "error"}
+                ]}
+                {match: /\S/, 0: "error"}
+            ]}
+            {start:{match:/\b(alwaysday)\b/}end:{include:"End"}color:"command"contains: [
+                {start:{match:/\b(true|false)\b/}end:{include:"End"}color:"opt"contains: [
+                    {match: /\S/, 0: "error"}
+                ]}
+                {match: /\S/, 0: "error"}
+            ]}
+            {start:{match:/\b(camera)\b/}end:{include:"End"}color:"command"contains: [
+                {start:{include:"Sele"}end:{include:"End"}color:"command"contains: [
+                    {start:{match:/\b(clear)\b/}end:{include:"End"}color:"sub"contains: [
+                        {match: /\S/, 0: "error"}
+                    ]}
+                    {start:{match:/\b(fade)\b/}end:{include:"End"}color:"sub"contains: [
+                        {start:{match:/\b(color)\b/}end:{include:"End"}color:"sub"contains: [
+                            {start:{match:include("Int")}end:{include:"End"}color:"number"contains: [
+                                {start:{match:include("Int")}end:{include:"End"}color:"number"contains: [
+                                    {start:{match:include("Int")}end:{include:"End"}color:"number"contains: [
+                                        {match: /\S/, 0: "error"}
+                                    ]}
+                                    {match: /\S/, 0: "error"}
+                                ]}
+                                {match: /\S/, 0: "error"}
+                            ]}
+                            {match: /\S/, 0: "error"}
+                        ]}
+                        {start:{match:/\b(time)\b/}end:{include:"End"}color:"sub"contains: [
+                            {start:{match:include("Float")}end:{include:"End"}color:"number"contains: [
+                                {start:{match:include("Float")}end:{include:"End"}color:"number"contains: [
+                                    {start:{match:include("Float")}end:{include:"End"}color:"number"contains: [
+                                        {start:{match:/\b(color)\b/}end:{include:"End"}color:"sub"contains: [
+                                            {start:{match:include("Int")}end:{include:"End"}color:"number"contains: [
+                                                {start:{match:include("Int")}end:{include:"End"}color:"number"contains: [
+                                                    {start:{match:include("Int")}end:{include:"End"}color:"number"contains: [
+                                                        {match: /\S/, 0: "error"}
+                                                    ]}
+                                                    {match: /\S/, 0: "error"}
+                                                ]}
+                                                {match: /\S/, 0: "error"}
+                                            ]}
+                                            {match: /\S/, 0: "error"}
+                                        ]}
+                                        {match: /\S/, 0: "error"}
+                                    ]}
+                                    {match: /\S/, 0: "error"}
+                                ]}
+                                {match: /\S/, 0: "error"}
+                            ]}
+                            {match: /\S/, 0: "error"}
+                        ]}
+                        {match: /\S/, 0: "error"}
+                    ]}
+                    {start:{match:/\b(set)\b/}end:{include:"End"}color:"sub"contains: [
+                        {start:{include:"ID"}end:{include:"End"}color:"id"contains: [
+                            {start:{match:/\b(default)\b/}end:{include:"End"}color:"sub"contains: [
+                                {match: /\S/, 0: "error"}
+                            ]}
+                            {start:{match:/\b(ease)\b/}end:{include:"End"}color:"sub"contains: [
+                                {start:{match:include("Float")}end:{include:"End"}color:"number"contains: [
+                                    {start:{include:"ID"}end:{include:"End"}color:"id"contains: [
+                                        {start:{match:/\b(default)\b/}end:{include:"End"}color:"sub"contains: [
+                                            {match: /\S/, 0: "error"}
+                                        ]}
+                                        {start:{match:/\b(facing)\b/}end:{include:"End"}color:"sub"contains: [
+                                            {start:{match:include("Position")}end:{include:"End"}color:"number"contains: [
+                                                {match: /\S/, 0: "error"}
+                                            ]}
+                                            {start:{include:"Sele"}end:{include:"End"}color:"command"contains: [
+                                                {match: /\S/, 0: "error"}
+                                            ]}
+                                            {match: /\S/, 0: "error"}
+                                        ]}
+                                        {start:{match:/\b(pos)\b/}end:{include:"End"}color:"sub"contains: [
+                                            {start:{match:include("Position")}end:{include:"End"}color:"number"contains: [ 
+                                                {start:{match:/\b(facing)\b/}end:{include:"End"}color:"sub"contains: [
+                                                    {start:{match:include("Position")}end:{include:"End"}color:"number"contains: [
+                                                        {match: /\S/, 0: "error"}
+                                                    ]}
+                                                    {start:{include:"Sele"}end:{include:"End"}color:"command"contains: [
+                                                        {match: /\S/, 0: "error"}
+                                                    ]}
+                                                    {match: /\S/, 0: "error"}
+                                                ]}
+                                                {start:{match:/\b(rot)\b/}end:{include:"End"}color:"sub"contains: [
+                                                    {start:{match: include("Rot")}end:{include:"End"}color:"number"contains: [
+                                                        {match: /\S/, 0: "error"}
+                                                    ]}
+                                                    {match: /\S/, 0: "error"}
+                                                ]}
+                                                {match: /\S/, 0: "error"}
+                                            ]}
+                                            {match: /\S/, 0: "error"}
+                                        ]}
+                                        {start:{match:/\b(rot)\b/}end:{include:"End"}color:"sub"contains: [
+                                            {start:{match: include("Rot")}end:{include:"End"}color:"number"contains: [
+                                                {match: /\S/, 0: "error"}
+                                            ]}
+                                            {match: /\S/, 0: "error"}
+                                        ]}
+                                        {match: /\S/, 0: "error"}
+                                    ]}
+                                    {match: /\S/, 0: "error"}
+                                ]}
+                                {match: /\S/, 0: "error"}
+                            ]}
+                            {start:{match:/\b(facing)\b/}end:{include:"End"}color:"sub"contains: [
+                                {start:{match:include("Position")}end:{include:"End"}color:"number"contains: [
+                                    {match: /\S/, 0: "error"}
+                                ]}
+                                {start:{include:"Sele"}end:{include:"End"}color:"command"contains: [
+                                    {match: /\S/, 0: "error"}
+                                ]}
+                                {match: /\S/, 0: "error"}
+                            ]}
+                            {start:{match:/\b(pos)\b/}end:{include:"End"}color:"sub"contains: [
+                                {start:{match:include("Position")}end:{include:"End"}color:"number"contains: [ 
+                                    {start:{match:/\b(facing)\b/}end:{include:"End"}color:"sub"contains: [
+                                        {start:{match:include("Position")}end:{include:"End"}color:"number"contains: [
+                                            {match: /\S/, 0: "error"}
+                                        ]}
+                                        {start:{include:"Sele"}end:{include:"End"}color:"command"contains: [
+                                            {match: /\S/, 0: "error"}
+                                        ]}
+                                        {match: /\S/, 0: "error"}
+                                    ]}
+                                    {start:{match:/\b(rot)\b/}end:{include:"End"}color:"sub"contains: [
+                                        {start:{match: include("Rot")}end:{include:"End"}color:"number"contains: [
+                                            {match: /\S/, 0: "error"}
+                                        ]}
+                                        {match: /\S/, 0: "error"}
+                                    ]}
+                                    {match: /\S/, 0: "error"}
+                                ]}
+                                {match: /\S/, 0: "error"}
+                            ]}
+                            {start:{match:/\b(rot)\b/}end:{include:"End"}color:"sub"contains: [
+                                {start:{match: include("Rot")}end:{include:"End"}color:"number"contains: [
+                                    {match: /\S/, 0: "error"}
+                                ]}
+                                {match: /\S/, 0: "error"}
+                            ]}
+                            {match: /\S/, 0: "error"}
+                        ]}
+                        {match: /\S/, 0: "error"}
+                    ]}
+                    {match: /\S/, 0: "error"}
+                ]}
+                {match: /\S/, 0: "error"}
+            ]}
+            {start:{match:/\b(camerashake)\b/}end:{include:"End"}color:"command"contains: [
+                {start:{match:/\b(add)\b/}end:{include:"End"}color:"sub"contains: [
+                    {start:{include:"Sele"}end:{include:"End"}color:"command"contains: [
+                        {start:{match:include("Float")}end:{include:"End"}color:"number"contains: [
+                            {start:{match:include("Float")}end:{include:"End"}color:"number"contains: [
+                                {start:{match:/\b(positional|rotational)\b/}end:{include:"End"}color:"sub"contains: [
+                                    {match: /\S/, 0: "error"}
+                                ]}
+                                {match: /\S/, 0: "error"}
+                            ]}
+                            {match: /\S/, 0: "error"}
+                        ]} 
+                        {match: /\S/, 0: "error"}
+                    ]}
+                    {match: /\S/, 0: "error"}
+                ]}
+                {start:{match:/\b(stop)\b/}end:{include:"End"}color:"sub"contains: [
+                    {start:{include:"Sele"}end:{include:"End"}color:"command"contains: [
+                        {match: /\S/, 0: "error"}
+                    ]}
+                    {match: /\S/, 0: "error"}
+                ]}
+                {match: /\S/, 0: "error"}
+            ]}
+            {start:{match:/\b(connect|wsserver)\b/}end:{include:"End"}color:"command"contains: [
+                {start:{match:/\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}:\d{1,5}/}end:{include:"End"}color:"number"contains: [
+                    {match: /\S/, 0: "error"}
+                ]}
+                {match: /\S/, 0: "error"}
+            ]}
+            {start:{match:/\b(clear)\b/}end:{include:"End"}color:"command"contains: [
+                {start:{include:"Sele"}end:{include:"End"}color:"command"contains: [
+                    {start:{include:"ID"}end:{include:"End"}color:"id"contains: [
+                        {start:{match:include("Int")}end:{include:"End"}color:"number"contains: [
+                            {start:{match:include("Int")}end:{include:"End"}color:"number"contains: [
+                                {match: /\S/, 0: "error"}
+                            ]}
+                            {match: /\S/, 0: "error"}
+                        ]}
+                        {match: /\S/, 0: "error"}
+                    ]} 
+                    {match: /\S/, 0: "error"}
+                ]}
+                {match: /\S/, 0: "error"}
+            ]}
+            {start:{match:/\b(clearspawnpoint)\b/}end:{include:"End"}color:"command"contains: [
+                {start:{include:"Sele"}end:{include:"End"}color:"command"contains: [
+                    {match: /\S/, 0: "error"}
+                ]}
+                {match: /\S/, 0: "error"}
+            ]}
+            {start:{match:/\b(say)\b/}end:{include:"End"}color:"command"contains: [
+                {start:{include: "AnyString"}end:{include:"End"}color:"command"contains: [    ]}
+                {match: /\S/, 0: "error"}
+            ]}
+            {start:{match:/\b(daylock)\b/}end:{include:"End"}color:"command"contains: [
+                {start:{match:/\b(true|false)\b/}end:{include:"End"}color:"opt"contains: [
+                    {match: /\S/, 0: "error"}
+                ]}
+                {match: /\S/, 0: "error"}
+            ]}
+            {start:{match:/\b(setblock)\b/}end:{include:"End"}color:"command"contains: [
+                {start:{match:include("Position")}end:{include:"End"}color:"number"contains: [
+                    {start:{include:"ID"}end:{include:"End"}color:"id"contains: [
+                        {start:{include: "State"}end:{include:"End"}color:"command"contains: [
+                            {start:{match:/\b(replace|keep|destroy)\b/}end:{include:"End"}color:"sub"contains: [
+                                {match: /\S/, 0: "error"}
+                            ]}
+                            {match: /\S/, 0: "error"}
+                        ]}
+                        {start:{match:/\b(replace|keep|destroy)\b/}end:{include:"End"}color:"sub"contains: [
+                            {match: /\S/, 0: "error"}
+                        ]}
+                        {start:{match:include("Int")}end:{include:"End"}color:"number"contains: [
+                            {start:{match:/\b(replace|keep|destroy)\b/}end:{include:"End"}color:"sub"contains: [
+                                {match: /\S/, 0: "error"}
+                            ]}
+                            {match: /\S/, 0: "error"}
+                        ]}
+                        {match: /\S/, 0: "error"}
+                    ]}
+                    {match: /\S/, 0: "error"}
+                ]}
+                {match: /\S/, 0: "error"}
+            ]}
+            {start:{match:/\b(testfor)\b/}end:{include:"End"}color:"command"contains: [
+                {start:{include:"Sele"}end:{include:"End"}color:"command"contains: [
+                    {match: /\S/, 0: "error"}
+                ]}
+                {match: /\S/, 0: "error"}
+            ]}
+            {start:{match:/\b(testforblock)\b/}end:{include:"End"}color:"command"contains: [
+                {start:{match:include("Position")}end:{include:"End"}color:"number"contains: [
+                    {start:{include:"ID"}end:{include:"End"}color:"id"contains: [
+                        {start:{include: "State"}end:{include:"End"}color:"command"contains: [
+                            {match: /\S/, 0: "error"}
+                        ]}
+                        {start:{match:include("Int")}end:{include:"End"}color:"number"contains: [
+                            {match: /\S/, 0: "error"}
+                        ]}
+                        {match: /\S/, 0: "error"}
+                    ]}
+                    {match: /\S/, 0: "error"}
+                ]}
+                {match: /\S/, 0: "error"}
+            ]}
+            {start:{match:/\b(testforblocks)\b/}end:{include:"End"}color:"command"contains: [
+                {start:{match:include("Position")}end:{include:"End"}color:"number"contains: [
+                    {start:{match:include("Position")}end:{include:"End"}color:"number"contains: [
+                        {start:{match:include("Position")}end:{include:"End"}color:"number"contains: [
+                            {start:{match:/\b(masked|all)\b/}end:{include:"End"}color:"sub"contains: [
+                                {match: /\S/, 0: "error"}
+                            ]}
+                            {match: /\S/, 0: "error"}
+                        ]}
+                        {match: /\S/, 0: "error"}
+                    ]}
+                    {match: /\S/, 0: "error"}
+                ]}
+                {match: /\S/, 0: "error"}
+            ]}
+            {start:{match:/\b(clone)\b/}end:{include:"End"}color:"command"contains: [
+                {start:{match:include("Position")}end:{include:"End"}color:"number"contains: [
+                    {start:{match:include("Position")}end:{include:"End"}color:"number"contains: [
+                        {start:{match:include("Position")}end:{include:"End"}color:"number"contains: [
+                            {start:{match:/\b(replace|masked)\b/}end:{include:"End"}color:"sub"contains: [
+                                {start:{match:/\b(force|move|normal)\b/}end:{include:"End"}color:"sub"contains: [
+                                    {match: /\S/, 0: "error"}
+                                ]}
+                                {match: /\S/, 0: "error"}
+                            ]}
+                            {start:{match:/\b(filtered)\b/}end:{include:"End"}color:"sub"contains: [
+                                {start:{match:/\b(force|move|normal)\b/}end:{include:"End"}color:"sub"contains: [
+                                    {start:{include:"ID"}end:{include:"End"}color:"id"contains: [
+                                        {start:{include: "State"}end:{include:"End"}color:"command"contains: [
+                                            {match: /\S/, 0: "error"}
+                                        ]}
+                                        {start:{match:include("Int")}end:{include:"End"}color:"number"contains: [
+                                            {match: /\S/, 0: "error"}
+                                        ]}
+                                        {match: /\S/, 0: "error"}
+                                    ]}
+                                    {match: /\S/, 0: "error"}
+                                ]}
+                                {match: /\S/, 0: "error"}
+                            ]}
+                            {match: /\S/, 0: "error"}
+                        ]}
+                        {match: /\S/, 0: "error"}
+                    ]}
+                    {match: /\S/, 0: "error"}
+                ]}
+                {match: /\S/, 0: "error"}
+            ]}
+            {start:{match:/\b(damage)\b/}end:{include:"End"}color:"command"contains: [
+                {start:{include:"Sele"}end:{include:"End"}color:"sub"contains: [
+                    {start:{match:include("Int")}end:{include:"End"}color:"number"contains: [
+                        {start:{include:"ID"}end:{include:"End"}color:"id"contains: [
+                            {start:{match:/\b(entity)\b/}end:{include:"End"}color:"sub"contains: [
+                                {start:{include:"Sele"}end:{include:"End"}color:"sub"contains: [
+                                    {match: /\S/, 0: "error"}
+                                ]}
+                                {match: /\S/, 0: "error"}
+                            ]}
+                            {match: /\S/, 0: "error"}
+                        ]}
+                        {match: /\S/, 0: "error"}
+                    ]}
+                    {match: /\S/, 0: "error"}
+                ]}
+                {match: /\S/, 0: "error"}
+            ]}
+            {start:{match:/\b(deop)\b/}end:{include:"End"}color:"command"contains: [
+                {start:{include:"Sele"}end:{include:"End"}color:"sub"contains: [
+                    {match: /\S/, 0: "error"}
+                ]}
+                {match: /\S/, 0: "error"}
+            ]}
+            {start:{match:/\b(op)\b/}end:{include:"End"}color:"command"contains: [
+                {start:{include:"Sele"}end:{include:"End"}color:"sub"contains: [
+                    {match: /\S/, 0: "error"}
+                ]}
+                {match: /\S/, 0: "error"}
+            ]}
+            {start:{match:/\b(dialogue)\b/}end:{include:"End"}color:"command"contains: [
+                {start:{match:/\b(open)\b/}end:{include:"End"}color:"sub"contains: [
+                    {start:{include:"Sele"}end:{include:"End"}color:"sub"contains: [
+                        {start:{include:"Sele"}end:{include:"End"}color:"sub"contains: [
+                            {start:{include:"ID"}end:{include:"End"}color:"id"contains: [
+                                {match: /\S/, 0: "error"}
+                            ]}
+                            {match: /\S/, 0: "error"}
+                        ]}
+                        {match: /\S/, 0: "error"}
+                    ]}
+                    {match: /\S/, 0: "error"}
+                ]}
+                {start:{match:/\b(change)\b/}end:{include:"End"}color:"sub"contains: [
+                    {start:{include:"Sele"}end:{include:"End"}color:"sub"contains: [
+                        {start:{include:"ID"}end:{include:"End"}color:"id"contains: [
+                            {start:{include:"Sele"}end:{include:"End"}color:"sub"contains: [
+                                {match: /\S/, 0: "error"}
+                            ]}
+                            {match: /\S/, 0: "error"}
+                        ]}
+                        {match: /\S/, 0: "error"}
+                    ]}
+                    {match: /\S/, 0: "error"}
+                ]}
+                {match: /\S/, 0: "error"}
+            ]}
+            {start:{match:/\b(difficulty)\b/}end:{include:"End"}color:"command"contains: [
+                {start:{match:/\b(peaceful|easy|normal|hard|p|e|n|h)\b/}end:{include:"End"}color:"sub"contains: [
+                    {match: /\S/, 0: "error"}
+                ]}
+                {start:{match:include("Int")}end:{include:"End"}color:"number"contains: [
+                    {match: /\S/, 0: "error"}
+                ]}
+                {match: /\S/, 0: "error"}
+            ]}
+            {start:{match:/\b(effect)\b/}end:{include:"End"}color:"command"contains: [
+                {start:{include:"Sele"}end:{include:"End"}color:"sub"contains: [
+                    {start:{match:/\b(clear)\b/}end:{include:"End"}color:"sub"contains: [
+                        {match: /\S/, 0: "error"}
+                    ]}
+                    {start:{include:"ID"}end:{include:"End"}color:"id"contains: [
+                        {start:{match:include("Int")}end:{include:"End"}color:"number"contains: [
+                            {start:{match:include("Int")}end:{include:"End"}color:"number"contains: [
+                                {start:{match:/\b(true|false)\b/}end:{include:"End"}color:"opt"contains: [
+                                    {match: /\S/, 0: "error"}
+                                ]}
+                                {match: /\S/, 0: "error"}
+                            ]}
+                            {match: /\S/, 0: "error"}
+                        ]}
+                        {match: /\S/, 0: "error"}
+                    ]}
+                    {match: /\S/, 0: "error"}
+                ]}
+                {match: /\S/, 0: "error"}
+            ]}
+            {start:{match:/\b(enchant)\b/}end:{include:"End"}color:"command"contains: [
+                {start:{include:"Sele"}end:{include:"End"}color:"sub"contains: [
+                    {start:{include:"ID"}end:{include:"End"}color:"id"contains: [
+                        {start:{match:include("Int")}end:{include:"End"}color:"number"contains: [
+                            {match: /\S/, 0: "error"}
+                        ]}
+                        {match: /\S/, 0: "error"}
+                    ]}
+                    {start:{match:include("Int")}end:{include:"End"}color:"number"contains: [
+                        {start:{match:include("Int")}end:{include:"End"}color:"number"contains: [
+                            {match: /\S/, 0: "error"}
+                        ]}
+                        {match: /\S/, 0: "error"}
+                    ]}
+                    {match: /\S/, 0: "error"}
+                ]}
+                {match: /\S/, 0: "error"}
+            ]}
+            {start:{match:/\b(event)\b/}end:{include:"End"}color:"command"contains: [
+                {start:{match:/\b(entity)\b/}end:{include:"End"}color:"sub"contains: [
+                    {start:{include:"Sele"}end:{include:"End"}color:"sub"contains: [
+                        {start:{include:"ID"}end:{include:"End"}color:"id"contains: [
+                            {match: /\S/, 0: "error"}
+                        ]}
+                        {match: /\S/, 0: "error"}
+                    ]}
+                    {match: /\S/, 0: "error"}
+                ]}
+                {match: /\S/, 0: "error"}
+            ]}
+            {start:{match:/\b(fill)\b/}end:{include:"End"}color:"command"contains: [
+                {start:{match:include("Position")}end:{include:"End"}color:"number"contains: [
+                    {start:{match:include("Position")}end:{include:"End"}color:"number"contains: [
+                        {start:{include:"ID"}end:{include:"End"}color:"id"contains: [
+                            {start:{include: "State"}end:{include:"End"}color:"id"contains: [
+                                {start:{match:/\b(replace)\b/}end:{include:"End"}color:"sub"contains: [
+                                    {start:{include:"ID"}end:{include:"End"}color:"id"contains: [
+                                        {start:{include: "State"}end:{include:"End"}color:"id"contains: [
+                                            {match: /\S/, 0: "error"}
+                                        ]}
+                                        {match: /\S/, 0: "error"}
+                                    ]}
+                                    {match: /\S/, 0: "error"}
+                                ]}
+                                {start:{match:/\b(destroy|hollow|keep|outline)\b/}end:{include:"End"}color:"sub"contains: [
+                                    {match: /\S/, 0: "error"}
+                                ]}
+                                {match: /\S/, 0: "error"}
+                            ]}
+                            {start:{match:/\b(replace)\b/}end:{include:"End"}color:"sub"contains: [
+                                {start:{include:"ID"}end:{include:"End"}color:"id"contains: [
+                                    {start:{include: "State"}end:{include:"End"}color:"id"contains: [
+                                        {match: /\S/, 0: "error"}
+                                    ]}
+                                    {match: /\S/, 0: "error"}
+                                ]}
+                                {match: /\S/, 0: "error"}
+                            ]}
+                            {start:{match:/\b(destroy|hollow|keep|outline)\b/}end:{include:"End"}color:"sub"contains: [
+                                {match: /\S/, 0: "error"}
+                            ]}
+                            {start:{match:include("Int")}end:{include:"End"}color:"number"contains: [
+                                {start:{match:/\b(replace)\b/}end:{include:"End"}color:"sub"contains: [
+                                    {start:{include:"ID"}end:{include:"End"}color:"id"contains: [
+                                        {start:{match:include("Int")}end:{include:"End"}color:"number"contains: [
+                                            {match: /\S/, 0: "error"}
+                                        ]}
+                                        {match: /\S/, 0: "error"}
+                                    ]}
+                                    {match: /\S/, 0: "error"}
+                                ]}
+                                {start:{match:/\b(destroy|hollow|keep|outline)\b/}end:{include:"End"}color:"sub"contains: [
+                                    {match: /\S/, 0: "error"}
+                                ]}
+                                {match: /\S/, 0: "error"}
+                            ]}
+                            {match: /\S/, 0: "error"}
+                        ]}
+                        {match: /\S/, 0: "error"}
+                    ]}
+                    {match: /\S/, 0: "error"}
+                ]}
+                {match: /\S/, 0: "error"}
+            ]}
+            {start:{match:/\b(tellraw)\b/}end:{include:"End"}color:"command"contains: [
+                {start:{include:"Sele"}end:{include:"End"}color:"sub"contains: [
+                    {start:{include:"json"}end:{include:"End"}color:"sub"contains: [
+                        {match: /\S/, 0: "error"}
+                    ]}
+                    {match: /\S/, 0: "error"}
+                ]}
+                {match: /\S/, 0: "error"}
+            ]}
+            {start:{match:/\b(fog)\b/}end:{include:"End"}color:"command"contains: [
+                {start:{include:"Sele"}end:{include:"End"}color:"sub"contains: [
+                    {start:{match:/\b(push)\b/}end:{include:"End"}color:"sub"contains: [
+                        {start:{include:"ID"}end:{include:"End"}color:"id"contains: [
+                            {start:{include:"ID"}end:{include:"End"}color:"id"contains: [
+                                {match: /\S/, 0: "error"}
+                            ]}
+                            {match: /\S/, 0: "error"}
+                        ]}
+                        {match: /\S/, 0: "error"}
+                    ]}
+                    {start:{match:/\b(pop|remove)\b/}end:{include:"End"}color:"sub"contains: [
+                        {start:{include:"ID"}end:{include:"End"}color:"id"contains: [
+                            {match: /\S/, 0: "error"}
+                        ]}
+                        {match: /\S/, 0: "error"}
+                    ]}
+                    {match: /\S/, 0: "error"}
+                ]}
+                {match: /\S/, 0: "error"}
+            ]}
+            {start:{match:/\b(function)\b/}end:{include:"End"}color:"command"contains: [
+                {start:{include:"ID"}end:{include:"End"}color:"id"contains: [
+                    {match: /\S/, 0: "error"}
+                ]}
+                {match: /\S/, 0: "error"}
+            ]}
+            {start:{match:/\b(gamemode)\b/}end:{include:"End"}color:"command"contains: [
+                {start:{match:/\b(survival|creative|adventure|default|spectator|s|c|a|d)\b/}end:{include:"End"}color:"sub"contains: [
+                    {start:{include:"Sele"}end:{include:"End"}color:"sub"contains: [
+                        {match: /\S/, 0: "error"}
+                    ]}
+                    {match: /\S/, 0: "error"}
+                ]}
+                {start:{match:include("Int")}end:{include:"End"}color:"number"contains: [
+                    {start:{include:"Sele"}end:{include:"End"}color:"sub"contains: [
+                        {match: /\S/, 0: "error"}
+                    ]}
+                    {match: /\S/, 0: "error"}
+                ]}
+                {match: /\S/, 0: "error"}
+            ]}
+            {start:{match:/\b(gamerule)\b/}end:{include:"End"}color:"command"contains: [
+                {start:{include:"ID"}end:{include:"End"}color:"id"contains: [
+                    {start:{match:/\b(true|false)\b/}end:{include:"End"}color:"opt"contains: [
+                        {match: /\S/, 0: "error"}
+                    ]}
+                    {start:{match:include("Int")}end:{include:"End"}color:"number"contains: [
+                        {match: /\S/, 0: "error"}
+                    ]}
+                    {match: /\S/, 0: "error"}
+                ]}
+                {match: /\S/, 0: "error"}
+            ]}
+            {start:{match:/\b(gametest)\b/}end:{include:"End"}color:"command"contains: [
+                {start:{match:/\b(stopall|runthis|runthese|pos|clearall)\b/}end:{include:"End"}color:"sub"contains: [
+                    {match: /\S/, 0: "error"}
+                ]}
+                {start:{match:/\b(create)\b/}end:{include:"End"}color:"sub"contains: [
+                    {start:{include:"String"}end:{include:"End"}color:"sub"contains: [
+                        {start:{match:include("Int")}end:{include:"End"}color:"number"contains: [
+                            {start:{match:include("Int")}end:{include:"End"}color:"number"contains: [
+                                {start:{match:include("Int")}end:{include:"End"}color:"number"contains: [
+                                    {match: /\S/, 0: "error"}
+                                ]}
+                                {match: /\S/, 0: "error"}
+                            ]}
+                            {match: /\S/, 0: "error"}
+                        ]}
+                        {match: /\S/, 0: "error"}
+                    ]}
+                    {match: /\S/, 0: "error"}
+                ]}
+                {start:{match:/\b(run)\b/}end:{include:"End"}color:"sub"contains: [
+                    {start:{include:"String"}end:{include:"End"}color:"sub"contains: [
+                        {start:{match:/\b(true|false)\b/}end:{include:"End"}color:"opt"contains: [
+                            {start:{match:include("Int")}end:{include:"End"}color:"number"contains: [
+                                {start:{match:include("Int")}end:{include:"End"}color:"number"contains: [
+                                ]}
+                                {match: /\S/, 0: "error"}
+                            ]}
+                            {match: /\S/, 0: "error"}
+                        ]}
+                        {start:{match:include("Int")}end:{include:"End"}color:"number"contains: [
+                            {match: /\S/, 0: "error"}
+                        ]}
+                        {match: /\S/, 0: "error"}
+                    ]}
+                    {match: /\S/, 0: "error"}
+                ]}
+                {start:{match:/\b(runset|runsetuntilfail)\b/}end:{include:"End"}color:"sub"contains: [
+                    {start:{include:"String"}end:{include:"End"}color:"sub"contains: [
+                        {start:{match:include("Int")}end:{include:"End"}color:"number"contains: [
+                            {match: /\S/, 0: "error"}
+                        ]}
+                        {match: /\S/, 0: "error"}
+                    ]}
+                    {match: /\S/, 0: "error"}
+                ]}
+                {match: /\S/, 0: "error"}
+            ]}
+            {start:{match:/\b(give)\b/}end:{include:"End"}color:"command"contains: [
+                {start:{include:"Sele"}end:{include:"End"}color:"sub"contains: [
+                    {start:{include:"ID"}end:{include:"End"}color:"id"contains: [
+                        {start:{match:include("Int")}end:{include:"End"}color:"number"contains: [
+                            {start:{match:include("Int")}end:{include:"End"}color:"number"contains: [
+                                {start:{include: "json"}end:{include:"End"}color:"sub"contains: [
+                                    {match: /\S/, 0: "error"}
+                                ]}
+                                {match: /\S/, 0: "error"}
+                            ]}
+                            {match: /\S/, 0: "error"}
+                        ]}
+                        {match: /\S/, 0: "error"}
+                    ]}
+                    {match: /\S/, 0: "error"}
+                ]}
+                {match: /\S/, 0: "error"}
+            ]}
+            {start:{match:/\b(help)\b/}end:{include:"End"}color:"command"contains: [
+                {start:{match:include("Int")}end:{include:"End"}color:"number"contains: [
+                    {match: /\S/, 0: "error"}
+                ]}
+                {start:{match:/\w+/}end:{include:"End"}color:"id"contains: [
+                    {match: /\S/, 0: "error"}
+                ]}
+                {match: /\S/, 0: "error"}
+            ]}
+            {start:{match:/\b(hub)\b/}end:{include:"End"}color:"command"contains: [
+                {start:{include:"Sele"}end:{include:"End"}color:"sub"contains: [
+                    {start:{match:/\b(hide|reset)\b/}end:{include:"End"}color:"sub"contains: [
+                        {start:{match:/\b(air_bubbles|all|armor|crosshair|health|horse_health|hotbar|hunger|paperdoll|progress_bar|tooltips|touch_controls)\b/}end:{include:"End"}color:"sub"contains: [
+                            {match: /\S/, 0: "error"}
+                        ]}
+                        {match: /\S/, 0: "error"}
+                    ]}
+                    {match: /\S/, 0: "error"}
+                ]}
+                {match: /\S/, 0: "error"}
+            ]}
+            {start:{match:/\b(inputpermission)\b/}end:{include:"End"}color:"command"contains: [
+                {start:{match:/\b(query|set)\b/}end:{include:"End"}color:"sub"contains: [
+                    {start:{include:"Sele"}end:{include:"End"}color:"sub"contains: [
+                        {start:{match:/\b(camera|movement)\b/}end:{include:"End"}color:"sub"contains: [
+                            {start:{match:/\b(enabled|disabled)\b/}end:{include:"End"}color:"sub"contains: [
+                                {match: /\S/, 0: "error"}
+                            ]}
+                            {match: /\S/, 0: "error"}
+                        ]}
+                        {match: /\S/, 0: "error"}
+                    ]}
+                    {match: /\S/, 0: "error"}
+                ]}
+                {match: /\S/, 0: "error"}
+            ]}
+            {start:{match:/\b(kick)\b/}end:{include:"End"}color:"command"contains: [
+                {start:{include:"Sele"}end:{include:"End"}color:"sub"contains: [
+                    {start:{include: "AnyString"}end:{include:"End"}color:"string"contains: [
+                        // {match: /\S/, 0: "error"}
+                    ]}
+                    {match: /\S/, 0: "error"}
+                ]}
+                {match: /\S/, 0: "error"}
+            ]}
+            {start:{match:/\b(kill)\b/}end:{include:"End"}color:"command"contains: [
+                {start:{include:"Sele"}end:{include:"End"}color:"sub"contains: [
+                    {match: /\S/, 0: "error"}
+                ]}
+                {match: /\S/, 0: "error"}
+            ]}
+            {start:{match:/\b(list)\b/}end:{include:"End"}color:"command"contains: [
+                {match: /\S/, 0: "error"}
+            ]}
+            {start:{match:/\b(locate)\b/}end:{include:"End"}color:"command"contains: [
+                {start:{match:/\b(biome)\b/}end:{include:"End"}color:"sub"contains: [
+                    {start:{include:"ID"}end:{include:"End"}color:"id"contains: [
+                        {match: /\S/, 0: "error"}
+                    ]}
+                    {match: /\S/, 0: "error"}
+                ]}
+                {start:{match:/\b(structure)\b/}end:{include:"End"}color:"sub"contains: [
+                    {start:{include:"ID"}end:{include:"End"}color:"id"contains: [
+                        {start:{match:/\b(true|false)\b/}end:{include:"End"}color:"opt"contains: [
+                            {match: /\S/, 0: "error"}
+                        ]}
+                        {match: /\S/, 0: "error"}
+                    ]}
+                    {match: /\S/, 0: "error"}
+                ]}
+                {start:{include:"ID"}end:{include:"End"}color:"id"contains: [
+                    {match: /\S/, 0: "error"}
+                ]}
+                {match: /\S/, 0: "error"}
+            ]}
+            {start:{match:/\b(loot)\b/}end:{include:"End"}color:"command"contains: [
+                {start:{match:/\b(give)\b/}end:{include:"End"}color:"sub"contains: [
+                    {start:{include:"Sele"}end:{include:"End"}color:"sub"contains: [
+                        {include: "Command_Loot"}
+                    ]}
+                    {match: /\S/, 0: "error"}
+                ]}
+                {start:{match:/\b(insert)\b/}end:{include:"End"}color:"sub"contains: [
+                    {start:{match:include("Position")}end:{include:"End"}color:"number"contains: [
+                        {include: "Command_Loot"}
+                    ]}
+                    {match: /\S/, 0: "error"}
+                ]}
+                {start:{match:/\b(spawn)\b/}end:{include:"End"}color:"sub"contains: [
+                    {start:{match:include("Position")}end:{include:"End"}color:"number"contains: [
+                        {include: "Command_Loot"}
+                    ]}
+                    {match: /\S/, 0: "error"}
+                ]}
+                {start:{match:/\b(replace)\b/}end:{include:"End"}color:"sub"contains: [
+                    {start:{match:/\b(block)\b/}end:{include:"End"}color:"sub"contains: [
+                        {start:{match:include("Position")}end:{include:"End"}color:"number"contains: [
+                            {start:{match:/\b(slot.container)\b/}end:{include:"End"}color:"id"contains: [
+                                {start:{match:include("Int")}end:{include:"End"}color:"number"contains: [
+                                    {start:{match:include("Int")}end:{include:"End"}color:"number"contains: [
+                                        {include: "Command_Loot"}
+                                    ]}
+                                    {include: "Command_Loot"}
+                                ]}
+                                {match: /\S/, 0: "error"}
+                            ]}
+                            {match: /\S/, 0: "error"}
+                        ]}
+                        {match: /\S/, 0: "error"}
+                    ]}
+                    {start:{match:/\b(entity)\b/}end:{include:"End"}color:"sub"contains: [
+                        {start:{include:"Sele"}end:{include:"End"}color:"sub"contains: [
+                            {start:{include:"ID"}end:{include:"End"}color:"id"contains: [
+                                {start:{match:include("Int")}end:{include:"End"}color:"number"contains: [
+                                    {start:{match:include("Int")}end:{include:"End"}color:"number"contains: [
+                                        {include: "Command_Loot"}
+                                    ]}
+                                    {include: "Command_Loot"}
+                                ]}
+                                {match: /\S/, 0: "error"}
+                            ]}
+                            {match: /\S/, 0: "error"}
+                        ]}
+                        {match: /\S/, 0: "error"}
+                    ]}
+                    {match: /\S/, 0: "error"}
+                ]}
+                {match: /\S/, 0: "error"}
+            ]}
+            {start:{match:/\b(me)\b/}end:{include:"End"}color:"command"contains: [
+                {start:{include: "AnyString"}end:{include:"End"}color:"command"contains: [
+                    {match: /\S/, 0: "error"}
+                ]}
+                {match: /\S/, 0: "error"}
+            ]}
+            {start:{match:/\b(mobevent)\b/}end:{include:"End"}color:"command"contains: [
+                {start:{include:"ID"}end:{include:"End"}color:"id"contains: [
+                    {start:{match:/\b(true|false)\b/}end:{include:"End"}color:"opt"contains: [
+                        {match: /\S/, 0: "error"}
+                    ]}
+                    {match: /\S/, 0: "error"}
+                ]}
+                {match: /\S/, 0: "error"}
+            ]}
+            {start:{match:/\b(tell|msg|w)\b/}end:{include:"End"}color:"command"contains: [
+                {start:{include:"Sele"}end:{include:"End"}color:"sub"contains: [
+                    {start:{include: "AnyString"}end:{include:"End"}color:"string"contains: [
+                        //{match: /\S/, 0: "error"}
+                    ]}
+                    {match: /\S/, 0: "error"}
+                ]}
+                {match: /\S/, 0: "error"}
+            ]}
+            {start:{match:/\b(music)\b/}end:{include:"End"}color:"command"contains: [
+                {start:{match:/\b(play|queue)\b/}end:{include:"End"}color:"sub"contains: [
+                    {start:{include:"ID"}end:{include:"End"}color:"id"contains: [
+                        {start:{match:include("Float")}end:{include:"End"}color:"number"contains: [
+                            {start:{match:include("Float")}end:{include:"End"}color:"number"contains: [
+                                {start:{match:/\b(play_once|loop)\b/}end:{include:"End"}color:"sub"contains: [
+                                    {match: /\S/, 0: "error"}
+                                ]}
+                                {match: /\S/, 0: "error"}
+                            ]}
+                            {match: /\S/, 0: "error"}
+                        ]}
+                        {match: /\S/, 0: "error"}
+                    ]}
+                    {match: /\S/, 0: "error"}
+                ]}
+                {start:{match:/\b(stop)\b/}end:{include:"End"}color:"sub"contains: [
+                    {start:{match:include("Float")}end:{include:"End"}color:"number"contains: [
+                        {match: /\S/, 0: "error"}
+                    ]}
+                    {match: /\S/, 0: "error"}
+                ]}
+                {start:{match:/\b(volume)\b/}end:{include:"End"}color:"sub"contains: [
+                    {start:{match:include("Float")}end:{include:"End"}color:"number"contains: [
+                        {match: /\S/, 0: "error"}
+                    ]}
+                    {match: /\S/, 0: "error"}
+                ]}
+                {match: /\S/, 0: "error"}
+            ]}
+            {start:{match:/\b(particle)\b/}end:{include:"End"}color:"command"contains: [
+                {start:{include:"ID"}end:{include:"End"}color:"id"contains: [
+                    {start:{match:include("Position")}end:{include:"End"}color:"number"contains: [
+                        {match: /\S/, 0: "error"}
+                    ]}
+                    {match: /\S/, 0: "error"}
+                ]}
+                {match: /\S/, 0: "error"}
+            ]}
+            {start:{match:/\b(playanimation)\b/}end:{include:"End"}color:"command"contains: [
+                {start:{include:"Sele"}end:{include:"End"}color:"sub"contains: [
+                    {start:{include:"ID"}end:{include:"End"}color:"id"contains: [
+                        {start:{include:"ID"}end:{include:"End"}color:"id"contains: [
+                            {start:{match:include("Float")}end:{include:"End"}color:"number"contains: [
+                                {start:{include:"ID"}end:{include:"End"}color:"id"contains: [
+                                    {start:{include:"ID"}end:{include:"End"}color:"id"contains: [
+                                        {match: /\S/, 0: "error"}
+                                    ]}
+                                    {match: /\S/, 0: "error"}
+                                ]}
+                                {match: /\S/, 0: "error"}
+                            ]}
+                            {match: /\S/, 0: "error"}
+                        ]}
+                        {match: /\S/, 0: "error"}
+                    ]}
+                    {match: /\S/, 0: "error"}
+                ]}
+                {match: /\S/, 0: "error"}
+            ]}
+            {start:{match:/\b(playsound)\b/}end:{include:"End"}color:"command"contains: [
+                {start:{include:"ID"}end:{include:"End"}color:"id"contains: [
+                    {start:{include:"Sele"}end:{include:"End"}color:"sub"contains: [
+                        {start:{match:include("Position")}end:{include:"End"}color:"number"contains: [
+                            {start:{match:include("Float")}end:{include:"End"}color:"number"contains: [
+                                {start:{match:include("Float")}end:{include:"End"}color:"number"contains: [
+                                    {start:{match:include("Float")}end:{include:"End"}color:"number"contains: [
+                                        {match: /\S/, 0: "error"}
+                                    ]}
+                                    {match: /\S/, 0: "error"}
+                                ]}
+                                {match: /\S/, 0: "error"}
+                            ]}
+                            {match: /\S/, 0: "error"}
+                        ]}
+                        {match: /\S/, 0: "error"}
+                    ]}
+                    {match: /\S/, 0: "error"}
+                ]}
+                {match: /\S/, 0: "error"}
+            ]}
+            {start:{match:/\b(recipe)\b/}end:{include:"End"}color:"command"contains: [
+                {start:{match:/\b(give|take)\b/}end:{include:"End"}color:"sub"contains: [
+                    {start:{include:"Sele"}end:{include:"End"}color:"sub"contains: [
+                        {start:{include:"ID"}end:{include:"End"}color:"id"contains: [
+                            {match: /\S/, 0: "error"}
+                        ]}
+                        {match: /\S/, 0: "error"}
+                    ]}
+                    {match: /\S/, 0: "error"}
+                ]}
+                {match: /\S/, 0: "error"}
+            ]}
+            {start:{match:/\b(replaceitem)\b/}end:{include:"End"}color:"command"contains: [
+                {start:{match:/\b(block)\b/}end:{include:"End"}color:"sub"contains: [
+                    {start:{match:include("Position")}end:{include:"End"}color:"number"contains: [
+                        {start:{match:/\b(slot.container)\b/}end:{include:"End"}color:"sub"contains: [
+                            {start:{match:include("Int")}end:{include:"End"}color:"number"contains: [
+                                {start:{match:/\b(keep|destroy)\b/}end:{include:"End"}color:"sub"contains: [
+                                    {include: "Command_Replaceitem"}
+                                    {match: /\S/, 0: "error"}
+                                ]}
+                                {include: "Command_Replaceitem"}
+                                {match: /\S/, 0: "error"}
+                            ]}
+                            {match: /\S/, 0: "error"}
+                        ]}
+                        {match: /\S/, 0: "error"}
+                    ]}
+                    {match: /\S/, 0: "error"}
+                ]}
+                {start:{match:/\b(entity)\b/}end:{include:"End"}color:"sub"contains: [
+                    {start:{include:"Sele"}end:{include:"End"}color:"sub"contains: [
+                        {start:{include:"ID"}end:{include:"End"}color:"id"contains: [
+                            {start:{match:include("Int")}end:{include:"End"}color:"number"contains: [
+                                {start:{match:/\b(keep|destroy)\b/}end:{include:"End"}color:"sub"contains: [
+                                    {include: "Command_Replaceitem"}
+                                    {match: /\S/, 0: "error"}
+                                ]}
+                                {include: "Command_Replaceitem"}
+                                {match: /\S/, 0: "error"}
+                            ]}
+                            {match: /\S/, 0: "error"}
+                        ]}
+                        {match: /\S/, 0: "error"}
+                    ]}
+                    {match: /\S/, 0: "error"}
+                ]}
+                {match: /\S/, 0: "error"}
+            ]}
+            {start:{match:/\b(ride)\b/}end:{include:"End"}color:"command"contains: [
+                {start:{include:"Sele"}end:{include:"End"}color:"sub"contains: [
+                    {start:{match:/\b(start_riding)\b/}end:{include:"End"}color:"sub"contains: [
+                        {start:{include:"Sele"}end:{include:"End"}color:"sub"contains: [
+                            {start:{match:/\b(teleport_ride|teleport_rider)\b/}end:{include:"End"}color:"sub"contains: [
+                                {start:{match:/\b(if_group_fits|until_full)\b/}end:{include:"End"}color:"sub"contains: [
+                                    {match: /\S/, 0: "error"}
+                                ]}
+                                {match: /\S/, 0: "error"}
+                            ]}
+                            {match: /\S/, 0: "error"}
+                        ]}
+                        {match: /\S/, 0: "error"}
+                    ]}
+                    {start:{match:/\b(evict_riders|stop_riding)\b/}end:{include:"End"}color:"sub"contains: [
+                        {match: /\S/, 0: "error"}
+                    ]}
+                    {start:{match:/\b(summon_rider)\b/}end:{include:"End"}color:"sub"contains: [
+                        {start:{include:"ID"}end:{include:"End"}color:"id"contains: [
+                            {start:{include:"ID"}end:{include:"End"}color:"id"contains: [
+                                {start:{include:"ID"}end:{include:"End"}color:"id"contains: [
+                                    {match: /\S/, 0: "error"}
+                                ]}
+                                {match: /\S/, 0: "error"}
+                            ]}
+                            {match: /\S/, 0: "error"}
+                        ]}
+                        {match: /\S/, 0: "error"}
+                    ]}
+                    {start:{match:/\b(summon_ride)\b/}end:{include:"End"}color:"sub"contains: [
+                        {start:{include:"ID"}end:{include:"End"}color:"id"contains: [
+                            {start:{match:/\b(no_ride_change|reassign_rides|skip_riders)\b/}end:{include:"End"}color:"sub"contains: [
+                                {start:{include:"ID"}end:{include:"End"}color:"id"contains: [
+                                    {start:{include:"ID"}end:{include:"End"}color:"id"contains: [
+                                        {match: /\S/, 0: "error"}
+                                    ]}
+                                    {match: /\S/, 0: "error"}
+                                ]}
+                                {match: /\S/, 0: "error"}
+                            ]}
+                            {match: /\S/, 0: "error"}
+                        ]}
+                        {match: /\S/, 0: "error"}
+                    ]}
+                    {match: /\S/, 0: "error"}
+                ]}
+                {match: /\S/, 0: "error"}
+            ]}
+            {start:{match:/\b(schedule)\b/}end:{include:"End"}color:"command"contains: [
+                {start:{match:/\b(on_area_loaded)\b/}end:{include:"End"}color:"sub"contains: [
+                    {start:{match:/\b(add)\b/}end:{include:"End"}color:"sub"contains: [
+                        {start:{match:include("Position")}end:{include:"End"}color:"number"contains: [
+                            {start:{match:include("Position")}end:{include:"End"}color:"number"contains: [
+                                {start:{include:"ID"}end:{include:"End"}color:"id"contains: [
+                                    {match: /\S/, 0: "error"}
+                                ]}
+                                {match: /\S/, 0: "error"}
+                            ]}
+                            {match: /\S/, 0: "error"}
+                        ]}
+                        {start:{match:/\b(circle)\b/}end:{include:"End"}color:"sub"contains: [
+                            {start:{match:include("Position")}end:{include:"End"}color:"number"contains: [
+                                {start:{match:include("Int")}end:{include:"End"}color:"number"contains: [
+                                    {start:{include:"ID"}end:{include:"End"}color:"id"contains: [
+                                        {match: /\S/, 0: "error"}
+                                    ]}
+                                    {match: /\S/, 0: "error"}
+                                ]}
+                                {match: /\S/, 0: "error"}
+                            ]}
+                            {match: /\S/, 0: "error"}
+                        ]}
+                        {start:{match:/\b(tickingarea)\b/}end:{include:"End"}color:"sub"contains: [
+                            {start:{include:"String"}end:{include:"End"}color:"string"contains: [
+                                {start:{include:"ID"}end:{include:"End"}color:"id"contains: [
+                                    {match: /\S/, 0: "error"}
+                                ]}
+                                {match: /\S/, 0: "error"}
+                            ]}
+                            {match: /\S/, 0: "error"}
+                        ]}
+                        {match: /\S/, 0: "error"}
+                    ]}
+                    {match: /\S/, 0: "error"}
+                ]}
+                {match: /\S/, 0: "error"}
+            ]}
+            {start:{match:/\b(scoreboard)\b/}end:{include:"End"}color:"command"contains: [
+                {start:{match:/\b(objectives)\b/}end:{include:"End"}color:"sub"contains: [
+                    {start:{match:/\b(add)\b/}end:{include:"End"}color:"sub"contains: [
+                        {start:{include:"String"}end:{include:"End"}color:"string"contains: [
+                            {start:{match:/\b(dummy)\b/}end:{include:"End"}color:"sub"contains: [
+                                {start:{include:"String"}end:{include:"End"}color:"string"contains: [
+                                    {match: /\S/, 0: "error"}
+                                ]}
+                                {match: /\S/, 0: "error"}
+                            ]}
+                            {match: /\S/, 0: "error"}
+                        ]}
+                        {match: /\S/, 0: "error"}
+                    ]}
+                    {start:{match:/\b(list)\b/}end:{include:"End"}color:"sub"contains: [
+                        {match: /\S/, 0: "error"}
+                    ]}
+                    {start:{match:/\b(remove)\b/}end:{include:"End"}color:"sub"contains: [
+                        {start:{include:"String"}end:{include:"End"}color:"string"contains: [
+                            {match: /\S/, 0: "error"}
+                        ]}
+                        {match: /\S/, 0: "error"}
+                    ]}
+                    {start:{match:/\b(setdisplay)\b/}end:{include:"End"}color:"sub"contains: [
+                        {start:{match:/\b(list|sidebar)\b/}end:{include:"End"}color:"sub"contains: [
+                            {start:{include:"String"}end:{include:"End"}color:"string"contains: [
+                                {start:{match:/\b(ascending|descending)\b/}end:{include:"End"}color:"sub"contains: [
+                                    {match: /\S/, 0: "error"}
+                                ]}
+                                {match: /\S/, 0: "error"}
+                            ]}
+                            {match: /\S/, 0: "error"}
+                        ]}
+                        {start:{match:/\b(belowname)\b/}end:{include:"End"}color:"sub"contains: [
+                            {start:{include:"String"}end:{include:"End"}color:"string"contains: [
+                                {match: /\S/, 0: "error"}
+                            ]}
+                            {match: /\S/, 0: "error"}
+                        ]}
+                        {match: /\S/, 0: "error"}
+                    ]}
+                    {match: /\S/, 0: "error"}
+                ]}
+                {start:{match:/\b(players)\b/}end:{include:"End"}color:"sub"contains: [
+                    {start:{match:/\b(set|add|remove)\b/}end:{include:"End"}color:"sub"contains: [
+                        {start:{include: "ScoreEntity"}end:{include:"End"}color:"sele"contains: [
+                            {start:{include:"String"}end:{include:"End"}color:"string"contains: [
+                                {start:{match:include("Int")}end:{include:"End"}color:"number"contains: [
+                                    {match: /\S/, 0: "error"}
+                                ]}
+                                {match: /\S/, 0: "error"}
+                            ]}
+                            {match: /\S/, 0: "error"}
+                        ]}
+                        {match: /\S/, 0: "error"}
+                    ]}
+                    {start:{match:/\b(list)\b/}end:{include:"End"}color:"sub"contains: [
+                        {start:{include: "ScoreEntity"}end:{include:"End"}color:"command"contains: [
+                            {match: /\S/, 0: "error"}
+                        ]}
+                        {match: /\S/, 0: "error"}
+                    ]}
+                    {start:{match:/\b(operation)\b/}end:{include:"End"}color:"sub"contains: [
+                        {start:{include: "ScoreEntity"}end:{include:"End"}color:"command"contains: [
+                            {start:{include:"String"}end:{include:"End"}color:"string"contains: [
+                                {start:{match:/(([\+\-\*\/%]?\=)|\<|(\>\<)|\>)/}end:{include:"End"}color:"opt"contains: [
+                                    {start:{include: "ScoreEntity"}end:{include:"End"}color:"command"contains: [
+                                        {start:{include:"String"}end:{include:"End"}color:"string"contains: [
+                                            {match: /\S/, 0: "error"}
+                                        ]}
+                                        {match: /\S/, 0: "error"}
+                                    ]}
+                                    {match: /\S/, 0: "error"}
+                                ]}
+                                {match: /\S/, 0: "error"}
+                            ]}
+                            {match: /\S/, 0: "error"}
+                        ]}
+                        {match: /\S/, 0: "error"}
+                    ]}
+                    {start:{match:/\b(random)\b/}end:{include:"End"}color:"sub"contains: [
+                        {start:{include: "ScoreEntity"}end:{include:"End"}color:"command"contains: [
+                            {start:{include:"String"}end:{include:"End"}color:"string"contains: [
+                                {start:{match:include("Int")}end:{include:"End"}color:"number"contains: [
+                                    {start:{match:include("Int")}end:{include:"End"}color:"number"contains: [
+                                        {match: /\S/, 0: "error"}
+                                    ]}
+                                    {match: /\S/, 0: "error"}
+                                ]}
+                                {match: /\S/, 0: "error"}
+                            ]}
+                            {match: /\S/, 0: "error"}
+                        ]}
+                        {match: /\S/, 0: "error"}
+                    ]}
+                    {start:{match:/\b(reset)\b/}end:{include:"End"}color:"sub"contains: [
+                        {start:{include: "ScoreEntity"}end:{include:"End"}color:"command"contains: [
+                            {start:{include:"String"}end:{include:"End"}color:"string"contains: [
+                                {match: /\S/, 0: "error"}
+                            ]}
+                            {match: /\S/, 0: "error"}
+                        ]}
+                        {match: /\S/, 0: "error"}
+                    ]}
+                    {start:{match:/\b(test)\b/}end:{include:"End"}color:"sub"contains: [
+                        {start:{include: "ScoreEntity"}end:{include:"End"}color:"command"contains: [
+                            {start:{include:"String"}end:{include:"End"}color:"string"contains: [
+                                {start:{match:include("Int")}end:{include:"End"}color:"number"contains: [
+                                    {start:{match:include("Int")}end:{include:"End"}color:"number"contains: [
+                                        {match: /\S/, 0: "error"}
+                                    ]}
+                                    {start:{match:/\*/}end:{include:"End"}color:"opt"contains: [
+                                        {match: /\S/, 0: "error"}
+                                    ]}
+                                    {match: /\S/, 0: "error"}
+                                ]}
+                                {start:{match:/\*/}end:{include:"End"}color:"opt"contains: [
+                                    {start:{match:include("Int")}end:{include:"End"}color:"number"contains: [
+                                        {match: /\S/, 0: "error"}
+                                    ]}
+                                    {start:{match:/\*/}end:{include:"End"}color:"opt"contains: [
+                                        {match: /\S/, 0: "error"}
+                                    ]}
+                                    {match: /\S/, 0: "error"}
+                                ]}
+                                {match: /\S/, 0: "error"}
+                            ]}
+                            {match: /\S/, 0: "error"}
+                        ]}
+                        {match: /\S/, 0: "error"}
+                    ]}
+                    {match: /\S/, 0: "error"}
+                ]}
+                {match: /\S/, 0: "error"}
+            ]}
+            {start:{match:/\b(script)\b/}end:{include:"End"}color:"command"contains: [
+                {start:{match:/\b(debugger)\b/}end:{include:"End"}color:"sub"contains: [
+                    {start:{match:/\b(close)\b/}end:{include:"End"}color:"sub"contains: [
+                        {match: /\S/, 0: "error"}
+                    ]}
+                    {start:{match:/\b(connect)\b/}end:{include:"End"}color:"sub"contains: [
+                        {start:{match:/\\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}:\d{1,5}/}end:{include:"End"}color:"number"contains: [
+                            {start:{match:include("Int")}end:{include:"End"}color:"number"contains: [
+                                {match: /\S/, 0: "error"}
+                            ]}
+                            {match: /\S/, 0: "error"}
+                        ]}
+                        {match: /\S/, 0: "error"}
+                    ]}
+                    {start:{match:/\b(listen)\b/}end:{include:"End"}color:"sub"contains: [
+                        {start:{match:include("Int")}end:{include:"End"}color:"number"contains: [
+                            {match: /\S/, 0: "error"}
+                        ]}
+                        {match: /\S/, 0: "error"}
+                    ]}
+                    {match: /\S/, 0: "error"}
+                ]}
+                {start:{match:/\b(profiler)\b/}end:{include:"End"}color:"sub"contains: [
+                    {start:{match:/\b(start|stop)\b/}end:{include:"End"}color:"sub"contains: [
+                        {match: /\S/, 0: "error"}
+                    ]}
+                    {match: /\S/, 0: "error"}
+                ]}
+                {start:{match:/\b(watchdog)\b/}end:{include:"End"}color:"sub"contains: [
+                    {start:{match:/\b(exportstats)\b/}end:{include:"End"}color:"sub"contains: [
+                        {match: /\S/, 0: "error"}
+                    ]}
+                    {match: /\S/, 0: "error"}
+                ]}
+                {match: /\S/, 0: "error"}
+            ]}
+            {start:{match:/\b(scriptevent)\b/}end:{include:"End"}color:"command"contains: [
+                {start:{include:"String"}end:{include:"End"}color:"sub"contains: [
+                    {start:{include:"AnyString"}end:{include:"End"}color:"sub"contains: [
+                        {match: /\S/, 0: "error"}
+                    ]}
+                    {match: /\S/, 0: "error"}
+                ]}
+                {match: /\S/, 0: "error"}
+            ]}
+            {start:{match:/\b(setmaxplayers)\b/}end:{include:"End"}color:"command"contains: [
+                {start:{match:include("Int")}end:{include:"End"}color:"number"contains: [
+                    {match: /\S/, 0: "error"}
+                ]}
+                {match: /\S/, 0: "error"}
+            ]}
+            {start:{match:/\b(setworldspawn)\b/}end:{include:"End"}color:"command"contains: [
+                {start:{match:include("Position")}end:{include:"End"}color:"number"contains: [
+                    {match: /\S/, 0: "error"}
+                ]}
+                {match: /\S/, 0: "error"}
+            ]}
+            {start:{match:/\b(spawnpoint)\b/}end:{include:"End"}color:"command"contains: [
+                {start:{include:"Sele"}end:{include:"End"}color:"sub"contains: [
+                    {start:{match:include("Position")}end:{include:"End"}color:"number"contains: [
+                        {match: /\S/, 0: "error"}
+                    ]}
+                    {match: /\S/, 0: "error"}
+                ]}
+                {match: /\S/, 0: "error"}
+            ]}
+            {start:{match:/\b(spreadplayers)\b/}end:{include:"End"}color:"command"contains: [
+                {start:{match: include("Rot")}end:{include:"End"}color:"number"contains: [
+                    {start:{match:include("Float")}end:{include:"End"}color:"number"contains: [
+                        {start:{match:include("Float")}end:{include:"End"}color:"number"contains: [
+                            {start:{include:"Sele"}end:{include:"End"}color:"sub"contains: [
+                                {match: /\S/, 0: "error"}
+                            ]}
+                            {match: /\S/, 0: "error"}
+                        ]}
+                        {match: /\S/, 0: "error"}
+                    ]}
+                    {match: /\S/, 0: "error"}
+                ]}
+                {match: /\S/, 0: "error"}
+            ]}
+            {start:{match:/\b(stopsound)\b/}end:{include:"End"}color:"command"contains: [
+                {start:{include:"Sele"}end:{include:"End"}color:"sub"contains: [
+                    {start:{include:"ID"}end:{include:"End"}color:"id"contains: [
+                        {match: /\S/, 0: "error"}
+                    ]}
+                    {match: /\S/, 0: "error"}
+                ]}
+                {match: /\S/, 0: "error"}
+            ]}
+            {start:{match:/\b(structure)\b/}end:{include:"End"}color:"command"contains: [
+                {start:{match:/\b(save)\b/}end:{include:"End"}color:"sub"contains: [
+                    {start:{include:"String"}end:{include:"End"}color:"string"contains: [
+                        {start:{match:include("Position")}end:{include:"End"}color:"number"contains: [
+                            {start:{match:include("Position")}end:{include:"End"}color:"number"contains: [
+                                {start:{match:/\b(memory|disk)\b/}end:{include:"End"}color:"sub"contains: [
+                                    {match: /\S/, 0: "error"}
+                                ]}
+                                {start:{match:/\b(true|false)\b/}end:{include:"End"}color:"opt"contains: [
+                                    {start:{match:/\b(memory|disk)\b/}end:{include:"End"}color:"sub"contains: [
+                                        {start:{match:/\b(true|false)\b/}end:{include:"End"}color:"opt"contains: [
+                                            {match: /\S/, 0: "error"}
+                                        ]}
+                                        {match: /\S/, 0: "error"}
+                                    ]}
+                                    {match: /\S/, 0: "error"}
+                                ]}
+                                {match: /\S/, 0: "error"}
+                            ]}
+                            {match: /\S/, 0: "error"}
+                        ]}
+                        {match: /\S/, 0: "error"}
+                    ]}
+                    {match: /\S/, 0: "error"}
+                ]}
+                {start:{match:/\b(load)\b/}end:{include:"End"}color:"sub"contains: [
+                    {start:{include:"String"}end:{include:"End"}color:"string"contains: [
+                        {start:{match:include("Position")}end:{include:"End"}color:"number"contains: [
+                            {start:{match:/\b(0_degrees|90_degrees|180_degrees|270_degrees)\b/}end:{include:"End"}color:"sub"contains: [
+                                {start:{match:/\b(none|x|z|xz)\b/}end:{include:"End"}color:"sub"contains: [
+                                    {start:{match:/\b(block_by_block|layer_by_layer)\b/}end:{include:"End"}color:"sub"contains: [
+                                        {start:{match:include("Float")}end:{include:"End"}color:"number"contains: [
+                                            {include: "Command_Structure"}
+                                            {match: /\S/, 0: "error"}
+                                        ]}
+                                        {match: /\S/, 0: "error"}
+                                    ]}
+                                    {include: "Command_Structure"}
+                                    {match: /\S/, 0: "error"}
+                                ]}
+                                {match: /\S/, 0: "error"}
+                            ]}
+                            {match: /\S/, 0: "error"}
+                        ]}
+                        {match: /\S/, 0: "error"}
+                    ]}
+                    {match: /\S/, 0: "error"}
+                ]}
+                {start:{match:/\b(delete)\b/}end:{include:"End"}color:"sub"contains: [
+                    {start:{include:"String"}end:{include:"End"}color:"string"contains: [
+                        {match: /\S/, 0: "error"}
+                    ]}
+                    {match: /\S/, 0: "error"}
+                ]}
+                {match: /\S/, 0: "error"}
+            ]}
+            {start:{match:/\b(summon)\b/}end:{include:"End"}color:"command"contains: [
+                {start:{include:"ID"}end:{include:"End"}color:"id"contains: [
+                    {start:{include:"String"}end:{include:"End"}color:"string"contains: [
+                        {start:{match:include("Position")}end:{include:"End"}color:"number"contains: [
+                        ]}
+                    ]}
+                    {start:{match:include("Position")}end:{include:"End"}color:"number"contains: [
+                        {start:{match: include("Rot")}end:{include:"End"}color:"number"contains: [
+                            {include: "Command_Summon"}
+                        ]}
+                        {start:{match:/\b(facing)\b/}end:{include:"End"}color:"sub"contains: [
+                            {start:{include:"Sele"}end:{include:"End"}color:"sub"contains: [
+                                {include: "Command_Summon"}
+                            ]}
+                            {start:{match:include("Position")}end:{include:"End"}color:"number"contains: [
+                                {include: "Command_Summon"}
+                            ]}
+                        ]}
+                        {start:{include:"Summon_ID"}end:{include:"End"}color:"id"contains: [
+                            {start:{include:"String"}end:{include:"End"}color:"string"contains: [
+                                {match: /\S/, 0: "error"}
+                            ]}
+                            {match: /\S/, 0: "error"}
+                        ]}
+                        {match: /\S/, 0: "error"}
+                    ]}
+                ]}
+            ]}
+            {start:{match:/\b(tag)\b/}end:{include:"End"}color:"command"contains: [
+                {start:{include:"Sele"}end:{include:"End"}color:"sub"contains: [
+                    {start:{match:/\b(add)\b/}end:{include:"End"}color:"sub"contains: [
+                        {start:{include:"String"}end:{include:"End"}color:"string"contains: [
+                            {match: /\S/, 0: "error"}
+                        ]}
+                        {match: /\S/, 0: "error"}
+                    ]}
+                    {start:{match:/\b(remove)\b/}end:{include:"End"}color:"sub"contains: [
+                        {start:{include:"String"}end:{include:"End"}color:"string"contains: [
+                            {match: /\S/, 0: "error"}
+                        ]}
+                        {match: /\S/, 0: "error"}
+                    ]}
+                    {start:{match:/\b(list)\b/}end:{include:"End"}color:"sub"contains: [
+                        {match: /\S/, 0: "error"}
+                    ]}
+                    {match: /\S/, 0: "error"}
+                ]}
+                {match: /\S/, 0: "error"}
+            ]}
+            {start:{match:/\b(teleport)\b/}end:{include:"End"}color:"command"contains: [
+                {include: "Command_Teleport"}
+            ]}
+            {start:{match:/\b(tp)\b/}end:{include:"End"}color:"command"contains: [
+                {include: "Command_Teleport"}
+            ]}
+            {start:{match:/\b(tickingarea)\b/}end:{include:"End"}color:"command"contains: [
+                {start:{match:/\b(add)\b/}end:{include:"End"}color:"sub"contains: [
+                    {start:{match:include("Position")}end:{include:"End"}color:"number"contains: [
+                        {start:{match:include("Position")}end:{include:"End"}color:"number"contains: [
+                            {start:{include:"String"}end:{include:"End"}color:"string"contains: [
+                                {start:{match:/\b(true|false)\b/}end:{include:"End"}color:"opt"contains: [
+                                    {match: /\S/, 0: "error"}
+                                ]}
+                                {match: /\S/, 0: "error"}
+                            ]}
+                            {match: /\S/, 0: "error"}
+                        ]}
+                        {match: /\S/, 0: "error"}
+                    ]}
+                    {start:{match:/\b(circle)\b/}end:{include:"End"}color:"sub"contains: [
+                        {start:{match:include("Position")}end:{include:"End"}color:"number"contains: [
+                            {start:{match:include("Int")}end:{include:"End"}color:"number"contains: [
+                                {start:{include:"String"}end:{include:"End"}color:"string"contains: [
+                                    {start:{match:/\b(true|false)\b/}end:{include:"End"}color:"opt"contains: [
+                                        {match: /\S/, 0: "error"}
+                                    ]}
+                                    {match: /\S/, 0: "error"}
+                                ]}
+                                {match: /\S/, 0: "error"}
+                            ]}
+                            {match: /\S/, 0: "error"}
+                        ]}
+                        {match: /\S/, 0: "error"}
+                    ]}
+                    {match: /\S/, 0: "error"}
+                ]}
+                {start:{match:/\b(remove)\b/}end:{include:"End"}color:"sub"contains: [
+                    {start:{match:include("Position")}end:{include:"End"}color:"number"contains: [
+                        {match: /\S/, 0: "error"}
+                    ]}
+                    {start:{include:"String"}end:{include:"End"}color:"string"contains: [
+                        {match: /\S/, 0: "error"}
+                    ]}
+                    {match: /\S/, 0: "error"}
+                ]}
+                {start:{match:/\b(remove_all)\b/}end:{include:"End"}color:"sub"contains: [
+                    {match: /\S/, 0: "error"}
+                ]}
+                {start:{match:/\b(preload)\b/}end:{include:"End"}color:"sub"contains: [
+                    {start:{match:include("Position")}end:{include:"End"}color:"number"contains: [
+                        {start:{match:/\b(true|false)\b/}end:{include:"End"}color:"opt"contains: [
+                            {match: /\S/, 0: "error"}
+                        ]}
+                        {match: /\S/, 0: "error"}
+                     ]}
+                    {start:{include:"String"}end:{include:"End"}color:"string"contains: [
+                        {start:{match:/\b(true|false)\b/}end:{include:"End"}color:"opt"contains: [
+                            {match: /\S/, 0: "error"}
+                        ]}
+                        {match: /\S/, 0: "error"}
+                    ]}
+                    {match: /\S/, 0: "error"}
+                ]}
+                {start:{match:/\b(list)\b/}end:{include:"End"}color:"sub"contains: [
+                    {start:{match:/\b(all-dimensions)\b/}end:{include:"End"}color:"sub"contains: [
+                        {match: /\S/, 0: "error"}
+                    ]}
+                    {match: /\S/, 0: "error"}
+                ]}
+                {match: /\S/, 0: "error"}
+            ]}
+            {start:{match:/\b(time)\b/}end:{include:"End"}color:"command"contains: [
+                {start:{match:/\b(add)\b/}end:{include:"End"}color:"sub"contains: [
+                    {start:{match:include("Int")}end:{include:"End"}color:"number"contains: [
+                        {match: /\S/, 0: "error"}
+                    ]}
+                    {match: /\S/, 0: "error"}
+                ]}
+                {start:{match:/\b(query)\b/}end:{include:"End"}color:"sub"contains: [
+                    {start:{match:/\b(daytime|gametime|day)\b/}end:{include:"End"}color:"sub"contains: [
+                        {match: /\S/, 0: "error"}
+                    ]}
+                    {match: /\S/, 0: "error"}
+                ]}
+                {start:{match:/\b(set)\b/}end:{include:"End"}color:"sub"contains: [
+                    {start:{match:/\b(day|noon|sunrise|sunset|night|midnight)\b/}end:{include:"End"}color:"sub"contains: [
+                        {match: /\S/, 0: "error"}
+                    ]}
+                    {start:{match:include("Int")}end:{include:"End"}color:"number"contains: [
+                        {match: /\S/, 0: "error"}
+                    ]}
+                    {match: /\S/, 0: "error"}
+                ]}
+                {match: /\S/, 0: "error"}
+            ]}
+            {start:{match:/\b(title)\b/}end:{include:"End"}color:"command"contains: [
+                {start:{include:"Sele"}end:{include:"End"}color:"sub"contains: [
+                    {include: "Command_Title"}
+                    {start:{match:/\b(title|subtitle|actionbar)\b/}end:{include:"End"}color:"sub"contains: [
+                        {start:{include: "AnyString"}end:{include:"End"}color:"string"contains: [
+                            // {match: /\S/, 0: "error"}
+                        ]}
+                        {match: /\S/, 0: "error"}
+                    ]}
+                    {match: /\S/, 0: "error"}
+                ]}
+                {match: /\S/, 0: "error"}
+            ]}
+            {start:{match:/\b(titleraw)\b/}end:{include:"End"}color:"command"contains: [
+                {start:{include:"Sele"}end:{include:"End"}color:"sub"contains: [
+                    {include: "Command_Title"}
+                    {start:{match:/\b(title|subtitle|actionbar)\b/}end:{include:"End"}color:"sub"contains: [
+                        {start:{include: "json"}end:{include:"End"}color:"sub"contains: [
+                            {match: /\S/, 0: "error"}
+                        ]}
+                        {match: /\S/, 0: "error"}
+                    ]}
+                    {match: /\S/, 0: "error"}
+                ]}
+                {match: /\S/, 0: "error"}
+            ]}
+            {start:{match:/\b(toggledownfall)\b/}end:{include:"End"}color:"command"contains: [
+                {match: /\S/, 0: "error"}
+            ]}
+            {start:{match:/\b(volumearea)\b/}end:{include:"End"}color:"command"contains: [
+                {start:{match:/\b(add)\b/}end:{include:"End"}color:"sub"contains: [
+                    {start:{include:"ID"}end:{include:"End"}color:"id"contains: [
+                        {start:{match:include("Position")}end:{include:"End"}color:"number"contains: [
+                            {start:{match:include("Position")}end:{include:"End"}color:"number"contains: [
+                                {start:{include:"String"}end:{include:"End"}color:"string"contains: [
+                                    {match: /\S/, 0: "error"}
+                                ]}
+                                {match: /\S/, 0: "error"}
+                            ]}
+                            {match: /\S/, 0: "error"}
+                        ]}
+                        {match: /\S/, 0: "error"}
+                    ]}
+                    {match: /\S/, 0: "error"}
+                ]}
+                {start:{match:/\b(list)\b/}end:{include:"End"}color:"sub"contains: [
+                    {start:{match:/\b(all-dimensions)\b/}end:{include:"End"}color:"sub"contains: [
+                        {match: /\S/, 0: "error"}
+                    ]}
+                    {match: /\S/, 0: "error"}
+                ]}
+                {start:{match:/\b(remove_all)\b/}end:{include:"End"}color:"sub"contains: [
+                    {match: /\S/, 0: "error"}
+                ]}
+                {start:{match:/\b(remove)\b/}end:{include:"End"}color:"sub"contains: [
+                    {start:{match:include("Position")}end:{include:"End"}color:"number"contains: [
+                        {match: /\S/, 0: "error"}
+                    ]}
+                    {start:{include:"String"}end:{include:"End"}color:"string"contains: [
+                        {match: /\S/, 0: "error"}
+                    ]}
+                    {match: /\S/, 0: "error"}
+                ]}
+                {match: /\S/, 0: "error"}
+            ]}
+            {start:{match:/\b(weather)\b/}end:{include:"End"}color:"command"contains: [
+                {start:{match:/\b(clear|rain|thunder)\b/}end:{include:"End"}color:"sub"contains: [
+                    {start:{match:include("Int")}end:{include:"End"}color:"number"contains: [
+                        {match: /\S/, 0: "error"}
+                    ]}
+                    {match: /\S/, 0: "error"}
+                ]}
+                {start:{match:/\b(query)\b/}end:{include:"End"}color:"sub"contains: [
+                    {match: /\S/, 0: "error"}
+                ]}
+                {match: /\S/, 0: "error"}
+            ]}
+            {start:{match:/\b(xp)\b/}end:{include:"End"}color:"command"contains: [
+                {start:{match:include("Int")+/L?/}end:{include:"End"}color:"number"contains: [
+                    {start:{include:"Sele"}end:{include:"End"}color:"sub"contains: [
+                        {match: /\S/, 0: "error"}
+                    ]}
+                    {match: /\S/, 0: "error"}
+                ]}
+                {start:{match:include("Int")}end:{include:"End"}color:"number"contains: [
+                    {start:{include:"Sele"}end:{include:"End"}color:"sub"contains: [
+                        {match: /\S/, 0: "error"}
+                    ]}
+                    {match: /\S/, 0: "error"}
+                ]}
+                {match: /\S/, 0: "error"}
+            ]}
+            {start:{match:/\b(execute)\b/}end:{include:"End"}color:"command"contains: [
+                {include: "Command_Execute"}
+                {start:{include:"Sele"}end:{include:"End"}color:"sub"contains: [
+                    {start:{match:include("Position")}end:{include:"End"}color:"number"contains: [
+                        {start:{match:/\b(detect)\b/}end:{include:"End"}color:"sub"contains: [
+                            {start:{match:include("Position")}end:{include:"End"}color:"number"contains: [
+                                {start:{include:"ID"}end:{include:"End"}color:"id"contains: [
+                                    {start:{match:include("Int")}end:{include:"End"}color:"number"contains: [
+                                        {include: "Command_Tree"}
+                                        {match: /\S/, 0: "error"}
+                                    ]}
+                                    {match: /\S/, 0: "error"}
+                                ]}
+                                {match: /\S/, 0: "error"}
+                            ]}
+                            {match: /\S/, 0: "error"}
+                        ]}
+                        {include: "Command_Tree"}
+                        {match: /\S/, 0: "error"}
+                    ]}
+                    {match: /\S/, 0: "error"}
+                ]}
+                {match: /\S/, 0: "error"}
+            ]}
+        ]
+        "Command_Execute": [
+            {start:{match:/ *\b(align)\b/}end:{include:"End"}color:"sub"contains: [
+                {start:{match:/\b(x|y|z|xy|xz|yz|yx|zx|zy|xyz|xzy|yxz|yzx|zxy|zyx)\b/}end:{include:"End"}color:"sub"contains: [
+                    {include: "Command_Execute"}
+                    {match: /\S/, 0: "error"}
+                ]}
+                {match: /\S/, 0: "error"}
+            ]}
+            {start:{match:/ *\b(anchored)\b/}end:{include:"End"}color:"sub"contains: [
+                {start:{match:/\b(eyes|feet)\b/}end:{include:"End"}color:"sub"contains: [
+                    {include: "Command_Execute"}
+                    {match: /\S/, 0: "error"}
+                ]}
+                {match: /\S/, 0: "error"}
+            ]}
+            {start:{match:/ *\b(as|at)\b/}end:{include:"End"}color:"sub"contains: [
+                {start:{include:"Sele"}end:{include:"End"}color:"sub"contains: [
+                    {include: "Command_Execute"}
+                    {match: /\S/, 0: "error"}
+                ]}
+                {match: /\S/, 0: "error"}
+            ]}
+            {start:{match:/ *\b(facing)\b/}end:{include:"End"}color:"sub"contains: [
+                {start:{match:include("Position")}end:{include:"End"}color:"number"contains: [
+                    {include: "Command_Execute"}
+                    {match: /\S/, 0: "error"}
+                ]}
+                {start:{match:/\b(entity)\b/}end:{include:"End"}color:"sub"contains: [
+                    {start:{include:"Sele"}end:{include:"End"}color:"sub"contains: [
+                        {start:{match:/\b(eyes|feet)\b/}end:{include:"End"}color:"sub"contains: [
+                            {include: "Command_Execute"}
+                            {match: /\S/, 0: "error"}
+                        ]}
+                        {match: /\S/, 0: "error"}
+                    ]}
+                    {match: /\S/, 0: "error"}
+                ]}
+                {match: /\S/, 0: "error"}
+            ]}
+            {start:{match:/ *\b(in)\b/}end:{include:"End"}color:"sub"contains: [
+                {start:{match:/\b(overworld|nether|the_end)\b/}end:{include:"End"}color:"sub"contains: [
+                    {include: "Command_Execute"}
+                    {match: /\S/, 0: "error"}
+                ]}
+                {match: /\S/, 0: "error"}
+            ]}
+            {start:{match:/ *\b(positioned)\b/}end:{include:"End"}color:"sub"contains: [
+                {start:{match:include("Position")}end:{include:"End"}color:"number"contains: [
+                    {include: "Command_Execute"}
+                    {match: /\S/, 0: "error"}
+                ]}
+                {start:{match:/\b(as)\b/}end:{include:"End"}color:"sub"contains: [
+                    {start:{include:"Sele"}end:{include:"End"}color:"sub"contains: [
+                        {include: "Command_Execute"}
+                        {match: /\S/, 0: "error"}
+                    ]}
+                    {match: /\S/, 0: "error"}
+                ]}
+                {match: /\S/, 0: "error"}
+            ]}
+            {start:{match:/ *\b(rotated)\b/}end:{include:"End"}color:"sub"contains: [
+                {start:{match: include("Rot")}end:{include:"End"}color:"number"contains: [
+                    {include: "Command_Execute"}
+                    {match: /\S/, 0: "error"}
+                ]}
+                {start:{match:/ *\b(as)\b/}end:{include:"End"}color:"sub"contains: [
+                    {start:{include:"Sele"}end:{include:"End"}color:"sub"contains: [
+                        {include: "Command_Execute"}
+                        {match: /\S/, 0: "error"}
+                    ]}
+                    {match: /\S/, 0: "error"}
+                ]}
+                {match: /\S/, 0: "error"}
+            ]}
+            {start:{match:/ *\b(if|unless)\b/}end:{include:"End"}color:"sub"contains: [
+                {start:{match:/\b(block)\b/}end:{include:"End"}color:"sub"contains: [
+                    {start:{match:include("Position")}end:{include:"End"}color:"number"contains: [
+                        {start:{include:"ID"}end:{include:"End"}color:"id"contains: [
+                            {start:{include: "State"}end:{include:"End"}color:"id"contains: [
+                                {include: "Command_Execute"}
+                                {match: /\S/, 0: "error"}
+                            ]}
+                            {include: "Command_Execute"}
+                            {match: /\S/, 0: "error"}
+                        ]}
+                        {start:{include:"ID"}end:{include:"End"}color:"id"contains: [
+                            {start:{match:include("Int")}end:{include:"End"}color:"number"contains: [
+                                {include: "Command_Execute"}
+                                {match: /\S/, 0: "error"}
+                            ]}
+                            {start:{include: "State"}end:{include:"End"}color:"id"contains: [
+                                {include: "Command_Execute"}
+                                {match: /\S/, 0: "error"}
+                            ]}
+                            {match: /\S/, 0: "error"}
+                        ]}
+                        {match: /\S/, 0: "error"}
+                    ]}
+                    {match: /\S/, 0: "error"}
+                ]}
+                {start:{match:/\b(blocks)\b/}end:{include:"End"}color:"sub"contains: [
+                    {start:{match:include("Position")}end:{include:"End"}color:"number"contains: [
+                        {start:{match:include("Position")}end:{include:"End"}color:"number"contains: [
+                            {start:{match:include("Position")}end:{include:"End"}color:"number"contains: [
+                                {start:{match:/\b(all|masked)\b/}end:{include:"End"}color:"sub"contains: [
+                                    {include: "Command_Execute"}
+                                ]}
+                                {match: /\S/, 0: "error"}
+                            ]}
+                            {match: /\S/, 0: "error"}
+                        ]}
+                        {match: /\S/, 0: "error"}
+                    ]}
+                    {match: /\S/, 0: "error"}
+                ]}
+                {start:{match:/\b(entity)\b/}end:{include:"End"}color:"sub"contains: [
+                    {start:{include:"Sele"}end:{include:"End"}color:"sub"contains: [
+                        {include: "Command_Execute"}
+                        {match: /\S/, 0: "error"}
+                    ]}
+                    {match: /\S/, 0: "error"}
+                ]}
+                {start:{match:/\b(score)\b/}end:{include:"End"}color:"sub"contains: [
+                    {start:{include: "ScoreEntity"}end:{include:"End"}color:"sub"contains: [
+                        {start:{include:"String"}end:{include:"End"}color:"string"contains: [
+                            {start:{match:/<=|>=|>|<|=/}end:{include:"End"}color:"sub"contains: [
+                                {start:{include: "ScoreEntity"}end:{include:"End"}color:"sub"contains: [
+                                    {start:{include:"String"}end:{include:"End"}color:"string"contains: [
+                                        {include: "Command_Execute"}
+                                        {match: /\S/, 0: "error"}
+                                    ]}
+                                    {match: /\S/, 0: "error"}
+                                ]}
+                                {match: /\S/, 0: "error"}
+                            ]}
+                            {start:{match:/\b(matches)\b/}end:{include:"End"}color:"sub"contains: [
+                                {start:{match:include("Ran")}end:{include:"End"}color:"number"contains: [
+                                    {include: "Command_Execute"}
+                                    {match: /\S/, 0: "error"}
+                                ]}
+                                {match: /\S/, 0: "error"}
+                            ]}
+                            {match: /\S/, 0: "error"}
+                        ]}
+                        {match: /\S/, 0: "error"}
+                    ]}
+                    {match: /\S/, 0: "error"}
+                ]}
+                {match: /\S/, 0: "error"}
+            ]}
+            {start:{match:/ *\b(run)\b/}end:{include:"End"}color:"sub"contains: [
+                {include: "Command_Tree"}
+                {match: /\S/, 0: "error"}
+            ]}
+        ]
+    ]
+    contains: [
+        {include:"Command_Tree"}
+    ]
+}
+
+
+
+
