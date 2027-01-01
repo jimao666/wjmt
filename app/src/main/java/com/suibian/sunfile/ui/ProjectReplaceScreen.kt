@@ -109,9 +109,9 @@ internal fun ProjectReplaceScreen(root: File, onClose: () -> Unit) {
                         applying = true
                         job = scope.launch {
                             try {
+                                val worker = currentCoroutineContext()
                                 val applied = withContext(Dispatchers.IO) {
-                                    val batch = ProjectReplace.applySelected(root, chosen, history) { ensureActive() }
-                                    batch
+                                    ProjectReplace.applySelected(root, chosen, history) { !worker.isActive }
                                 }
                                 val batch = applied.result
                                 if (batch.complete) {
