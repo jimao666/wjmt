@@ -101,24 +101,18 @@ internal object SqliteInspector {
 
     /** Exactly one prepared statement; SQL text is never concatenated with parameter values. */
     private fun typedQuery(db: SQLiteDatabase, sql: String, args: List<SqlArg>): android.database.Cursor =
-        db.rawQueryWithFactory({ dbObj, driver, editTable, query ->
-            args.forEachIndexed { index, arg ->
-                when (arg) {
-                    SqlArg.Null -> query.bindNull(index + 1)
-                    is SqlArg.Text -> query.bindString(index + 1, arg.value)
-                    is SqlArg.Integer -> query.bindLong(index + 1, arg.value)
-                    is SqlArg.Real -> { require(arg.value.isFinite()); query.bindDouble(index + 1, arg.value) }
-                    is SqlArg.BlobHex -> {
-                        val hex = arg.value
-                        require(hex.length % 2 == 0 && hex.length <= 2 * MAX_TEXT * 1024 && hex.all { it.digitToIntOrNull(16) != null })
-                        query.bindBlob(index + 1, ByteArray(hex.length / 2) { i -> hex.substring(i * 2, i * 2 + 2).toInt(16).toByte() })
-                    }
-                }
-            }
-            android.database.sqlite.SQLiteCursor(dbObj, driver, editTable.orEmpty(), query)
-        }, sql, emptyArray<String>())
+        db.rawQueryWithFactory(
+            { dbObj, driver, editTable, query ->
+                args.forEachIndexed { index, arg -> bind(query, index + 1, arg) }
+                android.database.sqlite.SQLiteCursor(dbObj, driver, editTable.orEmpty(), query)
+            },
+            sql,
+            emptyArray<String>(),
+            "",
+            null
+        )
 
-    private fun bind(stmt: android.database.sqlite.SQLiteStatement, index: Int, arg: SqlArg) {
+    private fun bind(stmt: android.database.sqlite.SQLiteProgram, index: Int, arg: SqlArg) {
         when (arg) {
             SqlArg.Null -> stmt.bindNull(index)
             is SqlArg.Text -> stmt.bindString(index, arg.value)
