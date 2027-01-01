@@ -14,6 +14,7 @@ import java.io.OutputStream
 class FtpFs(private val t: RemoteTarget, timeoutSec: Int) : RemoteFs {
 
     override val label: String = "FTP · ${t.displayHost}"
+    override val capabilities = RemoteFs.Capabilities(append = true, atomicReplace = false, recursiveDelete = true, rename = true, movesAcrossDirectories = true)
 
     private val client: FTPClient
     private val timeoutMs = timeoutSec.coerceIn(3, 120) * 1000
@@ -95,10 +96,14 @@ class FtpFs(private val t: RemoteTarget, timeoutSec: Int) : RemoteFs {
         val p = normalizePath(path)
         client.setFileType(FTP.BINARY_FILE_TYPE)
         if (append) {
-            // 追加：先取回原内容再整体写回，FTP 的 APPE 在各家实现上差异太大
-            val existing = runCatching { openInput(p).use { it.readBytes() } }.getOrNull()
+            // APPE is not consistently supported by servers; read/replace only after a successful
+            // download. Distinguish a missing target from a failed/unauthorized read via stat.
+            val exists = stat(p) != null
+            val existing = if (exists) try { openInput(p).use { it.readBytes() } } catch (e: Exception) {
+                throw RemoteException("追加前读取原文件失败，拒绝覆盖：${e.message}", e)
+            } else ByteArray(0)
             val out = client.storeFileStream(p) ?: throw RemoteException("无法上传：${client.replyString}")
-            if (existing != null) out.write(existing)
+            out.write(existing)
             return wrapStore(out)
         }
         val raw = client.storeFileStream(p) ?: throw RemoteException("无法上传：${client.replyString}")
