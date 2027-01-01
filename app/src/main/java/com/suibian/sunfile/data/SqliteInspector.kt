@@ -116,7 +116,7 @@ internal object SqliteInspector {
                 }
             }
             android.database.sqlite.SQLiteCursor(dbObj, driver, editTable.orEmpty(), query)
-        }, sql, "", emptyArray())
+        }, sql, emptyArray<String>())
 
     private fun bind(stmt: android.database.sqlite.SQLiteStatement, index: Int, arg: SqlArg) {
         when (arg) {
