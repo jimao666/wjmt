@@ -291,6 +291,7 @@ sealed interface Page {
     data object Mcp : Page
     data object Inspect : Page
     data object MtPlugins : Page
+    data object OfflinePacks : Page
     data object Apps : Page
     data object Remote : Page
     data object Network : Page
@@ -320,6 +321,10 @@ private sealed interface Viewer {
     data class Doc(val file: File) : Viewer
     data class Pdf(val file: File) : Viewer
     data class Compare(val left: File, val right: File) : Viewer
+    data class Storage(val root: File) : Viewer
+    data class Sqlite(val file: File) : Viewer
+    data class ProjectReplace(val root: File) : Viewer
+    data class Git(val root: File) : Viewer
     data class Reverse(val file: File, val tab: Int = 0) : Viewer
     data class Arsc(val source: ArscSource) : Viewer
     data class AxmlEdit(val file: File, val entry: String = "AndroidManifest.xml") : Viewer
@@ -933,6 +938,7 @@ fun MainScreen(
                         when {
                             // 音乐播放器是弹窗，不占页面栈
                             tool == AppTool.MUSIC -> musicOpen = true
+                            tool == AppTool.OFFLINE_PACKS -> go(Page.OfflinePacks)
                             tool == AppTool.EDITOR -> {
                                 val tmp = File(context.cacheDir, "未命名-${System.currentTimeMillis() / 1000}.txt")
                                 runCatching { tmp.createNewFile() }
@@ -1131,6 +1137,7 @@ fun MainScreen(
                 vm = editorVm,
                 prefs = prefs,
                 onEditorPrefs = { size, wrap, lines, comp -> vm.setEditorPrefs(size, wrap, lines, comp) },
+                onSmoothMode = { vm.setEditorSmoothMode(it) },
                 onOpenHex = { f ->
     editorVm.reset()
     editorTarget = null
@@ -1218,6 +1225,10 @@ fun MainScreen(
         when (val v = viewer) {
             is Viewer.Hex -> HexEditorOverlay(v.file) { closeViewer() }
             is Viewer.Compare -> CompareOverlay(v.left, v.right) { closeViewer() }
+            is Viewer.Storage -> StorageInsights(v.root) { closeViewer() }
+            is Viewer.Sqlite -> SqliteInspectorScreen(v.file) { closeViewer() }
+            is Viewer.ProjectReplace -> ProjectReplaceScreen(v.root) { closeViewer() }
+            is Viewer.Git -> GitOverviewScreen(v.root) { closeViewer() }
             is Viewer.Reverse -> ReverseOverlay(
                 file = v.file,
                 startTab = v.tab,
@@ -1352,6 +1363,8 @@ is Viewer.Web -> WebPreviewOverlay(
                     Page.Inspect -> InspectPage(onBack = { goBack() })
 
                     Page.MtPlugins -> MtPluginPage(onBack = { goBack() })
+
+                    Page.OfflinePacks -> OfflineLanguagePacksScreen(onClose = { goBack() })
 
                     Page.Apps -> AppsPage(onBack = { goBack() })
 
@@ -1786,6 +1799,24 @@ Page.GodHand -> GodHandScreen(
                             }
                         }
                     )
+                }
+
+                if (!multi && !isInZip && !entry.isDir && target.extension.lowercase() in setOf("db", "sqlite", "sqlite3", "db3")) {
+                    add(EntryAction(icon = Icons.Outlined.Info, label = "SQLite 只读浏览") {
+                        showViewer(Viewer.Sqlite(target))
+                    })
+                }
+
+                if (!multi && !isInZip && entry.isDir && target.isDirectory) {
+                    add(EntryAction(icon = Icons.Outlined.Info, label = "Git 引用概览（只读）") {
+                        showViewer(Viewer.Git(target))
+                    })
+                    add(EntryAction(icon = Icons.Outlined.Search, label = "工程替换（只读预览）") {
+                        showViewer(Viewer.ProjectReplace(target))
+                    })
+                    add(EntryAction(icon = Icons.Outlined.Info, label = "空间分析 / 重复文件 / 格式签名") {
+                        showViewer(Viewer.Storage(target))
+                    })
                 }
 
                 // ---- 打包：压缩包里不能再打包、也不能再加密，直接不显示 ----
@@ -2656,6 +2687,7 @@ private fun toolPage(tool: AppTool): Page = when (tool) {
     AppTool.PAYLOAD -> Page.Payload
     AppTool.SYSINFO -> Page.SysInfo
     AppTool.TRASH -> Page.Trash
+    AppTool.OFFLINE_PACKS -> Page.OfflinePacks
     AppTool.EDITOR -> Page.Files
 AppTool.GOD_HAND -> Page.GodHand
     else -> if (tool.id == "xiaoji") Page.Xiaoji else Page.Files
