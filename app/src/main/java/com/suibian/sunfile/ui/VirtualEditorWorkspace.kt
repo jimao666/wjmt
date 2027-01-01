@@ -330,7 +330,7 @@ fun VirtualEditorWorkspaceOverlay(
     var activeIndex by remember(file) { mutableIntStateOf(0) }
     val session = sessions.getOrNull(activeIndex) ?: sessions.firstOrNull() ?: VirtualFileSession(file)
     val editor = session.editor
-    val multiCursorOffsets by androidx.compose.runtime.remember(editor) { androidx.compose.runtime.derivedStateOf { editor.multiCursorOffsets } }
+    val multiCursorOffsets = editor.multiCursorOffsets
     val doc = editor.document
     val currentRevision = editor.revision
     val currentTextRevision = editor.textRevision
