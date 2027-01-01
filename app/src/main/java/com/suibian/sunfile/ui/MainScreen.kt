@@ -938,7 +938,7 @@ fun MainScreen(
                         when {
                             // 音乐播放器是弹窗，不占页面栈
                             tool == AppTool.MUSIC -> musicOpen = true
-                            tool == AppTool.OFFLINE_PACKS -> go(Page.OfflinePacks)
+                            tool == AppTool.XIAOJI -> go(Page.Xiaoji)
                             tool == AppTool.EDITOR -> {
                                 val tmp = File(context.cacheDir, "未命名-${System.currentTimeMillis() / 1000}.txt")
                                 runCatching { tmp.createNewFile() }
@@ -2687,7 +2687,7 @@ private fun toolPage(tool: AppTool): Page = when (tool) {
     AppTool.PAYLOAD -> Page.Payload
     AppTool.SYSINFO -> Page.SysInfo
     AppTool.TRASH -> Page.Trash
-    AppTool.OFFLINE_PACKS -> Page.OfflinePacks
+    AppTool.XIAOJI -> Page.Xiaoji
     AppTool.EDITOR -> Page.Files
 AppTool.GOD_HAND -> Page.GodHand
     else -> if (tool.id == "xiaoji") Page.Xiaoji else Page.Files
