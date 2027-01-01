@@ -1943,8 +1943,9 @@ internal fun LegacyEditorOverlay(
     if (showHistory) {
         val targetFile = state.file ?: file
         val history = remember(context) { HistoryStore(context) }
-        val revisionsState = androidx.compose.runtime.produceState<List<Revision>>(emptyList(), targetFile, state.revisionCount, historyRefresh) {
-            value = withContext(Dispatchers.IO) { history.revisions(targetFile) }
+        val revisionsState = remember(targetFile, state.revisionCount, historyRefresh) { mutableStateOf(emptyList<Revision>()) }
+        LaunchedEffect(targetFile, state.revisionCount, historyRefresh) {
+            revisionsState.value = withContext(Dispatchers.IO) { history.revisions(targetFile) }
         }
         val revisions = revisionsState.value
         HistorySheet(
