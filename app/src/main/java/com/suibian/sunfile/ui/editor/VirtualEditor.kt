@@ -20,8 +20,8 @@ class VirtualEditorState(initialText: String = "") {
     var textRevision by mutableLongStateOf(0L)
         private set
 
-    var multiCursorOffsets: List<Int> = emptyList()
-    var multiCursorLength: Long = 0L
+    var multiCursorOffsets by androidx.compose.runtime.mutableStateOf<List<Int>>(emptyList())
+    var multiCursorLength by mutableLongStateOf(0L)
     private val multiCursorSet = MultiCursorSet()
     private val multiUndoStack = ArrayList<MultiCursorEditRecord>()
     private val multiRedoStack = ArrayList<MultiCursorEditRecord>()
@@ -143,6 +143,9 @@ class VirtualEditorState(initialText: String = "") {
         sync()
         return changed
     }
+
+    fun replaceAllOccurrences(query: String, replacement: String, ignoreCase: Boolean = false): Int =
+        document.replaceAllOccurrences(query, replacement, ignoreCase)
 
     fun replaceSelection(value: String): Boolean {
         val sel = document.selection
