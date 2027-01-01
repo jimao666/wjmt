@@ -1,0 +1,15 @@
+{
+    name: ["RegexReplacement", ".regex_rep"]
+    colors: [
+        "escape", #067D17, #6A8759
+        "keyword", #1750EB, #6897BB
+    ]
+    hide: true
+    contains: [
+        {match: /\\./, 0: "escape"}
+        {match: /\$\d/, 0: "keyword"}
+        {match: /\$\{\d+\}/, 0: "keyword"}
+        {match: /\\$/, 0: "error"} // 末尾的\
+        {match: /\$/, 0: "error"}  // 孤单的$
+    ]
+}
