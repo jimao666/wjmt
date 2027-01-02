@@ -32,6 +32,7 @@ enum class OpenMode(val label: String) {
     AXML("AXML 反编译"),
     AXML_EDIT("清单编辑"),
     SMALI("Smali 编辑"),
+    SQLITE("SQLite 编辑器"),
     EXTERNAL("用其他应用打开")
 }
 
@@ -140,6 +141,7 @@ object FileKinds {
     /** 默认打开方式；返回 null 表示类型未知，需要让用户选择 */
     fun defaultMode(file: File): OpenMode? {
         val name = file.name.lowercase()
+        if (name.substringAfterLast('.', "") in setOf("db", "sqlite", "sqlite3", "db3")) return OpenMode.SQLITE
         // 点九图与资源表有自己的编辑器，别落到普通图片查看器 / 十六进制里
         if (name.endsWith(".9.png")) return OpenMode.NINEPATCH
         if (name.endsWith(".arsc")) return OpenMode.ARSC
