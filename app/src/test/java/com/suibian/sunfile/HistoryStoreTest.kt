@@ -1,6 +1,7 @@
 package com.suibian.sunfile
 
 import com.suibian.sunfile.data.HistoryStore
+import com.suibian.sunfile.data.appHistoryRoot
 import org.junit.Assert.*
 import org.junit.Test
 import java.io.File
@@ -9,6 +10,20 @@ import java.security.MessageDigest
 
 class HistoryStoreTest {
     private fun clean(file: File) { if (file.exists()) Files.walk(file.toPath()).use { it.sorted(Comparator.reverseOrder()).forEach(Files::deleteIfExists) } }
+
+    @Test fun appHistoryRootCanonicalizesFilesDirAlias() {
+        val root = Files.createTempDirectory("history-files-dir").toFile()
+        try {
+            val real = File(root, "real-files").apply { mkdir() }
+            val alias = File(root, "files-alias")
+            Files.createSymbolicLink(alias.toPath(), real.toPath())
+            assertEquals(File(real.canonicalFile, "history"), appHistoryRoot(alias))
+            val target = File(alias, "note.txt").apply { writeText("current") }
+            val revision = HistoryStore(appHistoryRoot(alias)).snapshot(target, "previous")
+            assertNotNull("history writes must work when filesDir is a canonical-path alias", revision)
+            assertEquals("previous", revision?.let { HistoryStore(appHistoryRoot(alias)).readOrNull(it) })
+        } finally { clean(root) }
+    }
 
     @Test fun deltaChainSurvivesRetentionAndBasePromotion() {
         val root = Files.createTempDirectory("history-delta").toFile()
@@ -114,6 +129,19 @@ class HistoryStoreTest {
             val revision = store.snapshot(target, "saved") ?: error("snapshot failed")
             revision.snapshot.writeBytes(byteArrayOf(1, 2, 3))
             assertNull(store.readOrNull(revision))
+        } finally { clean(root) }
+    }
+
+    @Test fun snapshotWorksThroughSymlinkedParentAliasLikeSdcard() {
+        val root = Files.createTempDirectory("history-alias").toFile()
+        try {
+            val real = File(root, "real").apply { mkdir() }
+            val alias = File(root, "alias")
+            Files.createSymbolicLink(alias.toPath(), real.toPath())
+            val target = File(alias, "note.txt").apply { writeText("current") }
+            val store = HistoryStore(File(root, "history"))
+            val revision = store.snapshot(target, "previous") ?: error("alias snapshot failed")
+            assertEquals("previous", store.readOrNull(revision))
         } finally { clean(root) }
     }
 
