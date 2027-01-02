@@ -31,8 +31,15 @@ data class Revision @JvmOverloads constructor(
  * 每条记录独立提交，删除基线前先原子提升直接子版本，进程中断最多多保留版本。
  * 所有实例共享进程锁；磁盘操作请放在 IO 线程。
  */
+// Android may report filesDir through /data/user/0, an alias of /data/data.
+// Resolve only the trusted framework directory, never the history subtree.
+internal fun appHistoryRoot(filesDir: File): File = File(
+    try { filesDir.canonicalFile } catch (_: java.io.IOException) { filesDir.absoluteFile },
+    "history"
+)
+
 class HistoryStore internal constructor(private val root: File) {
-    constructor(context: Context) : this(File(context.filesDir, "history"))
+    constructor(context: Context) : this(appHistoryRoot(context.filesDir))
 
     private companion object {
         val lock = Any()
@@ -210,39 +217,46 @@ class HistoryStore internal constructor(private val root: File) {
 
     fun snapshot(target: File, content: String): Revision? = snapshot(target, content, "")
 
-    fun snapshot(target: File, content: String, label: String): Revision? {
-        if (content.length > MAX_SNAPSHOT_BYTES || !Charsets.UTF_8.newEncoder().canEncode(CharBuffer.wrap(content))) return null
-        return snapshotBytes(target, content.toByteArray(Charsets.UTF_8), label)
+    fun snapshot(target: File, content: String, label: String): Revision? =
+        runCatching { snapshotOrThrow(target, content, label) }.getOrNull()
+
+    /** Keep the filesystem/validation error available to the interactive save flow. */
+    fun snapshotOrThrow(target: File, content: String, label: String = ""): Revision {
+        require(content.length <= MAX_SNAPSHOT_BYTES) { "历史快照超过 64 MiB" }
+        require(Charsets.UTF_8.newEncoder().canEncode(CharBuffer.wrap(content))) { "原文件内容无法编码为 UTF-8 历史快照" }
+        return writeSnapshot(target, content.toByteArray(Charsets.UTF_8), label)
     }
 
-    private fun snapshotBytes(target: File, bytes: ByteArray, label: String): Revision? = synchronized(lock) {
-        runCatching {
-            require(Files.isRegularFile(target.toPath(), NOFOLLOW_LINKS)) { "目标必须是无链接普通文件" }
-            val text = label.trim()
-            require(text.length <= 64 && '\u0000' !in text && Charsets.UTF_8.newEncoder().canEncode(text))
-            val dir = dirFor(target)
-            require(dir.isDirectory || dir.mkdirs())
-            require(dir.canonicalFile == dir.absoluteFile.normalize()) { "历史目录不能包含符号链接" }
-            val path = File(dir, "_path")
-            require(!Files.isSymbolicLink(path.toPath())) { "历史路径标记不能是符号链接" }
-            if (!path.exists()) atomic(path) { it.write(target.absolutePath.toByteArray(Charsets.UTF_8)) }
-            else require(path.isFile && path.readText() == target.absolutePath) { "历史目录属于另一个文件" }
-            val previous = list(dir).firstOrNull()
-            val stamp = nextId(dir)
-            val file = File(dir, "$stamp.$CURRENT")
-            val marker = tag(file)
-            try {
-                // Publish the pin first: interruption cannot leave a labelled version unpinned.
-                if (text.isNotEmpty()) atomic(marker) { it.write(text.toByteArray(Charsets.UTF_8)) }
-                writeVersion(file, bytes, previous)
-            } catch (error: Exception) {
-                Files.deleteIfExists(file.toPath())
-                Files.deleteIfExists(marker.toPath())
-                throw error
-            }
-            runCatching { trim(dir) }
-            describe(file)
-        }.getOrNull()
+    private fun snapshotBytes(target: File, bytes: ByteArray, label: String): Revision? =
+        runCatching { writeSnapshot(target, bytes, label) }.getOrNull()
+
+    private fun writeSnapshot(target: File, bytes: ByteArray, label: String): Revision = synchronized(lock) {
+        require(bytes.size <= MAX_SNAPSHOT_BYTES) { "历史快照超过 64 MiB" }
+        require(Files.isRegularFile(target.toPath(), NOFOLLOW_LINKS)) { "目标必须是无链接普通文件" }
+        val text = label.trim()
+        require(text.length <= 64 && '\u0000' !in text && Charsets.UTF_8.newEncoder().canEncode(text))
+        val dir = dirFor(target)
+        require(dir.isDirectory || dir.mkdirs()) { "无法创建历史目录：${dir.path}" }
+        require(dir.canonicalFile == dir.absoluteFile.normalize()) { "历史目录不能包含符号链接" }
+        val path = File(dir, "_path")
+        require(!Files.isSymbolicLink(path.toPath())) { "历史路径标记不能是符号链接" }
+        if (!path.exists()) atomic(path) { it.write(target.absolutePath.toByteArray(Charsets.UTF_8)) }
+        else require(path.isFile && path.readText() == target.absolutePath) { "历史目录属于另一个文件" }
+        val previous = list(dir).firstOrNull()
+        val stamp = nextId(dir)
+        val file = File(dir, "$stamp.$CURRENT")
+        val marker = tag(file)
+        try {
+            // Publish the pin first: interruption cannot leave a labelled version unpinned.
+            if (text.isNotEmpty()) atomic(marker) { it.write(text.toByteArray(Charsets.UTF_8)) }
+            writeVersion(file, bytes, previous)
+        } catch (error: Exception) {
+            Files.deleteIfExists(file.toPath())
+            Files.deleteIfExists(marker.toPath())
+            throw error
+        }
+        runCatching { trim(dir) }
+        describe(file)
     }
 
     private fun trim(dir: File) {
