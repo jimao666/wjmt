@@ -1298,7 +1298,7 @@ fun VirtualEditorWorkspaceOverlay(
                             ) {
                                 EditorMenu("批量行操作", Icons.Default.FormatListBulleted) { editToolsOpen = false; batchOpen = true }
                                 EditorMenu("跳转到行", Icons.Default.FormatLineSpacing) { editToolsOpen = false; gotoOpen = true }
-                                EditorMenu(if (lang == Lang.JSON) "JSON 结构树" else if (lang == Lang.YAML) "YAML 结构树（子集）" else "结构树（实验）", Icons.Default.AccountTree) {
+                                EditorMenu(if (lang == Lang.JSON) "JSON 结构树" else if (lang == Lang.YAML) "YAML 结构树" else "语法结构导航", Icons.Default.AccountTree) {
                                     editToolsOpen = false
                                     val source = snapshot()
                                     if (lang == Lang.JSON) {
@@ -1994,11 +1994,11 @@ fun VirtualEditorWorkspaceOverlay(
             onDismissRequest = { structureTreeOpen = false },
             containerColor = SunColors.Surface4,
             shape = SunShapes.Dialog,
-            title = { Text("轻量结构树（实验）", color = SunColors.TextPrimary) },
+            title = { Text("语法结构导航", color = SunColors.TextPrimary) },
             text = {
                 Column(Modifier.heightIn(max = 520.dp).verticalScroll(rememberScrollState())) {
-                    Text(if (documentTree != null) "只读 JSON/YAML 结构；不执行代码，最多 2 Mi 字符、10 万节点、128 层。YAML仅支持mapping/sequence/scalar子集。" else
-                        "按括号范围粗略分组，不是编译器 AST；最多 2 Mi 字符、10 万节点、256 层。", color = SunColors.TextSecondary, fontSize = 11.sp)
+                    Text(if (documentTree != null) "JSON 使用严格语法解析并显示路径、类型与源码范围；YAML 为受限子集解析。只读导航，不执行代码。" else
+                        "按当前语言注释规则解析括号/代码块并定位源码范围；这是通用结构树，不冒充语言编译器 AST。安装语法插件后可用插件语法信息辅助解析。", color = SunColors.TextSecondary, fontSize = 11.sp)
                     (documentTree?.diagnostics ?: emptyList()).take(8).forEach { Text("⚠ $it", color = SunColors.Danger, fontSize = 11.sp) }
                     tree?.diagnostics?.take(8)?.forEach { Text("⚠ $it", color = SunColors.Danger, fontSize = 11.sp) }
                     val guide = Color(0xFFB8C2D1)
