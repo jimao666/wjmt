@@ -303,8 +303,6 @@ private class WrapGuideRenderer(private val owner: SoraCodeEditor) : EditorRende
             color = owner.colorScheme.getColor(EditorColorScheme.SELECTION_INSERT)
             strokeWidth = owner.insertSelectionWidth
         }
-        val scrollX = owner.offsetX.toFloat()
-        val scrollY = owner.offsetY.toFloat()
         val textLeft = owner.measureTextRegionOffset().toFloat()
         val viewWidth = owner.width.toFloat()
         val viewHeight = owner.height.toFloat()
@@ -312,12 +310,13 @@ private class WrapGuideRenderer(private val owner: SoraCodeEditor) : EditorRende
         paint.strokeWidth = caretWidth
         paint.strokeCap = Paint.Cap.ROUND
         owner.multiCursorOffsets.forEach { offset ->
-            // The Sora layout helpers return content coordinates. The canvas passed to
-            // drawView is viewport-relative, so account for both scroll axes here.
             if (offset == owner.cursor.left && !owner.cursor.isSelected) return@forEach
             val position = owner.text.indexer.getCharPosition(offset.coerceIn(0, owner.text.length))
-            val x = owner.getCharOffsetX(position.line, position.column) - scrollX
-            val caretBottom = owner.getCharOffsetY(position.line, position.column) - scrollY
+            // Sora's getCharOffset* already returns the current viewport coordinates.
+            // Subtracting offsetX/offsetY here applies scroll twice, making cursors drift
+            // away from their document positions as the editor is scrolled.
+            val x = owner.getCharOffsetX(position.line, position.column)
+            val caretBottom = owner.getCharOffsetY(position.line, position.column)
             val caretTop = caretBottom - owner.rowHeight
             if (x >= textLeft && x <= viewWidth && caretBottom > 0f && caretTop < viewHeight) {
                 canvas.drawLine(x, caretTop.coerceAtLeast(0f), x, caretBottom.coerceAtMost(viewHeight), paint)
