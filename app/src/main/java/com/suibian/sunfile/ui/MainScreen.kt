@@ -291,7 +291,6 @@ sealed interface Page {
     data object Mcp : Page
     data object Inspect : Page
     data object MtPlugins : Page
-    data object OfflinePacks : Page
     data object Apps : Page
     data object Remote : Page
     data object Network : Page
@@ -726,6 +725,7 @@ fun MainScreen(
             OpenMode.NINEPATCH -> showViewer(Viewer.NinePatch(file))
             OpenMode.AXML_EDIT -> showViewer(Viewer.AxmlEdit(file))
             OpenMode.SMALI -> showViewer(Viewer.Smali(file))
+            OpenMode.SQLITE -> showViewer(Viewer.Sqlite(file))
             // 「用其他应用打开」：先给出完整应用列表，而不是只交给系统那一个窄选择器
             OpenMode.EXTERNAL -> externalPick = file
         }
@@ -1364,7 +1364,6 @@ is Viewer.Web -> WebPreviewOverlay(
 
                     Page.MtPlugins -> MtPluginPage(onBack = { goBack() })
 
-                    Page.OfflinePacks -> OfflineLanguagePacksScreen(onClose = { goBack() })
 
                     Page.Apps -> AppsPage(onBack = { goBack() })
 
@@ -1801,20 +1800,14 @@ Page.GodHand -> GodHandScreen(
                     )
                 }
 
-                if (!multi && !isInZip && !entry.isDir && target.extension.lowercase() in setOf("db", "sqlite", "sqlite3", "db3")) {
-                    add(EntryAction(icon = Icons.Outlined.Info, label = "SQLite 只读浏览") {
-                        showViewer(Viewer.Sqlite(target))
-                    })
-                }
-
                 if (!multi && !isInZip && entry.isDir && target.isDirectory) {
-                    add(EntryAction(icon = Icons.Outlined.Info, label = "Git 引用概览（只读）") {
+                    add(EntryAction(icon = Icons.Outlined.Info, label = "Git引用") {
                         showViewer(Viewer.Git(target))
                     })
-                    add(EntryAction(icon = Icons.Outlined.Search, label = "工程替换（只读预览）") {
+                    add(EntryAction(icon = Icons.Outlined.Search, label = "工程替换") {
                         showViewer(Viewer.ProjectReplace(target))
                     })
-                    add(EntryAction(icon = Icons.Outlined.Info, label = "空间分析 / 重复文件 / 格式签名") {
+                    add(EntryAction(icon = Icons.Outlined.Info, label = "空间分析") {
                         showViewer(Viewer.Storage(target))
                     })
                 }
