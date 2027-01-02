@@ -20,9 +20,11 @@ class StructureTreeTest {
     @Test fun ignoresBracesInsideStringsCommentsAndRecoversMalformedInput() {
         val text = "fun f() {\n val s = \"}\" // }\n /* { */\n if (x) { ok()\n}"
         val tree = StructureTreeParser.parse(text)
-        assertEquals(1, tree.roots.size)
-        assertTrue(tree.roots.single().label.startsWith("fun f"))
-        assertFalse(tree.diagnostics.isEmpty()) // the `if` block is intentionally not closed
+        // A top-level function's parameter group is a separate root because it precedes the body block.
+        val function = tree.roots.first { it.kind == "block" && it.label.startsWith("fun f") }
+        assertEquals(1, tree.roots.count { it.kind == "block" })
+        assertTrue(function.label.startsWith("fun f"))
+        assertFalse(tree.diagnostics.isEmpty()) // the outer function block is intentionally not closed
         val malformed = StructureTreeParser.parse("class A { if (x) { } }")
         assertEquals(1, malformed.roots.size)
         assertTrue(malformed.diagnostics.isEmpty()) // balanced groups and blocks are valid
