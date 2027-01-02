@@ -79,28 +79,31 @@ object StructureTreeParser {
             if (lineComment != null && bounded.startsWith(lineComment, i)) { inLine = true; i += lineComment.length; continue }
             if (blockStart != null && blockEnd != null && bounded.startsWith(blockStart, i)) { inBlock = true; i += blockStart.length; continue }
             if (c == '\'' || c == '"' || c == '`') { quote = c; i++; continue }
-            if (c == '{') {
+            if (c == '{' || c == '[' || c == '(') {
                 if (stack.size >= MAX_DEPTH) {
-                    diagnostics += "第 ${line + 1} 行超过最大嵌套深度 $MAX_DEPTH，后续括号结构被忽略"
+                    diagnostics += "第 ${line + 1} 行超过最大嵌套深度 $MAX_DEPTH，后续分组结构被忽略"
                     i++
                     continue
                 }
-                val node = MutableNode(when (c) { '{' -> "block"; '(' -> "group"; else -> "array" }, labelAt(i), i, line)
+                val kind = when (c) { '{' -> "block"; '[' -> "array"; else -> "group" }
+                val node = MutableNode(kind, labelAt(i), i, line)
                 container() += node
                 nodes++
                 stack += Open(c, node)
-            } else if (c == '}') {
-                val expected = '{'
+            } else if (c == '}' || c == ']' || c == ')') {
+                val expected = when (c) { '}' -> '{'; ']' -> '['; else -> '(' }
                 val match = stack.indexOfLast { it.char == expected }
                 if (match >= 0) {
                     while (stack.lastIndex > match) {
                         val unclosed = stack.removeAt(stack.lastIndex).node
-                        unclosed.end = i; unclosed.endLine = line
-                        diagnostics += "未匹配闭合符，自动结束 ${unclosed.label}"
+                        unclosed.end = i
+                        unclosed.endLine = line
+                        diagnostics += "分隔符类型不匹配，自动结束 ${unclosed.label}"
                     }
                     val node = stack.removeAt(stack.lastIndex).node
-                    node.end = i + 1; node.endLine = line
-                } else diagnostics += "第 ${line + 1} 行存在多余闭合符 $c"
+                    node.end = i + 1
+                    node.endLine = line
+                } else diagnostics += "第 ${line + 1} 行存在多余或不匹配闭合符 $c"
             }
             i++
         }
