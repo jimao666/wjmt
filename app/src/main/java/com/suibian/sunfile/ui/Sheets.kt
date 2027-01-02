@@ -40,6 +40,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.automirrored.outlined.OpenInNew
 import androidx.compose.material.icons.outlined.Android
+import androidx.compose.material.icons.outlined.Storage
 import androidx.compose.material.icons.outlined.Archive
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Code
@@ -553,10 +554,11 @@ fun OpenWithSheet(
             "sh", "bash", "zsh" -> add(OpenMode.SCRIPT)
             "mtz", "mtp" -> add(OpenMode.PLUGIN)
             "jks", "keystore", "p12", "bks" -> add(OpenMode.SIGN)
+            "db", "sqlite", "sqlite3", "db3" -> add(OpenMode.SQLITE)
         }
     }.distinct()
 
-    val edit = listOf(OpenMode.TEXT, OpenMode.HEX, OpenMode.XML, OpenMode.HTML, OpenMode.SCRIPT)
+    val edit = listOf(OpenMode.TEXT, OpenMode.HEX, OpenMode.XML, OpenMode.HTML, OpenMode.SCRIPT, OpenMode.SQLITE)
     val tools = listOf(
         OpenMode.SVG, OpenMode.JAR, OpenMode.APKS, OpenMode.CLASS, OpenMode.DEX,
         OpenMode.ARSC, OpenMode.NINEPATCH, OpenMode.AXML, OpenMode.AXML_EDIT,
@@ -768,6 +770,7 @@ private fun modeColor(mode: OpenMode): Color = when (mode) {
     OpenMode.SCRIPT -> Color(0xFF4C7A55)
     OpenMode.PLUGIN -> Color(0xFFB0563E)
     OpenMode.COMPARE -> Color(0xFF6B6FC0)
+    OpenMode.SQLITE -> Color(0xFF3F6F8F)
     OpenMode.EXTERNAL -> Color(0xFF566573)
 }
 
@@ -798,6 +801,7 @@ private fun modeIcon(mode: OpenMode) = when (mode) {
     OpenMode.SCRIPT -> Icons.Outlined.Terminal
     OpenMode.PLUGIN -> Icons.Outlined.Extension
     OpenMode.COMPARE -> Icons.Outlined.CompareArrows
+    OpenMode.SQLITE -> Icons.Outlined.Storage
     OpenMode.EXTERNAL -> Icons.Outlined.OpenInNew
 }
 
