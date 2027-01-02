@@ -169,6 +169,7 @@ sealed interface DialogKind {
     data class Filter(val current: String) : DialogKind
     data class Goto(val current: String) : DialogKind
     data object About : DialogKind
+    data object SupportDeveloper : DialogKind
 }
 
 /** 弹窗外壳：所有原底部面板统一改为居中卡片 */
