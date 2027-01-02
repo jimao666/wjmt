@@ -43,6 +43,7 @@ import com.suibian.sunfile.data.Compare
 import com.suibian.sunfile.data.CompareResult
 import com.suibian.sunfile.data.Diff
 import com.suibian.sunfile.data.DirectoryCompare
+import com.suibian.sunfile.data.DirectoryPairEntry
 import com.suibian.sunfile.data.FileKinds
 import com.suibian.sunfile.ui.theme.SunColors
 import com.suibian.sunfile.ui.theme.pageBackground
@@ -173,7 +174,7 @@ fun CompareOverlay(left: File, right: File, onClose: () -> Unit) {
 
 @Composable
 private fun DirectoryCompareBody(left: File, right: File) {
-    val entries by produceState<List<DirectoryCompare.PairEntry>?>(null, left, right) {
+    val entries by produceState<List<DirectoryPairEntry>?>(null, left, right) {
         value = withContext(Dispatchers.IO) { runCatching { DirectoryCompare.pairEntries(left, right) }.getOrNull() }
     }
     val list = entries
