@@ -47,13 +47,13 @@ object StructureTreeParser {
             var prefixStart = lineStart
             while (prefixStart < offset && bounded[prefixStart].isWhitespace()) prefixStart++
             val linePrefix = bounded.substring(prefixStart, offset)
-            val suffixStart = maxOf(lineStart, offset - 160)
-            val suffix = bounded.substring(suffixStart, offset)
             val keywords = setOf("class", "interface", "enum", "object", "struct", "fun", "function", "def", "fn", "if", "else", "for", "while", "switch", "try", "catch", "finally", "namespace", "package", "impl", "match")
-            val named = Regex("\\b(class|interface|enum|object|struct|fun|function|def|fn|namespace|package|impl)\\s+([A-Za-z_$][A-Za-z0-9_$]*)").findAll(suffix).lastOrNull()
-            val lineKeyword = linePrefix.split(Regex("[^A-Za-z0-9_$]+" )).lastOrNull { it in keywords }
-            val keyword = named?.groupValues?.get(1) ?: lineKeyword ?: Regex("[A-Za-z_$][A-Za-z0-9_$]*").findAll(suffix).map { it.value }.lastOrNull { it in keywords }
-            val declared = named?.groupValues?.get(2)
+            // Limit declaration/keyword lookup to the current line; a preceding `class A`
+            // must not mislabel a later `{` (such as the body of an `if`) as `class A`.
+            val named = Regex("\\b(class|interface|enum|object|struct|fun|function|def|fn|namespace|package|impl)\\s+([A-Za-z_$][A-Za-z0-9_$]*)").findAll(linePrefix).lastOrNull()
+            val lineKeyword = linePrefix.split(Regex("[^A-Za-z0-9_$]+")).lastOrNull { it in keywords }
+            val keyword = lineKeyword ?: named?.groupValues?.get(1)
+            val declared = named?.groupValues?.get(2).takeIf { named?.groupValues?.get(1) == keyword }
             return when {
                 declared != null -> "$keyword $declared"
                 keyword != null && candidate.isNotEmpty() && keyword in setOf("class", "interface", "enum", "object", "struct", "fun", "function", "def", "fn", "namespace", "package", "impl") -> "$keyword $candidate"
