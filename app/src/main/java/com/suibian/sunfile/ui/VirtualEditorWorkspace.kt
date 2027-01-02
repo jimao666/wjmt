@@ -348,6 +348,7 @@ fun VirtualEditorWorkspaceOverlay(
     var smoothMode by remember(file) { mutableStateOf(prefs.editorSmoothMode) }
     var showSymbolBar by remember(file) { mutableStateOf(true) }
     var editToolsOpen by remember { mutableStateOf(false) }
+    var saveBurst by remember { mutableIntStateOf(0) }
     var menuOpen by remember { mutableStateOf(false) }
     var showFind by remember { mutableStateOf(false) }
     var replaceOpen by remember { mutableStateOf(false) }
@@ -634,6 +635,13 @@ fun VirtualEditorWorkspaceOverlay(
         val result = withContext(Dispatchers.IO) {
             runCatching {
                 if (pageText != null) store.writePage(s.pagedPage, pageText)
+                if (target.isFile) {
+                    val previousPaged = runCatching { FileRepo.readText(target) }.getOrNull()
+                        ?: runCatching { String(target.readBytes(), Charset.forName(s.encoding)) }.getOrNull()
+                    if (previousPaged != null && history.snapshot(target, previousPaged) == null) {
+                        throw java.io.IOException("保存前历史版本写入失败")
+                    }
+                }
                 store.saveTo(target, s.encoding, s.newline)
                 runCatching { history.revisions(target).size }.getOrDefault(0)
             }
@@ -720,7 +728,12 @@ fun VirtualEditorWorkspaceOverlay(
                     throw java.io.IOException("同名文件已存在")
                 }
                 val previous = runCatching { FileRepo.readText(s.file) }.getOrNull()
-                if (previous != null && previous != content) history.snapshot(s.file, previous)
+                    ?: runCatching { String(s.file.readBytes(), cs) }.getOrNull()
+                if (previous != null && previous != content) {
+                    if (history.snapshot(s.file, previous) == null) {
+                        throw java.io.IOException("保存前历史版本写入失败，原文件未更改")
+                    }
+                }
                 FileRepo.writeText(target, payload, s.encoding)
                 runCatching { history.revisions(target).size }.getOrDefault(0)
             }
@@ -1273,13 +1286,11 @@ fun VirtualEditorWorkspaceOverlay(
                         SaveButton(
                             saving = session.saving,
                             enabled = !session.loading && !session.placeholder,
-                            burstKey = 0,
-                            onSave = { scope.launch { saveSession(session) } }
+                            burstKey = saveBurst,
+                            onSave = { scope.launch { if (saveSession(session)) saveBurst++ } }
                         )
                         Box {
-                            IconButton(onClick = { editToolsOpen = true }, modifier = Modifier.size(38.dp)) {
-                                Icon(Icons.Default.Edit, "编辑工具", tint = SunColors.TextSecondary, modifier = Modifier.size(18.dp))
-                            }
+                            EditorIcon(Icons.Default.Edit, "编辑工具") { editToolsOpen = true }
                             DropdownMenu(
                                 expanded = editToolsOpen,
                                 onDismissRequest = { editToolsOpen = false },
@@ -1339,9 +1350,7 @@ fun VirtualEditorWorkspaceOverlay(
                             }
                         }
                         Box {
-                            IconButton(onClick = { menuOpen = true }, modifier = Modifier.size(38.dp)) {
-                                Icon(Icons.Default.MoreVert, "更多", tint = SunColors.TextSecondary, modifier = Modifier.size(19.dp))
-                            }
+                            EditorIcon(Icons.Default.MoreVert, "更多") { menuOpen = true }
                             DropdownMenu(
                                 expanded = menuOpen,
                                 onDismissRequest = { menuOpen = false },
@@ -1992,22 +2001,38 @@ fun VirtualEditorWorkspaceOverlay(
                         "按括号范围粗略分组，不是编译器 AST；最多 2 Mi 字符、10 万节点、256 层。", color = SunColors.TextSecondary, fontSize = 11.sp)
                     (documentTree?.diagnostics ?: emptyList()).take(8).forEach { Text("⚠ $it", color = SunColors.Danger, fontSize = 11.sp) }
                     tree?.diagnostics?.take(8)?.forEach { Text("⚠ $it", color = SunColors.Danger, fontSize = 11.sp) }
+                    val guide = Color(0xFFB8C2D1)
+                    @Composable fun Guide(depth: Int, leaf: Boolean = true) {
+                        Row(Modifier.height(32.dp)) {
+                            repeat(depth) { level ->
+                                androidx.compose.foundation.Canvas(Modifier.width(14.dp).fillMaxHeight()) {
+                                    val x = size.width / 2f
+                                    val y = size.height / 2f
+                                    drawLine(guide, androidx.compose.ui.geometry.Offset(x, 0f), androidx.compose.ui.geometry.Offset(x, size.height), 1.dp.toPx())
+                                    if (level == depth - 1) drawLine(guide, androidx.compose.ui.geometry.Offset(x, y), androidx.compose.ui.geometry.Offset(size.width, y), 1.dp.toPx())
+                                }
+                            }
+                        }
+                    }
+                    @Composable fun TreeLine(label: String, depth: Int, onClick: () -> Unit) {
+                        Row(Modifier.fillMaxWidth().clickable(onClick = onClick).padding(vertical = 1.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Guide(depth)
+                            Spacer(Modifier.width(4.dp))
+                            Text(label, color = SunColors.TextPrimary, fontSize = 11.sp, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                        }
+                    }
                     @Composable fun NodeRow(node: com.suibian.sunfile.ui.editor.StructureNode, depth: Int) {
-                        TextButton(onClick = {
+                        TreeLine("${node.kind} · ${node.label}  (${node.startLine + 1}–${node.endLine + 1})", depth) {
                             val at = node.startOffset.coerceIn(0, doc.length)
                             editor.setSelection(at, at)
                             structureTreeOpen = false
-                        }, modifier = Modifier.fillMaxWidth(), contentPadding = PaddingValues(start = (8 + depth * 12).dp, top = 2.dp, bottom = 2.dp)) {
-                            Text("${node.kind} · ${node.label}  (${node.startLine + 1}–${node.endLine + 1})", color = SunColors.TextPrimary, fontSize = 12.sp, maxLines = 2)
                         }
                         node.children.forEach { NodeRow(it, depth + 1) }
                     }
                     documentTree?.nodes?.forEach { node ->
-                        TextButton(onClick = {
+                        TreeLine("${node.kind} · ${node.path} ${node.summary}".take(260), node.depth + 1) {
                             val at = node.startOffset.coerceIn(0, doc.length)
                             editor.setSelection(at, node.endOffset.coerceIn(at, doc.length)); structureTreeOpen = false
-                        }, modifier = Modifier.fillMaxWidth().padding(start = (node.depth * 10).dp), contentPadding = PaddingValues(vertical = 2.dp)) {
-                            Text("${node.kind} · ${node.path} ${node.summary} [${node.startOffset}..${node.endOffset}]".take(260), color = SunColors.TextPrimary, fontSize = 11.sp, maxLines = 2)
                         }
                     }
                     tree?.roots?.forEach { NodeRow(it, 0) }
