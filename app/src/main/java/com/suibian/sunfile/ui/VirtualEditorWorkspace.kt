@@ -216,7 +216,7 @@ private const val PAGED_EDITOR_THRESHOLD_BYTES = 160L * 1024
 private const val MAX_CLIPBOARD_CHARS = 200_000
 private const val VIRTUAL_EDITOR_CHUNK_BYTES = 1024 * 1024
 
-private class HistorySnapshotFailure : java.io.IOException("保存前历史版本写入失败")
+private class HistorySnapshotFailure(val detail: String) : java.io.IOException("保存前历史版本写入失败：$detail")
 
 private fun buildSideTree(root: File, expanded: Set<String>, limit: Int = 3000): List<SideTreeItem> {
     val out = ArrayList<SideTreeItem>()
@@ -365,7 +365,7 @@ fun VirtualEditorWorkspaceOverlay(
     var batchOpen by remember { mutableStateOf(false) }
     var historyOpen by remember { mutableStateOf(false) }
     var historyRefresh by remember { mutableIntStateOf(0) }
-    var historySaveFallback by remember { mutableStateOf<Pair<VirtualFileSession, File>?>(null) }
+    var historySaveFallback by remember { mutableStateOf<Triple<VirtualFileSession, File, String>?>(null) }
     var directRestore by remember { mutableStateOf<Triple<VirtualFileSession, File, HistoryStore.RestorePreview>?>(null) }
     var restoringDisk by remember { mutableStateOf(false) }
     var previewOpen by remember { mutableStateOf(false) }
@@ -641,8 +641,9 @@ fun VirtualEditorWorkspaceOverlay(
                 if (target.isFile) {
                     val previousPaged = runCatching { FileRepo.readText(target) }.getOrNull()
                         ?: runCatching { String(target.readBytes(), Charset.forName(s.encoding)) }.getOrNull()
-                    if (!allowWithoutHistory && previousPaged != null && history.snapshot(target, previousPaged) == null) {
-                        throw HistorySnapshotFailure()
+                    if (!allowWithoutHistory && previousPaged != null) {
+                        try { history.snapshotOrThrow(target, previousPaged) }
+                        catch (error: Exception) { throw HistorySnapshotFailure(error.message ?: error.javaClass.simpleName) }
                     }
                 }
                 store.saveTo(target, s.encoding, s.newline)
@@ -661,7 +662,7 @@ fun VirtualEditorWorkspaceOverlay(
             return true
         }
         val failure = result.exceptionOrNull()
-        if (failure is HistorySnapshotFailure) historySaveFallback = s to target
+        if (failure is HistorySnapshotFailure) historySaveFallback = Triple(s, target, failure.detail)
         else Toast.makeText(context, "保存失败：${failure?.message ?: "未知错误"}", Toast.LENGTH_SHORT).show()
         return false
     }
@@ -735,9 +736,8 @@ fun VirtualEditorWorkspaceOverlay(
                 val previous = runCatching { FileRepo.readText(s.file) }.getOrNull()
                     ?: runCatching { String(s.file.readBytes(), cs) }.getOrNull()
                 if (!allowWithoutHistory && previous != null && previous != content) {
-                    if (history.snapshot(s.file, previous) == null) {
-                        throw HistorySnapshotFailure()
-                    }
+                    try { history.snapshotOrThrow(s.file, previous) }
+                    catch (error: Exception) { throw HistorySnapshotFailure(error.message ?: error.javaClass.simpleName) }
                 }
                 FileRepo.writeText(target, payload, s.encoding)
                 runCatching { history.revisions(target).size }.getOrDefault(0)
@@ -754,7 +754,7 @@ fun VirtualEditorWorkspaceOverlay(
             return true
         }
         val failure = result.exceptionOrNull()
-        if (failure is HistorySnapshotFailure) historySaveFallback = s to target
+        if (failure is HistorySnapshotFailure) historySaveFallback = Triple(s, target, failure.detail)
         else Toast.makeText(context, "保存失败：${failure?.message ?: "未知错误"}", Toast.LENGTH_SHORT).show()
         return false
     }
@@ -2074,11 +2074,13 @@ fun VirtualEditorWorkspaceOverlay(
             containerColor = SunColors.Surface4,
             shape = SunShapes.Dialog,
             title = { Text("历史版本未能写入", color = SunColors.TextPrimary) },
-            text = { Text("当前内容尚未写入原文件。可以取消后检查存储空间/权限，或继续保存；继续后本次覆盖不会保留保存前的历史版本。", color = SunColors.TextSecondary, fontSize = 12.sp) },
+            text = { Text("历史版本没有写入，原因：${pending.third}。当前内容尚未写入原文件。可以取消后检查存储空间/权限，或继续保存；继续后本次覆盖不会保留保存前的历史版本。", color = SunColors.TextSecondary, fontSize = 12.sp) },
             confirmButton = {
                 TextButton(onClick = {
                     historySaveFallback = null
-                    scope.launch { saveSession(pending.first, pending.second, allowWithoutHistory = true) }
+                    scope.launch {
+                        if (saveSession(pending.first, pending.second, allowWithoutHistory = true) && pending.first === session) saveBurst++
+                    }
                 }) { Text("仍然保存", color = SunColors.Danger) }
             },
             dismissButton = { TextButton(onClick = { historySaveFallback = null }) { Text("取消", color = SunColors.TextSecondary) } }
