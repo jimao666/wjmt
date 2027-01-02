@@ -7,6 +7,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import com.suibian.sunfile.ui.theme.SunShapes
 import com.suibian.sunfile.data.DirectorySync
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -48,7 +49,7 @@ internal fun DirectorySyncPreview(source: File, target: File, dismiss: () -> Uni
         catch (e: Exception) { status = "预览失败：${e.message}" }
         finally { busy = false }
     }
-    AlertDialog(
+    AlertDialog(shape = SunShapes.Dialog, 
         onDismissRequest = { if (!busy) dismiss() },
         title = { Text(if (biMode) "双向同步预览" else "仅补齐缺失项 · 左 → 右") },
         text = {
@@ -113,7 +114,7 @@ internal fun DirectorySyncPreview(source: File, target: File, dismiss: () -> Uni
         dismissButton = { TextButton(enabled = !busy, onClick = dismiss) { Text("关闭") } }
     )
     val reviewed = recovery
-    if (confirmRecovery && reviewed != null) AlertDialog(
+    if (confirmRecovery && reviewed != null) AlertDialog(shape = SunShapes.Dialog, 
         onDismissRequest = { confirmRecovery = false },
         title = { Text("恢复覆盖前的文件？") },
         text = {
