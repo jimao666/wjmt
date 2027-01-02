@@ -18,7 +18,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -43,6 +42,7 @@ import androidx.compose.ui.unit.sp
 import com.suibian.sunfile.data.Compare
 import com.suibian.sunfile.data.CompareResult
 import com.suibian.sunfile.data.Diff
+import com.suibian.sunfile.data.DirectoryCompare
 import com.suibian.sunfile.data.FileKinds
 import com.suibian.sunfile.ui.theme.SunColors
 import com.suibian.sunfile.ui.theme.pageBackground
@@ -121,6 +121,7 @@ fun CompareOverlay(left: File, right: File, onClose: () -> Unit) {
         if (showCopyConfirm) {
             androidx.compose.material3.AlertDialog(
                 onDismissRequest = { showCopyConfirm = false },
+                shape = SunShapes.Dialog,
                 title = { Text("覆盖右侧文件？") },
                 text = { Text("将用左侧「${left.name}」的完整内容替换右侧「${right.name}」。该操作不可撤销，请确认。") },
                 confirmButton = {
@@ -161,9 +162,46 @@ fun CompareOverlay(left: File, right: File, onClose: () -> Unit) {
                 Text(r.message, color = SunColors.TextSecondary, fontSize = 12.sp)
             }
 
-            is CompareResult.Report -> ReportBody(r)
+            is CompareResult.Report -> if (left.isDirectory && right.isDirectory) DirectoryCompareBody(left, right) else ReportBody(r)
+
 
             is CompareResult.TextDiff -> AnalyzerBody(r, left, right)
+        }
+    }
+}
+
+
+@Composable
+private fun DirectoryCompareBody(left: File, right: File) {
+    val entries by produceState<List<DirectoryCompare.PairEntry>?>(null, left, right) {
+        value = withContext(Dispatchers.IO) { runCatching { DirectoryCompare.pairEntries(left, right) }.getOrNull() }
+    }
+    val list = entries
+    if (list == null) return
+    Column(Modifier.fillMaxSize()) {
+        Row(Modifier.fillMaxWidth().background(SunColors.Surface2).padding(horizontal = 8.dp, vertical = 6.dp)) {
+            Text(left.name, Modifier.weight(1f), color = SunColors.TextPrimary, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(right.name, Modifier.weight(1f), color = SunColors.TextPrimary, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 12.dp)) {
+            itemsIndexed(list) { _, item ->
+                val background = when (item.state) {
+                    "diff", "type" -> SunColors.Warning.copy(alpha = 0.10f)
+                    "left" -> SunColors.Danger.copy(alpha = 0.08f)
+                    "right" -> Color(0xFF2FA36B).copy(alpha = 0.08f)
+                    else -> Color.Transparent
+                }
+                Column(Modifier.fillMaxWidth().background(background).padding(horizontal = 8.dp, vertical = 5.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(item.path, Modifier.weight(1f), color = SunColors.TextSecondary, fontSize = 10.sp, fontFamily = FontFamily.Monospace, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        Text(when (item.state) { "same" -> "相同"; "diff" -> "内容不同"; "left" -> "仅左侧"; "right" -> "仅右侧"; "type" -> "类型不同"; else -> item.state }, color = SunColors.Accent, fontSize = 9.sp)
+                    }
+                    Row(Modifier.fillMaxWidth().padding(top = 3.dp)) {
+                        Text(item.left.ifEmpty { "—" }, Modifier.weight(1f).padding(end = 5.dp), color = if (item.state == "left") SunColors.Danger else SunColors.TextPrimary, fontSize = 11.sp, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                        Text(item.right.ifEmpty { "—" }, Modifier.weight(1f).padding(start = 5.dp), color = if (item.state == "right") Color(0xFF2FA36B) else SunColors.TextPrimary, fontSize = 11.sp, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+            }
         }
     }
 }
