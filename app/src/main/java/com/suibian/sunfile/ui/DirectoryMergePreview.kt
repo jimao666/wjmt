@@ -9,6 +9,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.suibian.sunfile.ui.theme.SunShapes
 import com.suibian.sunfile.data.DirectoryMerge
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -24,7 +25,7 @@ internal fun DirectoryMergePreview(left: File, right: File, dismiss: () -> Unit)
     var choices by remember(plan) { mutableStateOf<Map<String, DirectoryMerge.Choice>>(emptyMap()) }
     var busy by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
-    AlertDialog(
+    AlertDialog(shape = SunShapes.Dialog, 
         onDismissRequest = { if (!busy && !showApply) dismiss() },
         title = { Text("三方目录合并预览") },
         text = {
@@ -105,7 +106,7 @@ internal fun DirectoryMergePreview(left: File, right: File, dismiss: () -> Unit)
         val approved = plan
         val selected = choices
         val resolved = approved?.entries?.count { it.hasAllConflictChoices(selected) } ?: 0
-        AlertDialog(
+        AlertDialog(shape = SunShapes.Dialog, 
             onDismissRequest = { showApply = false },
             title = { Text("应用已选合并项？") },
             text = { Text("更新左侧的 ${approved?.autoMerged ?: 0} 个自动合并文件和 $resolved 个已解决文件；保留双方非冲突编辑。使用有界事务、SHA-256 三侧快照校验与恢复日志；未决冲突、二进制、新增/删除会跳过。") },
