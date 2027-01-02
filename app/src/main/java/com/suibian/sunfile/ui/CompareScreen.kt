@@ -311,59 +311,50 @@ private fun AnalyzerBody(diff: CompareResult.TextDiff, left: File, right: File) 
             }
         }
 
-        // ---- 上窗口：左文件 ----
-        WindowHeader(name = left.name, tag = "对比文件", accent = SunColors.TextSecondary)
-        LazyColumn(
-            state = topState,
-            modifier = Modifier.weight(1f).fillMaxWidth().pageBackground()
-        ) {
-            itemsIndexed(rows) { _, row ->
-                val gone = row.op == Diff.Op.ADD     // 该行只存在于下方
-                DiffLine(
-                    text = if (gone) "" else row.text,
-                    line = row.oldLine,
-                    side = Side.TOP,
-                    kind = when {
-                        gone -> LineKind.PLACEHOLDER
-                        row.op == Diff.Op.DEL -> LineKind.CHANGED
-                        else -> LineKind.SAME
+        // ---- 左右并排：左侧对比文件，右侧主文件 ----
+        Row(Modifier.weight(1f).fillMaxWidth().pageBackground()) {
+            Column(Modifier.weight(1f).fillMaxHeight()) {
+                WindowHeader(name = left.name, tag = "对比", accent = SunColors.TextSecondary)
+                LazyColumn(
+                    state = topState,
+                    modifier = Modifier.weight(1f).fillMaxWidth()
+                ) {
+                    itemsIndexed(rows) { _, row ->
+                        val gone = row.op == Diff.Op.ADD
+                        DiffLine(
+                            text = if (gone) "" else row.text,
+                            line = row.oldLine,
+                            side = Side.TOP,
+                            kind = when {
+                                gone -> LineKind.PLACEHOLDER
+                                row.op == Diff.Op.DEL -> LineKind.CHANGED
+                                else -> LineKind.SAME
+                            }
+                        )
                     }
-                )
+                }
             }
-        }
-
-        // ---- 中间分隔：明确「下窗口为主」 ----
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .height(24.dp)
-                .background(SunColors.Surface2)
-                .padding(horizontal = 10.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Box(Modifier.weight(1f).height(1.dp).background(SunColors.Hairline))
-            Text("  下窗口为主文件  ", color = SunColors.TextTertiary, fontSize = 9.sp)
-            Box(Modifier.weight(1f).height(1.dp).background(SunColors.Hairline))
-        }
-
-        // ---- 下窗口：右文件（主） ----
-        WindowHeader(name = right.name, tag = "主文件", accent = SunColors.FileName)
-        LazyColumn(
-            state = bottomState,
-            modifier = Modifier.weight(1f).fillMaxWidth().pageBackground()
-        ) {
-            itemsIndexed(rows) { _, row ->
-                val gone = row.op == Diff.Op.DEL     // 该行只存在于上方
-                DiffLine(
-                    text = if (gone) "" else row.text,
-                    line = row.newLine,
-                    side = Side.BOTTOM,
-                    kind = when {
-                        gone -> LineKind.PLACEHOLDER
-                        row.op == Diff.Op.ADD -> LineKind.CHANGED
-                        else -> LineKind.SAME
+            Box(Modifier.fillMaxHeight().width(1.dp).background(SunColors.Hairline))
+            Column(Modifier.weight(1f).fillMaxHeight()) {
+                WindowHeader(name = right.name, tag = "主文件", accent = SunColors.FileName)
+                LazyColumn(
+                    state = bottomState,
+                    modifier = Modifier.weight(1f).fillMaxWidth()
+                ) {
+                    itemsIndexed(rows) { _, row ->
+                        val gone = row.op == Diff.Op.DEL
+                        DiffLine(
+                            text = if (gone) "" else row.text,
+                            line = row.newLine,
+                            side = Side.BOTTOM,
+                            kind = when {
+                                gone -> LineKind.PLACEHOLDER
+                                row.op == Diff.Op.ADD -> LineKind.CHANGED
+                                else -> LineKind.SAME
+                            }
+                        )
                     }
-                )
+                }
             }
         }
 
