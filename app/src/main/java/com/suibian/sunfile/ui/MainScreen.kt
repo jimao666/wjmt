@@ -354,6 +354,7 @@ fun MainScreen(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    var previousAllFilesAccess by remember { mutableStateOf(hasAccess) }
     val drawerState = rememberDrawerState(DrawerValue.Closed)
 
     val panes by vm.panes.collectAsStateWithLifecycle()
@@ -514,6 +515,17 @@ fun MainScreen(
             if (com.suibian.sunfile.data.ShizukuBridge.usable()) {
                 com.suibian.sunfile.data.Shell.requestShizuku()
             }
+        }
+    }
+
+    // 用户从系统设置授予/撤销「所有文件访问」后，Activity 会在 ON_RESUME 更新 hasAccess。
+    // 只在权限由无到有时重读两栏，避免普通重组或启动时重复枚举。
+    LaunchedEffect(hasAccess) {
+        val grantedNow = hasAccess && !previousAllFilesAccess
+        previousAllFilesAccess = hasAccess
+        if (grantedNow) {
+            if (!vm.isInitialized) vm.init()
+            vm.refreshAll()
         }
     }
 
