@@ -216,6 +216,8 @@ private const val PAGED_EDITOR_THRESHOLD_BYTES = 160L * 1024
 private const val MAX_CLIPBOARD_CHARS = 200_000
 private const val VIRTUAL_EDITOR_CHUNK_BYTES = 1024 * 1024
 
+private class HistorySnapshotFailure : java.io.IOException("保存前历史版本写入失败")
+
 private fun buildSideTree(root: File, expanded: Set<String>, limit: Int = 3000): List<SideTreeItem> {
     val out = ArrayList<SideTreeItem>()
     fun walk(dir: File, depth: Int) {
@@ -363,6 +365,7 @@ fun VirtualEditorWorkspaceOverlay(
     var batchOpen by remember { mutableStateOf(false) }
     var historyOpen by remember { mutableStateOf(false) }
     var historyRefresh by remember { mutableIntStateOf(0) }
+    var historySaveFallback by remember { mutableStateOf<Pair<VirtualFileSession, File>?>(null) }
     var directRestore by remember { mutableStateOf<Triple<VirtualFileSession, File, HistoryStore.RestorePreview>?>(null) }
     var restoringDisk by remember { mutableStateOf(false) }
     var previewOpen by remember { mutableStateOf(false) }
@@ -618,7 +621,7 @@ fun VirtualEditorWorkspaceOverlay(
         completion = null
     }
 
-    suspend fun savePagedSession(s: VirtualFileSession, target: File): Boolean {
+    suspend fun savePagedSession(s: VirtualFileSession, target: File, allowWithoutHistory: Boolean = false): Boolean {
         val store = s.paged ?: return false
         if (s.saving || s.pageTurning) return false
         if (target == s.file && !s.dirty) {
@@ -638,8 +641,8 @@ fun VirtualEditorWorkspaceOverlay(
                 if (target.isFile) {
                     val previousPaged = runCatching { FileRepo.readText(target) }.getOrNull()
                         ?: runCatching { String(target.readBytes(), Charset.forName(s.encoding)) }.getOrNull()
-                    if (previousPaged != null && history.snapshot(target, previousPaged) == null) {
-                        throw java.io.IOException("保存前历史版本写入失败")
+                    if (!allowWithoutHistory && previousPaged != null && history.snapshot(target, previousPaged) == null) {
+                        throw HistorySnapshotFailure()
                     }
                 }
                 store.saveTo(target, s.encoding, s.newline)
@@ -654,10 +657,12 @@ fun VirtualEditorWorkspaceOverlay(
             s.pagedDirty = false
             s.revisionCount = result.getOrDefault(0)
             s.totalBytes = target.length()
-            Toast.makeText(context, "已保存", Toast.LENGTH_SHORT).show()
+            Toast.makeText(context, if (allowWithoutHistory) "已保存（未记录历史版本）" else "已保存", Toast.LENGTH_SHORT).show()
             return true
         }
-        Toast.makeText(context, "保存失败：${result.exceptionOrNull()?.message ?: "未知错误"}", Toast.LENGTH_SHORT).show()
+        val failure = result.exceptionOrNull()
+        if (failure is HistorySnapshotFailure) historySaveFallback = s to target
+        else Toast.makeText(context, "保存失败：${failure?.message ?: "未知错误"}", Toast.LENGTH_SHORT).show()
         return false
     }
 
@@ -706,8 +711,8 @@ fun VirtualEditorWorkspaceOverlay(
         switchToPage(s, target, anchorBottom = delta < 0)
     }
 
-    suspend fun saveSession(s: VirtualFileSession, target: File = s.file): Boolean {
-        if (s.paged != null) return savePagedSession(s, target)
+    suspend fun saveSession(s: VirtualFileSession, target: File = s.file, allowWithoutHistory: Boolean = false): Boolean {
+        if (s.paged != null) return savePagedSession(s, target, allowWithoutHistory)
         if (s.saving) return false
         val rev = s.editor.textRevision
         val content = s.editor.document.snapshotText()
@@ -729,9 +734,9 @@ fun VirtualEditorWorkspaceOverlay(
                 }
                 val previous = runCatching { FileRepo.readText(s.file) }.getOrNull()
                     ?: runCatching { String(s.file.readBytes(), cs) }.getOrNull()
-                if (previous != null && previous != content) {
+                if (!allowWithoutHistory && previous != null && previous != content) {
                     if (history.snapshot(s.file, previous) == null) {
-                        throw java.io.IOException("保存前历史版本写入失败，原文件未更改")
+                        throw HistorySnapshotFailure()
                     }
                 }
                 FileRepo.writeText(target, payload, s.encoding)
@@ -745,11 +750,12 @@ fun VirtualEditorWorkspaceOverlay(
             s.cleanRevision = rev
             s.revisionCount = revs
             s.totalBytes = target.length()
-            Toast.makeText(context, "已保存", Toast.LENGTH_SHORT).show()
+            Toast.makeText(context, if (allowWithoutHistory) "已保存（未记录历史版本）" else "已保存", Toast.LENGTH_SHORT).show()
             return true
         }
-        val e = result.exceptionOrNull()
-        Toast.makeText(context, "保存失败：${e?.message ?: "未知错误"}", Toast.LENGTH_SHORT).show()
+        val failure = result.exceptionOrNull()
+        if (failure is HistorySnapshotFailure) historySaveFallback = s to target
+        else Toast.makeText(context, "保存失败：${failure?.message ?: "未知错误"}", Toast.LENGTH_SHORT).show()
         return false
     }
 
@@ -2059,6 +2065,23 @@ fun VirtualEditorWorkspaceOverlay(
                     Toast.makeText(context, "目录不存在", Toast.LENGTH_SHORT).show()
                 }
             }
+        )
+    }
+
+    historySaveFallback?.let { pending ->
+        AlertDialog(
+            onDismissRequest = { historySaveFallback = null },
+            containerColor = SunColors.Surface4,
+            shape = SunShapes.Dialog,
+            title = { Text("历史版本未能写入", color = SunColors.TextPrimary) },
+            text = { Text("当前内容尚未写入原文件。可以取消后检查存储空间/权限，或继续保存；继续后本次覆盖不会保留保存前的历史版本。", color = SunColors.TextSecondary, fontSize = 12.sp) },
+            confirmButton = {
+                TextButton(onClick = {
+                    historySaveFallback = null
+                    scope.launch { saveSession(pending.first, pending.second, allowWithoutHistory = true) }
+                }) { Text("仍然保存", color = SunColors.Danger) }
+            },
+            dismissButton = { TextButton(onClick = { historySaveFallback = null }) { Text("取消", color = SunColors.TextSecondary) } }
         )
     }
 
