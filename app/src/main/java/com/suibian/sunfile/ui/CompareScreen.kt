@@ -19,7 +19,11 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -84,7 +88,7 @@ fun CompareOverlay(left: File, right: File, onClose: () -> Unit) {
 
     OverlayShell(
         title = "对比分析器",
-        subtitle = if (hex) "${left.name}  ↔  ${right.name}" else "上：${left.name}   下：${right.name}",
+        subtitle = if (hex) "${left.name}  ↔  ${right.name}" else "左：${left.name}   右：${right.name}",
         onClose = onClose,
         actions = {
             if (left.isDirectory && right.isDirectory) {
@@ -285,10 +289,10 @@ private fun AnalyzerBody(diff: CompareResult.TextDiff, left: File, right: File) 
             Text("相同 $same 行", color = SunColors.TextTertiary, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
             Spacer(Modifier.weight(1f))
             if (diffRows.isNotEmpty()) {
-                Text(
-                    "上一处",
-                    color = SunColors.Accent,
-                    fontSize = 10.5.sp,
+                Icon(
+                    imageVector = Icons.Default.KeyboardArrowUp,
+                    contentDescription = "上一处",
+                    tint = SunColors.Accent,
                     modifier = Modifier
                         .clip(SunShapes.Small)
                         .clickable {
@@ -296,11 +300,12 @@ private fun AnalyzerBody(diff: CompareResult.TextDiff, left: File, right: File) 
                             jumpTo(diffRows[diffIndex])
                         }
                         .padding(horizontal = 7.dp, vertical = 5.dp)
+                        .size(18.dp)
                 )
-                Text(
-                    "下一处",
-                    color = SunColors.Accent,
-                    fontSize = 10.5.sp,
+                Icon(
+                    imageVector = Icons.Default.KeyboardArrowDown,
+                    contentDescription = "下一处",
+                    tint = SunColors.Accent,
                     modifier = Modifier
                         .clip(SunShapes.Small)
                         .clickable {
@@ -308,6 +313,7 @@ private fun AnalyzerBody(diff: CompareResult.TextDiff, left: File, right: File) 
                             jumpTo(diffRows[diffIndex])
                         }
                         .padding(horizontal = 7.dp, vertical = 5.dp)
+                        .size(18.dp)
                 )
             }
         }
