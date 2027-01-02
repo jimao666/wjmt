@@ -218,6 +218,16 @@ private const val VIRTUAL_EDITOR_CHUNK_BYTES = 1024 * 1024
 
 private class HistorySnapshotFailure(val detail: String) : java.io.IOException("保存前历史版本写入失败：$detail")
 
+private fun createEditorBackup(target: File) {
+    if (!target.isFile || target.length() <= 0L) return
+    val backup = File(target.parentFile, "${target.name}.bak")
+    try {
+        target.copyTo(backup, overwrite = true)
+    } catch (error: Exception) {
+        throw java.io.IOException("创建备份文件失败（${backup.name}）：${error.message ?: error.javaClass.simpleName}", error)
+    }
+}
+
 private fun buildSideTree(root: File, expanded: Set<String>, limit: Int = 3000): List<SideTreeItem> {
     val out = ArrayList<SideTreeItem>()
     fun walk(dir: File, depth: Int) {
@@ -646,6 +656,7 @@ fun VirtualEditorWorkspaceOverlay(
                         catch (error: Exception) { throw HistorySnapshotFailure(error.message ?: error.javaClass.simpleName) }
                     }
                 }
+                if (prefs.backupBeforeSave && target.isFile) createEditorBackup(target)
                 store.saveTo(target, s.encoding, s.newline)
                 runCatching { history.revisions(target).size }.getOrDefault(0)
             }
@@ -739,6 +750,7 @@ fun VirtualEditorWorkspaceOverlay(
                     try { history.snapshotOrThrow(s.file, previous) }
                     catch (error: Exception) { throw HistorySnapshotFailure(error.message ?: error.javaClass.simpleName) }
                 }
+                if (prefs.backupBeforeSave && target.isFile) createEditorBackup(target)
                 FileRepo.writeText(target, payload, s.encoding)
                 runCatching { history.revisions(target).size }.getOrDefault(0)
             }
