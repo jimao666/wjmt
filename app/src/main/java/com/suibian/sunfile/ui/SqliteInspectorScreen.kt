@@ -3,11 +3,14 @@ package com.suibian.sunfile.ui
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -60,6 +63,7 @@ internal fun SqliteInspectorScreen(file: File, onClose: () -> Unit) {
     var confirmWrite by remember(file) { mutableStateOf(false) }
     var writeRunning by remember(file) { mutableStateOf(false) }
     var writeResult by remember(file) { mutableStateOf<String?>(null) }
+    var showHelp by remember(file) { mutableStateOf(false) }
     var editCell: EditCell? by remember(file) { mutableStateOf(null) }
     var editValue by remember(file) { mutableStateOf("") }
     var editSqlCell: EditCell? by remember(file) { mutableStateOf(null) }
@@ -105,18 +109,17 @@ internal fun SqliteInspectorScreen(file: File, onClose: () -> Unit) {
         ) {
             TextButton(onClick = { back() }) { Text("返回", color = SunColors.Accent) }
             Column(Modifier.weight(1f)) {
-                Text("SQLite · 默认只读", color = SunColors.TextPrimary, fontSize = 17.sp)
+                Text("SQLite 管理器", color = SunColors.TextPrimary, fontSize = 17.sp)
                 Text(file.name, color = SunColors.TextSecondary, fontSize = 12.sp,
                     maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             TextButton(onClick = { sqlMode = !sqlMode; queryResult = null }) { Text(if (sqlMode) "浏览表" else "SQL") }
-            if (selected != null) TextButton(onClick = onClose) { Text("关闭", color = SunColors.Accent) }
+            TextButton(onClick = { showHelp = true }) { Text("说明") }
         }
         Text(
-            if (sqlMode) "SQL tab: SELECT/EXPLAIN预览走只读连接；写SQL/DDL在显式确认后以事务执行。每次仅一条语句，参数每行一项：NULL、TEXT:、INT:、REAL:、HEX:。无法承诺断电期间的恢复。" else
-                "浏览表/视图默认OPEN_READONLY；SQL写入仅在显式确认后打开读写事务。Android可能访问WAL/SHM；这不是数据库备份方案。",
-            color = SunColors.Warning, fontSize = 11.sp,
-            modifier = Modifier.fillMaxWidth().background(SunColors.Surface1).padding(12.dp)
+            if (sqlMode) "单条SQL · 参数每行一项（NULL/TEXT:/INT:/REAL:/HEX:）" else "只读浏览 · 写入与DDL需确认 · 自动校验WAL修订",
+            color = SunColors.TextTertiary, fontSize = 10.sp,
+            modifier = Modifier.fillMaxWidth().background(SunColors.Surface1).padding(horizontal = 12.dp, vertical = 6.dp)
         )
         if (sqlMode) {
             androidx.compose.material3.OutlinedTextField(sqlText, { sqlText = it; queryResult = null },
@@ -145,12 +148,13 @@ internal fun SqliteInspectorScreen(file: File, onClose: () -> Unit) {
                 }
             } ?: Spacer(Modifier.weight(1f))
         } else selected?.let { entry ->
-            Text("${if (entry.type == "view") "视图" else "表"}：${entry.name}",
-                color = SunColors.TextPrimary, maxLines = 2, overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp))
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(if (entry.type == "view") "视图" else "表", color = SunColors.TextTertiary, fontSize = 10.sp)
+                    Text(entry.name, color = SunColors.TextPrimary, fontSize = 14.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
                 TextButton(onClick = { schema = !schema }) {
-                    Text(if (schema) "查看记录" else "查看结构", color = SunColors.Accent)
+                    Text(if (schema) "数据" else "结构", color = SunColors.Accent)
                 }
                 TextButton(onClick = { retry++ }, enabled = !loading) {
                     Text("刷新", color = SunColors.Accent)
@@ -176,17 +180,18 @@ internal fun SqliteInspectorScreen(file: File, onClose: () -> Unit) {
                     modifier = Modifier.padding(12.dp))
                 if (entries.isEmpty()) Text("数据库中没有表或视图", color = SunColors.TextSecondary,
                     modifier = Modifier.padding(12.dp))
-                LazyColumn(Modifier.weight(1f)) {
+                LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     items(entries, key = { it.type + ":" + it.name }) { entry ->
-                        Column(Modifier.fillMaxWidth().clickable {
+                        Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(6.dp)).background(SunColors.Surface1).clickable {
                             pageIndex = 0
                             schema = false
                             selected = entry
-                        }.padding(14.dp)) {
-                            Text(entry.name, color = SunColors.Accent, maxLines = 2,
-                                overflow = TextOverflow.Ellipsis)
-                            Text(if (entry.type == "view") "视图" else "表",
-                                color = SunColors.TextSecondary, fontSize = 12.sp)
+                        }.padding(horizontal = 12.dp, vertical = 11.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f)) {
+                                Text(entry.name, color = SunColors.TextPrimary, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(if (entry.type == "view") "视图" else "表", color = SunColors.TextTertiary, fontSize = 11.sp)
+                            }
+                            Text(if (entry.type == "view") "VIEW" else "TABLE", color = SunColors.Accent, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
                         }
                     }
                 }
@@ -253,6 +258,12 @@ internal fun SqliteInspectorScreen(file: File, onClose: () -> Unit) {
             }
         }
     }
+    if (showHelp) AlertDialog(
+        onDismissRequest = { showHelp = false }, shape = RoundedCornerShape(4.dp),
+        title = { Text("SQLite 管理器说明") },
+        text = { Text("表与视图默认以 OPEN_READONLY 浏览；写入和任意单条SQL（DDL/DML）必须显式确认后打开读写事务。每次只允许一条语句，绑定参数每行一项：NULL、TEXT:、INT:、REAL:、HEX:。\n\nAndroid 可能访问或创建 WAL/SHM 辅助文件；写入前不自动备份数据库，也不能承诺进程崩溃或断电期间的完整恢复。") },
+        confirmButton = { TextButton(onClick = { showHelp = false }) { Text("关闭") } }
+    )
     editCell?.let { edit ->
         val column = edit.column
         val keyColumn = edit.key.name
