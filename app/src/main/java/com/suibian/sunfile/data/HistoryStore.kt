@@ -217,8 +217,7 @@ class HistoryStore internal constructor(private val root: File) {
 
     private fun snapshotBytes(target: File, bytes: ByteArray, label: String): Revision? = synchronized(lock) {
         runCatching {
-            val normalizedTarget = target.absoluteFile.normalize()
-            require(normalizedTarget == target.canonicalFile && Files.isRegularFile(target.toPath(), NOFOLLOW_LINKS)) { "目标必须是无链接普通文件" }
+            require(Files.isRegularFile(target.toPath(), NOFOLLOW_LINKS)) { "目标必须是无链接普通文件" }
             val text = label.trim()
             require(text.length <= 64 && '\u0000' !in text && Charsets.UTF_8.newEncoder().canEncode(text))
             val dir = dirFor(target)
