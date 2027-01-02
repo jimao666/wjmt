@@ -6,7 +6,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.RoundedCornerShape
+import com.suibian.sunfile.ui.theme.SunShapes
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -198,6 +198,7 @@ private fun ReportBody(report: SpaceReport) {
         }
     }
     if (showManifest) AlertDialog(
+        shape = SunShapes.Dialog,
         onDismissRequest = { showManifest = false },
         title = { Text("SHA-256 校验清单 · ${report.manifest.size} 条") },
         text = { LazyColumn(Modifier.heightIn(max = 420.dp)) {
@@ -215,7 +216,7 @@ private fun ReportBody(report: SpaceReport) {
         dismissButton = { TextButton(onClick = ::copyManifest) { Text("复制全部清单") } }
     )
     detail?.let { file ->
-        AlertDialog(onDismissRequest = { detail = null }, title = { Text(file.name, maxLines = 2, overflow = TextOverflow.Ellipsis) },
+        AlertDialog(shape = SunShapes.Dialog, onDismissRequest = { detail = null }, title = { Text(file.name, maxLines = 2, overflow = TextOverflow.Ellipsis) },
             text = {
                 val extension = FileKinds.kindOfName(file.name)
                 val extLabel = when (extension) {
@@ -248,10 +249,10 @@ private fun Caption(text: String) = Text(text, Modifier.padding(vertical = 6.dp)
 
 @Composable
 private fun EntryRow(node: SpaceEntry, title: String, dot: Color? = null, click: () -> Unit) {
-    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(SunColors.Surface1).clickable(onClick = click)
+    Row(Modifier.fillMaxWidth().clip(SunShapes.Medium).background(SunColors.Surface1).clickable(onClick = click)
         .padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
         if (dot != null) {
-            Box(Modifier.size(10.dp).background(dot, RoundedCornerShape(3.dp)))
+            Box(Modifier.size(10.dp).background(dot, SunShapes.Small))
             Spacer(Modifier.width(10.dp))
         }
         Column(Modifier.weight(1f)) {
@@ -301,7 +302,7 @@ private fun SpaceMap(dir: SpaceEntry, visit: (SpaceEntry) -> Unit) {
     val remaining = (dir.bytes - large.sumOf { it.bytes }).coerceAtLeast(0L)
     val omittedCount = (entries.size - large.size).coerceAtLeast(0)
     var others by remember { mutableStateOf(false) }
-    BoxWithConstraints(Modifier.fillMaxWidth().height(218.dp).clip(RoundedCornerShape(12.dp))) {
+    BoxWithConstraints(Modifier.fillMaxWidth().height(218.dp).clip(SunShapes.Large)) {
         val weights = large.map { it.bytes } + if (remaining > 0) listOf(remaining) else emptyList()
         val drawable = weights.mapIndexedNotNull { i, weight -> if (weight > 0) i to weight else null }
         spaceTiles(drawable.map { it.second }, maxWidth.value, maxHeight.value).forEachIndexed { tileIndex, tile ->
@@ -310,7 +311,7 @@ private fun SpaceMap(dir: SpaceEntry, visit: (SpaceEntry) -> Unit) {
             val title = entry?.name ?: "其他项目"
             val size = prettyBytes(drawable[tileIndex].second)
             if (tile.width > 2 && tile.height > 2) Box(Modifier.offset(tile.left.dp, tile.top.dp)
-                .size(tile.width.dp, tile.height.dp).padding(1.dp).clip(RoundedCornerShape(4.dp))
+                .size(tile.width.dp, tile.height.dp).padding(1.dp).clip(SunShapes.Dialog)
                 .background(if (entry == null) Color(0xff526474) else shades[sourceIndex % shades.size])
                 .semantics { contentDescription = "$title，$size" }
                 .clickable { if (entry == null) others = true else visit(entry) }) {
@@ -321,7 +322,7 @@ private fun SpaceMap(dir: SpaceEntry, visit: (SpaceEntry) -> Unit) {
             }
         }
     }
-    if (others) AlertDialog(onDismissRequest = { others = false }, title = { Text("其他项目") },
+    if (others) AlertDialog(shape = SunShapes.Dialog, onDismissRequest = { others = false }, title = { Text("其他项目") },
         text = { LazyColumn(Modifier.heightIn(max = 320.dp)) {
             items(omittedCount) { offset ->
                 val node = entries[large.size + offset]
