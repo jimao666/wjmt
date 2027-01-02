@@ -34,6 +34,11 @@ import io.github.rosemoe.sora.widget.schemes.EditorColorScheme
  */
 class SoraCodeEditor(context: Context) : CodeEditor(context) {
     var onScrollEdge: ((Int) -> Unit)? = null
+    internal var multiCursorOffsets: List<Int>
+        get() = stateForCursor?.multiCursorOffsets.orEmpty()
+        set(value) { stateForCursor?.multiCursorOffsets = value.distinct().sorted(); invalidate() }
+    private var stateForCursor: VirtualEditorState? = null
+    internal fun attachCursorState(state: VirtualEditorState) { stateForCursor = state }
     internal var searchRanges: List<IntRange> = emptyList()
         set(value) {
             if (field === value) return
@@ -231,6 +236,10 @@ fun SoraCodeEditorView(
     onSelectionAction: (EditorSelectionAction) -> Unit = {},
     onScrollEdge: (Int) -> Unit = {}
 ) {
+    // Subscribe to multi-cursor changes so the Android View invalidates even when text is unchanged.
+    val observedMultiCursors = state.multiCursorOffsets
+    val observedMultiCursorLength = state.multiCursorLength
+
     // 读取文档版本，驱动 AndroidView 的 update 在每次文本/选区变化后执行
     val textRevision = state.textRevision
     // 读取 revision/selection 让外层重组，具体值由 binding 从 state 中读取
@@ -253,7 +262,10 @@ fun SoraCodeEditorView(
         update = { view ->
             // 让仅选区变化也触发 AndroidView 更新。
             state.revision
+            observedMultiCursors
+            observedMultiCursorLength
             view.searchRanges = searchRanges
+            view.attachCursorState(state)
             binding.bind(
                 view = view,
                 state = state,
@@ -272,6 +284,7 @@ fun SoraCodeEditorView(
                 editorMuted = editorMuted,
                 editorAccent = editorAccent
             )
+            view.invalidate()
             view.updateFindCursor(if (findOpen) findCursorRequest else 0, activeMatch)
             view.onScrollEdge = { dir -> onScrollEdge(dir) }
         }
@@ -283,6 +296,34 @@ fun SoraCodeEditorView(
  * 自动换行与不换行都画；块的竖直范围按布局行坐标计算，续行缩进由布局负责。
  */
 private class WrapGuideRenderer(private val owner: SoraCodeEditor) : EditorRenderer(owner) {
+    override fun drawView(canvas: Canvas) {
+        super.drawView(canvas)
+        if (owner.multiCursorOffsets.isEmpty()) return
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = owner.colorScheme.getColor(EditorColorScheme.SELECTION_INSERT)
+            strokeWidth = owner.insertSelectionWidth
+        }
+        val scrollX = owner.offsetX.toFloat()
+        val scrollY = owner.offsetY.toFloat()
+        val textLeft = owner.measureTextRegionOffset().toFloat()
+        val viewWidth = owner.width.toFloat()
+        val viewHeight = owner.height.toFloat()
+        val caretWidth = (owner.dpUnit * 2f).coerceAtLeast(2f)
+        paint.strokeWidth = caretWidth
+        paint.strokeCap = Paint.Cap.ROUND
+        owner.multiCursorOffsets.forEach { offset ->
+            // The Sora layout helpers return content coordinates. The canvas passed to
+            // drawView is viewport-relative, so account for both scroll axes here.
+            if (offset == owner.cursor.left && !owner.cursor.isSelected) return@forEach
+            val position = owner.text.indexer.getCharPosition(offset.coerceIn(0, owner.text.length))
+            val x = owner.getCharOffsetX(position.line, position.column) - scrollX
+            val caretBottom = owner.getCharOffsetY(position.line, position.column) - scrollY
+            val caretTop = caretBottom - owner.rowHeight
+            if (x >= textLeft && x <= viewWidth && caretBottom > 0f && caretTop < viewHeight) {
+                canvas.drawLine(x, caretTop.coerceAtLeast(0f), x, caretBottom.coerceAtMost(viewHeight), paint)
+            }
+        }
+    }
     private val rect = RectF()
     private val offsetBuf = FloatArray(2)
     private val scrollPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
@@ -510,8 +551,13 @@ private class SoraBinding {
             if (suppress) return
             val s = state ?: return
             val doc = s.document
-            val start = offsetFor(doc, startLine, startColumn)
             val text = insertedContent.toString()
+            if (s.multiCursorOffsets.isNotEmpty() && s.replaceMultiCursor(text) > 0) {
+                lastTextRevision = s.textRevision
+                view?.invalidate()
+                return
+            }
+            val start = offsetFor(doc, startLine, startColumn)
             val caret = (start + text.length).coerceIn(0, doc.length + text.length)
             s.replaceRange(start, start, text, VirtualSelection(caret, caret))
             lastTextRevision = s.textRevision
@@ -531,6 +577,14 @@ private class SoraBinding {
             val doc = s.document
             val start = offsetFor(doc, startLine, startColumn)
             val end = (start + deletedContent.length).coerceIn(start, doc.length)
+            if (s.multiCursorOffsets.isNotEmpty()) {
+                val backward = end <= doc.selection.caret
+                if (s.deleteMultiCursor(backward) > 0) {
+                    lastTextRevision = s.textRevision
+                    view?.invalidate()
+                    return
+                }
+            }
             s.replaceRange(start, end, "", VirtualSelection(start, start))
             lastTextRevision = s.textRevision
             syncSelectionFromView()
@@ -590,6 +644,16 @@ private class SoraBinding {
     ) {
         val stateChanged = this.state !== state
         this.state = state
+        view.attachCursorState(state)
+        state.onMultiCursorApply = {
+            val doc = state.document
+            val caret = doc.selection.caret.coerceIn(0, doc.length)
+            val line = doc.lineOfOffset(caret)
+            suppress = true
+            try { view.setText(doc.substring(0, doc.length)); view.setSelection(line, (caret - doc.lineStart(line)).coerceAtLeast(0), false) }
+            finally { suppress = false }
+            lastTextRevision = state.textRevision
+        }
         colorScheme?.let { scheme ->
             if (view.colorScheme !== scheme) view.colorScheme = scheme
             val bg = editorBackground.toArgb()
