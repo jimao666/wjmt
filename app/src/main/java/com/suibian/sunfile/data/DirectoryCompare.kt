@@ -5,6 +5,8 @@ import java.nio.file.Files
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.attribute.BasicFileAttributes
 
+data class DirectoryPairEntry(val path: String, val state: String, val left: String, val right: String)
+
 /** 本地目录只读精确对比。不跟随链接；无法读取的条目绝不当成一致。 */
 object DirectoryCompare {
     private data class Entry(val file: File, val attrs: BasicFileAttributes)
@@ -107,10 +109,8 @@ object DirectoryCompare {
             }
         }
     }
-    data class PairEntry(val path: String, val state: String, val left: String, val right: String)
-
     /** Structured read-only entries for side-by-side UI. state: same/diff/left/right/type. */
-    fun pairEntries(left: File, right: File): List<PairEntry> {
+    fun pairEntries(left: File, right: File): List<DirectoryPairEntry> {
         val warnings = mutableListOf<String>()
         fun scan(root: File): Map<String, Entry> {
             val result = sortedMapOf<String, Entry>()
@@ -135,13 +135,13 @@ object DirectoryCompare {
         return (a.keys + b.keys).toSortedSet().map { path ->
             val x = a[path]; val y = b[path]
             when {
-                x == null && y != null -> PairEntry(path, "right", "", if (y.attrs.isDirectory) "目录" else "${y.attrs.size()} B")
-                x != null && y == null -> PairEntry(path, "left", if (x.attrs.isDirectory) "目录" else "${x.attrs.size()} B", "")
-                x!!.attrs.isDirectory != y!!.attrs.isDirectory -> PairEntry(path, "type", if (x.attrs.isDirectory) "目录" else "文件", if (y.attrs.isDirectory) "目录" else "文件")
-                x.attrs.isDirectory -> PairEntry(path, "same", "目录", "目录")
+                x == null && y != null -> DirectoryPairEntry(path, "right", "", if (y.attrs.isDirectory) "目录" else "${y.attrs.size()} B")
+                x != null && y == null -> DirectoryPairEntry(path, "left", if (x.attrs.isDirectory) "目录" else "${x.attrs.size()} B", "")
+                x!!.attrs.isDirectory != y!!.attrs.isDirectory -> DirectoryPairEntry(path, "type", if (x.attrs.isDirectory) "目录" else "文件", if (y.attrs.isDirectory) "目录" else "文件")
+                x.attrs.isDirectory -> DirectoryPairEntry(path, "same", "目录", "目录")
                 else -> {
                     val same = sameBytes(x.file, y.file)
-                    PairEntry(path, if (same) "same" else "diff", "${x.attrs.size()} B", "${y.attrs.size()} B")
+                    DirectoryPairEntry(path, if (same) "same" else "diff", "${x.attrs.size()} B", "${y.attrs.size()} B")
                 }
             }
         }
