@@ -1477,6 +1477,7 @@ is Viewer.Web -> WebPreviewOverlay(
                         onCheckUpdate = { updateVm.check(silent = false, useAccelerator = prefs.useAccelerator) },
                         onChangelog = { go(Page.Changelog) },
                         onAbout = { dialog = DialogKind.About },
+                        onSupportDeveloper = { dialog = DialogKind.SupportDeveloper },
                         onOpenSource = {
                             runCatching {
                                 context.startActivity(
@@ -2345,6 +2346,8 @@ is DialogKind.Delete -> DeleteDialog(
                 updateVm.check(silent = false, useAccelerator = prefs.useAccelerator)
             }
         )
+
+        DialogKind.SupportDeveloper -> SupportDeveloperSheet(onDismiss = { dialog = null })
 
         null -> Unit
     }
