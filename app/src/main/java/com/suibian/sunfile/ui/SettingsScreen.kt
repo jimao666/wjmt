@@ -92,6 +92,7 @@ fun SettingsPage(
     onCheckUpdate: () -> Unit,
     onChangelog: () -> Unit,
     onAbout: () -> Unit,
+    onSupportDeveloper: () -> Unit,
     onOpenSource: () -> Unit,
     onThanks: () -> Unit,
     onAppInfo: () -> Unit,
@@ -431,6 +432,7 @@ fun SettingsPage(
             ActionRow("检测更新", "v${BuildConfig.VERSION_NAME}", onCheckUpdate)
             ActionRow("历史更新", "", onChangelog)
             ActionRow("特别鸣谢", "${com.suibian.sunfile.data.Credits.ALL.size} 项", onThanks)
+            ActionRow("支持开发者", "自愿打赏，不解锁功能", onSupportDeveloper)
             ActionRow("梦盒软件库", "", onOpenSource)
 
             Spacer(Modifier.height(28.dp))
