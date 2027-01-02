@@ -50,6 +50,7 @@ import java.io.IOException
 /** Recipient QR images and the Alipay destination are taken from the screenshots supplied by the user. */
 private const val SUPPORT_ALIPAY_URI = "https://qr.alipay.com/fkx11939js7ey4ewkskbr7c"
 
+@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
 @Composable
 fun SupportDeveloperSheet(onDismiss: () -> Unit) {
     val context = LocalContext.current
@@ -86,7 +87,7 @@ fun SupportDeveloperSheet(onDismiss: () -> Unit) {
             Text("支持开发者", fontSize = 27.sp, fontWeight = FontWeight.Bold, color = Color(0xFF171A1D))
             Spacer(Modifier.height(14.dp))
             Text(
-                "WJ管理器免费无限制，没有广告。如果它对你有帮助，欢迎打赏支持；打赏完全自愿，不会解锁任何功能。",
+                "WJ管理器免费无限制，没有广告。如果它对你有帮助，欢迎打赏支持；打赏自愿，赞助感谢，以此能更好的支持作者开发优秀项目。",
                 fontSize = 16.sp, lineHeight = 25.sp, color = Color(0xFF4A5055)
             )
             Spacer(Modifier.height(20.dp))
