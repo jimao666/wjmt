@@ -10,16 +10,15 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Download
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
@@ -76,53 +75,52 @@ fun SupportDeveloperSheet(onDismiss: () -> Unit) {
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = state,
-        containerColor = Color.White,
-        contentColor = Color(0xFF171A1D),
-        dragHandle = { androidx.compose.material3.BottomSheetDefaults.DragHandle(color = Color(0xFF42494F)) }
+        containerColor = SunColors.Surface4,
+        contentColor = SunColors.TextPrimary,
+        dragHandle = { androidx.compose.material3.BottomSheetDefaults.DragHandle(color = SunColors.TextTertiary) }
     ) {
         Column(
-            Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 24.dp).padding(bottom = 18.dp),
+            Modifier.fillMaxWidth().heightIn(max = 640.dp).verticalScroll(rememberScrollState())
+                .navigationBarsPadding().padding(horizontal = 20.dp).padding(bottom = 12.dp),
             horizontalAlignment = Alignment.Start
         ) {
-            Text("支持开发者", fontSize = 27.sp, fontWeight = FontWeight.Bold, color = Color(0xFF171A1D))
-            Spacer(Modifier.height(14.dp))
+            Text("支持开发者", fontSize = 24.sp, fontWeight = FontWeight.Bold, color = SunColors.TextPrimary)
+            Spacer(Modifier.height(8.dp))
             Text(
                 "WJ管理器免费无限制，没有广告。如果它对你有帮助，欢迎打赏支持；打赏自愿，赞助感谢，以此能更好的支持作者开发优秀项目。",
-                fontSize = 16.sp, lineHeight = 25.sp, color = Color(0xFF4A5055)
+                fontSize = 14.sp, lineHeight = 20.sp, color = SunColors.TextSecondary
             )
-            Spacer(Modifier.height(20.dp))
+            Spacer(Modifier.height(12.dp))
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 PayTab("微信", selected == 0, Modifier.weight(1f)) { selected = 0 }
                 PayTab("支付宝", selected == 1, Modifier.weight(1f)) { selected = 1 }
             }
-            Spacer(Modifier.height(18.dp))
+            Spacer(Modifier.height(12.dp))
             Box(
-                Modifier.fillMaxWidth().height(270.dp).clip(RoundedCornerShape(24.dp))
-                    .background(Color(0xFFF8F9FA)).then(
-                        Modifier
-                    ),
+                Modifier.fillMaxWidth().height(210.dp).clip(RoundedCornerShape(20.dp))
+                    .background(SunColors.Surface2),
                 contentAlignment = Alignment.Center
             ) {
                 if (qrBitmap != null) {
-                    Image(qrBitmap, contentDescription = "${if (selected == 0) "微信" else "支付宝"}收款码", modifier = Modifier.padding(12.dp).size(246.dp))
+                    Image(qrBitmap, contentDescription = "${if (selected == 0) "微信" else "支付宝"}收款码", modifier = Modifier.padding(8.dp).size(194.dp))
                 } else {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(22.dp)) {
-                        Text("收款码暂不可用", color = Color(0xFF333A40), fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
-                        Spacer(Modifier.height(8.dp))
+                    Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(18.dp)) {
+                        Text("收款码暂不可用", color = SunColors.TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                        Spacer(Modifier.height(6.dp))
                         Text(
-                            "项目中尚未配置经核验的${if (selected == 0) "微信" else "支付宝"}收款码。请勿使用截图中的码替代。",
-                            color = Color(0xFF697178), fontSize = 13.sp, lineHeight = 20.sp, textAlign = TextAlign.Center
+                            "项目中尚未配置${if (selected == 0) "微信" else "支付宝"}收款码。",
+                            color = SunColors.TextSecondary, fontSize = 12.sp, lineHeight = 18.sp, textAlign = TextAlign.Center
                         )
                     }
                 }
             }
-            Spacer(Modifier.height(16.dp))
+            Spacer(Modifier.height(10.dp))
             Text(
                 if (selected == 0) "先保存收款码到相册，再打开微信「扫一扫」，点右上角从相册选这张图。"
                 else "可保存支付宝收款码到相册，也可直接打开支付宝付款页。",
-                Modifier.fillMaxWidth(), color = Color(0xFF555D63), fontSize = 13.sp, lineHeight = 20.sp, textAlign = TextAlign.Center
+                Modifier.fillMaxWidth(), color = SunColors.TextSecondary, fontSize = 12.sp, lineHeight = 18.sp, textAlign = TextAlign.Center
             )
-            Spacer(Modifier.height(18.dp))
+            Spacer(Modifier.height(12.dp))
             val primaryEnabled = if (selected == 0) hasQr else true
             Button(
                 onClick = {
@@ -130,22 +128,17 @@ fun SupportDeveloperSheet(onDismiss: () -> Unit) {
                         val saved = qrResource?.let { saveSupportQr(context, it, "jotsy-wechat-support.jpg") } == true
                         Toast.makeText(context, if (saved) "已保存到相册" else "保存失败，请检查存储权限", Toast.LENGTH_SHORT).show()
                     } else {
-                        val intent = android.content.Intent(
-                            android.content.Intent.ACTION_VIEW,
-                            android.net.Uri.parse(SUPPORT_ALIPAY_URI)
-                        ).setPackage("com.eg.android.AlipayGphone")
-                        runCatching { context.startActivity(intent) }
-                            .onFailure { Toast.makeText(context, "无法打开支付宝，请确认已安装支付宝", Toast.LENGTH_SHORT).show() }
+                        openAlipayPayment(context)
                     }
                 },
                 enabled = primaryEnabled,
-                modifier = Modifier.fillMaxWidth().height(56.dp),
-                shape = RoundedCornerShape(32.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF08718A), disabledContainerColor = Color(0xFFE2E5E9))
+                modifier = Modifier.fillMaxWidth().height(48.dp),
+                shape = RoundedCornerShape(28.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = SunColors.Accent, disabledContainerColor = SunColors.Surface3)
             ) {
-                Text(if (selected == 1) "打开支付宝付款" else "保存到相册", fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+                Text(if (selected == 1) "打开支付宝付款" else "保存到相册", fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
             }
-            Spacer(Modifier.height(10.dp))
+            Spacer(Modifier.height(8.dp))
             OutlinedButton(
                 onClick = {
                     if (selected == 0) {
@@ -159,12 +152,12 @@ fun SupportDeveloperSheet(onDismiss: () -> Unit) {
                     }
                 },
                 enabled = selected == 0 || hasQr,
-                modifier = Modifier.fillMaxWidth().height(54.dp),
-                shape = RoundedCornerShape(32.dp),
-                border = BorderStroke(1.dp, Color(0xFF81888D))
-            ) { Text(if (selected == 0) "打开微信" else "保存到相册", fontSize = 16.sp, color = Color(0xFF08718A)) }
-            Spacer(Modifier.height(4.dp))
-            TextButton(onClick = onDismiss, modifier = Modifier.align(Alignment.End)) { Text("关闭", color = Color(0xFF687078)) }
+                modifier = Modifier.fillMaxWidth().height(46.dp),
+                shape = RoundedCornerShape(26.dp),
+                border = BorderStroke(1.dp, SunColors.Hairline)
+            ) { Text(if (selected == 0) "打开微信" else "保存到相册", fontSize = 14.sp, color = SunColors.Accent) }
+            Spacer(Modifier.height(2.dp))
+            TextButton(onClick = onDismiss, modifier = Modifier.align(Alignment.End)) { Text("关闭", color = SunColors.TextSecondary, fontSize = 12.sp) }
         }
     }
 }
@@ -173,13 +166,41 @@ fun SupportDeveloperSheet(onDismiss: () -> Unit) {
 private fun PayTab(label: String, active: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit) {
     Button(
         onClick = onClick,
-        modifier = modifier.height(58.dp),
-        shape = RoundedCornerShape(18.dp),
+        modifier = modifier.height(48.dp),
+        shape = RoundedCornerShape(16.dp),
         colors = ButtonDefaults.buttonColors(
-            containerColor = if (active) Color(0xFF08718A) else Color(0xFFE2E5E9),
-            contentColor = if (active) Color.White else Color(0xFF171A1D)
+            containerColor = if (active) SunColors.Accent else SunColors.Surface2,
+            contentColor = if (active) Color.White else SunColors.TextPrimary
         )
-    ) { Text(label, fontSize = 16.sp, fontWeight = FontWeight.SemiBold) }
+    ) { Text(label, fontSize = 14.sp, fontWeight = FontWeight.SemiBold) }
+}
+
+private fun openAlipayPayment(context: android.content.Context) {
+    val alipayDeepLink = android.net.Uri.Builder()
+        .scheme("alipays")
+        .authority("platformapi")
+        .appendPath("startapp")
+        .appendQueryParameter("appId", "20000067")
+        .appendQueryParameter("url", SUPPORT_ALIPAY_URI)
+        .build()
+    val intents = listOf(
+        android.content.Intent(android.content.Intent.ACTION_VIEW, alipayDeepLink)
+            .setPackage("com.eg.android.AlipayGphone"),
+        android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(SUPPORT_ALIPAY_URI))
+            .setPackage("com.eg.android.AlipayGphone"),
+        android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(SUPPORT_ALIPAY_URI))
+    )
+    for (intent in intents) {
+        try {
+            context.startActivity(intent)
+            return
+        } catch (_: android.content.ActivityNotFoundException) {
+            // Try the next supported Alipay/HTTPS route.
+        } catch (_: SecurityException) {
+            // Some vendor builds reject an app-specific route; try the public payment URL.
+        }
+    }
+    Toast.makeText(context, "无法打开支付宝付款页，请确认已安装并登录支付宝", Toast.LENGTH_LONG).show()
 }
 
 private fun saveSupportQr(context: android.content.Context, resourceId: Int, name: String): Boolean {
